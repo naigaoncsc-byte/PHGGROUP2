@@ -274,7 +274,9 @@ async def register(payload: RegisterIn, response: Response):
 @api.post("/auth/login", response_model=UserOut)
 async def login(payload: LoginIn, response: Response, request: Request):
     email = payload.email.lower()
-    ident = f"{request.client.host if request.client else 'unknown'}:{email}"
+    xff = request.headers.get("x-forwarded-for", "")
+    client_ip = xff.split(",")[0].strip() if xff else (request.client.host if request.client else "unknown")
+    ident = f"{client_ip}:{email}"
     attempt = await db.login_attempts.find_one({"identifier": ident})
     if attempt and attempt.get("locked_until") and datetime.fromisoformat(attempt["locked_until"]) > datetime.now(timezone.utc):
         raise HTTPException(429, "Too many failed attempts. Try again later.")
