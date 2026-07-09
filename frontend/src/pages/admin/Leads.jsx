@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Plus, Pencil, Trash2 } from "lucide-react";
 import { toast, Toaster } from "sonner";
 
-const EMPTY = { name: "", email: "", phone: "", source: "manual", interest: "", stage: "new", notes: "" };
+const EMPTY = { name: "", email: "", phone: "", source: "manual", interest: "", stage: "new", notes: "", follow_up_date: "" };
 const STAGES = ["new", "contacted", "qualified", "site_visit", "negotiation", "converted", "lost"];
 const SOURCES = ["website", "manual", "facebook", "whatsapp"];
 
@@ -80,24 +80,46 @@ export default function AdminLeads() {
               <th className="text-left px-4 py-3">Source</th>
               <th className="text-left px-4 py-3">Interest</th>
               <th className="text-left px-4 py-3">Stage</th>
+              <th className="text-left px-4 py-3">Follow-up</th>
               <th className="text-right px-4 py-3">Actions</th>
             </tr>
           </thead>
           <tbody>
-            {items.length === 0 && <tr><td colSpan={6} className="text-center py-16 text-muted-foreground">No leads yet.</td></tr>}
-            {items.map((l) => (
+            {items.length === 0 && <tr><td colSpan={7} className="text-center py-16 text-muted-foreground">No leads yet.</td></tr>}
+            {items.map((l) => {
+              const isTomorrow = l.follow_up_date && (() => {
+                const t = new Date(); t.setDate(t.getDate() + 1);
+                return l.follow_up_date === t.toISOString().slice(0, 10);
+              })();
+              const isToday = l.follow_up_date === new Date().toISOString().slice(0, 10);
+              const isOverdue = l.follow_up_date && l.follow_up_date < new Date().toISOString().slice(0, 10) && !["converted","lost"].includes(l.stage);
+              return (
               <tr key={l.id} className="border-t border-border hover:bg-muted/30" data-testid={`lead-row-${l.id}`}>
                 <td className="px-4 py-3 font-medium">{l.name}</td>
                 <td className="px-4 py-3 text-muted-foreground">{l.phone}</td>
                 <td className="px-4 py-3"><span className="text-xs uppercase tracking-widest bg-brand-50 text-brand px-2 py-0.5 rounded">{l.source}</span></td>
                 <td className="px-4 py-3 max-w-xs truncate">{l.interest}</td>
                 <td className="px-4 py-3"><span className={`text-xs uppercase tracking-widest px-2 py-0.5 rounded ${stageColor(l.stage)}`}>{l.stage}</span></td>
+                <td className="px-4 py-3 text-xs">
+                  {l.follow_up_date ? (
+                    <span className={`px-2 py-0.5 rounded font-medium ${
+                      isOverdue ? "bg-red-100 text-red-700" :
+                      isToday ? "bg-gold/25 text-gold-dark" :
+                      isTomorrow ? "bg-amber-100 text-amber-800" :
+                      "bg-muted text-muted-foreground"
+                    }`}>
+                      {isOverdue ? "OVERDUE · " : isToday ? "TODAY · " : isTomorrow ? "TOMORROW · " : ""}
+                      {l.follow_up_date}
+                    </span>
+                  ) : <span className="text-muted-foreground">—</span>}
+                </td>
                 <td className="px-4 py-3 text-right">
                   <Button variant="ghost" size="sm" onClick={() => startEdit(l)}><Pencil size={14} /></Button>
                   <Button variant="ghost" size="sm" onClick={() => del(l)}><Trash2 size={14} className="text-destructive" /></Button>
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -124,6 +146,10 @@ export default function AdminLeads() {
               </div>
             </div>
             <div><Label>Interest / Property</Label><Input value={form.interest} onChange={(e) => setForm({ ...form, interest: e.target.value })} /></div>
+            <div>
+              <Label>Follow-up date <span className="text-muted-foreground text-xs">(a reminder is highlighted 1 day before)</span></Label>
+              <Input type="date" value={form.follow_up_date || ""} onChange={(e) => setForm({ ...form, follow_up_date: e.target.value })} data-testid="l-followup" />
+            </div>
             <div><Label>Notes</Label><Textarea rows={3} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></div>
             <DialogFooter><Button type="submit" disabled={busy} className="bg-brand text-white hover:bg-brand-600" data-testid="l-submit">{busy ? "Saving…" : editing ? "Update" : "Create"}</Button></DialogFooter>
           </form>

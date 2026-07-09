@@ -190,6 +190,7 @@ class LeadIn(BaseModel):
     stage: str = "new"  # new/contacted/qualified/site_visit/negotiation/converted/lost
     notes: Optional[str] = ""
     assigned_to: Optional[str] = None
+    follow_up_date: Optional[str] = None  # ISO date "YYYY-MM-DD"
 
 
 class LeadOut(LeadIn):
@@ -472,6 +473,91 @@ async def delete_lead(lid: str, user: dict = Depends(require_role("super_admin",
     return {"ok": True}
 
 
+@api.get("/leads/reminders/upcoming")
+async def upcoming_reminders(days: int = 1, user: dict = Depends(get_current_user)):
+    """Return leads whose follow_up_date is within the next `days` days (default 1 = tomorrow window)."""
+    from datetime import date
+    today = date.today().isoformat()
+    end_date = (date.today() + timedelta(days=days)).isoformat()
+    q = {
+        "follow_up_date": {"$gte": today, "$lte": end_date},
+        "stage": {"$nin": ["converted", "lost"]},
+    }
+    if user["role"] == "sales_executive":
+        q["assigned_to"] = user["id"]
+    docs = await db.leads.find(q).sort("follow_up_date", 1).limit(100).to_list(100)
+    return [doc_to_out(d) for d in docs]
+
+
+# ---------- Permissions (Super Admin only) ----------
+MODULES = ["properties", "leads", "customers", "staff", "reports", "legal", "finance", "settings", "website"]
+ACTIONS = ["view", "create", "edit", "delete"]
+
+DEFAULT_PERMISSIONS = {
+    "super_admin":       {m: {a: True for a in ACTIONS} for m in MODULES},
+    "admin":             {m: {a: True for a in ACTIONS} for m in MODULES},
+    "manager":           {m: {a: (a != "delete") for a in ACTIONS} for m in MODULES},
+    "team_leader":       {m: {"view": True, "create": True, "edit": True, "delete": False} for m in MODULES},
+    "sales_executive":   {**{m: {"view": True, "create": False, "edit": False, "delete": False} for m in MODULES},
+                          "leads": {"view": True, "create": True, "edit": True, "delete": False},
+                          "customers": {"view": True, "create": True, "edit": True, "delete": False},
+                          "properties": {"view": True, "create": True, "edit": True, "delete": False}},
+    "telecaller":        {**{m: {a: False for a in ACTIONS} for m in MODULES},
+                          "leads": {"view": True, "create": True, "edit": True, "delete": False}},
+    "reception":         {**{m: {a: False for a in ACTIONS} for m in MODULES},
+                          "leads": {"view": True, "create": True, "edit": False, "delete": False},
+                          "customers": {"view": True, "create": True, "edit": False, "delete": False}},
+    "hr":                {**{m: {a: False for a in ACTIONS} for m in MODULES},
+                          "staff": {a: True for a in ACTIONS}},
+    "accountant":        {**{m: {a: False for a in ACTIONS} for m in MODULES},
+                          "finance": {a: True for a in ACTIONS},
+                          "reports": {"view": True, "create": False, "edit": False, "delete": False},
+                          "legal":   {"view": True, "create": False, "edit": False, "delete": False}},
+    "legal":             {**{m: {a: False for a in ACTIONS} for m in MODULES},
+                          "legal": {a: True for a in ACTIONS}},
+    "document_executive":{**{m: {a: False for a in ACTIONS} for m in MODULES},
+                          "legal": {"view": True, "create": True, "edit": True, "delete": False},
+                          "properties": {"view": True, "create": False, "edit": True, "delete": False}},
+    "customer":          {m: {a: False for a in ACTIONS} for m in MODULES},
+}
+
+
+@api.get("/permissions")
+async def get_permissions(user: dict = Depends(require_role("super_admin"))):
+    doc = await db.permissions.find_one({"_id": "matrix"})
+    if not doc:
+        await db.permissions.insert_one({"_id": "matrix", "roles": DEFAULT_PERMISSIONS, "updated_at": now_iso()})
+        doc = {"roles": DEFAULT_PERMISSIONS, "updated_at": now_iso()}
+    return {"modules": MODULES, "actions": ACTIONS, "roles": ROLES, "matrix": doc.get("roles", DEFAULT_PERMISSIONS), "updated_at": doc.get("updated_at")}
+
+
+class PermissionsUpdate(BaseModel):
+    matrix: dict
+
+
+@api.put("/permissions")
+async def update_permissions(payload: PermissionsUpdate, user: dict = Depends(require_role("super_admin"))):
+    await db.permissions.update_one(
+        {"_id": "matrix"},
+        {"$set": {"roles": payload.matrix, "updated_at": now_iso(), "updated_by": user["id"]}},
+        upsert=True,
+    )
+    return {"ok": True, "updated_at": now_iso()}
+
+
+@api.post("/permissions/reset")
+async def reset_permissions(user: dict = Depends(require_role("super_admin"))):
+    await db.permissions.update_one(
+        {"_id": "matrix"},
+        {"$set": {"roles": DEFAULT_PERMISSIONS, "updated_at": now_iso(), "updated_by": user["id"]}},
+        upsert=True,
+    )
+    return {"ok": True, "matrix": DEFAULT_PERMISSIONS}
+
+
+
+
+
 # ---------- Customers ----------
 @api.get("/customers")
 async def list_customers(customer_type: Optional[str] = None, search: Optional[str] = None, user: dict = Depends(get_current_user)):
@@ -588,6 +674,15 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
     ]).to_list(1)
     revenue = float(sold_agg[0]["total"]) if sold_agg else 0.0
 
+    # Follow-ups due within 24h
+    from datetime import date
+    today_d = date.today().isoformat()
+    tomorrow_d = (date.today() + timedelta(days=1)).isoformat()
+    followups_upcoming = await db.leads.count_documents({
+        "follow_up_date": {"$gte": today_d, "$lte": tomorrow_d},
+        "stage": {"$nin": ["converted", "lost"]},
+    })
+
     # Recent leads
     recent = await db.leads.find({}).sort("created_at", -1).limit(8).to_list(8)
     recent_leads = [doc_to_out(d) for d in recent]
@@ -601,6 +696,7 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
         "total_staff": total_staff,
         "converted_leads": converted,
         "monthly_revenue": revenue,
+        "followups_upcoming": followups_upcoming,
         "pipeline": pipeline,
         "property_types": types,
         "recent_leads": recent_leads,

@@ -1,16 +1,21 @@
 import { useEffect, useState } from "react";
 import { api, formatCurrency } from "@/lib/api";
-import { Building2, Users, UserCircle2, TrendingUp, Briefcase, ArrowUpRight, CalendarClock, IndianRupee } from "lucide-react";
+import { Building2, Users, UserCircle2, TrendingUp, Briefcase, ArrowUpRight, CalendarClock, IndianRupee, BellRing, Phone } from "lucide-react";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell, CartesianGrid } from "recharts";
 
 export default function Dashboard() {
   const [s, setS] = useState(null);
-  useEffect(() => { api.get("/dashboard/stats").then((r) => setS(r.data)); }, []);
+  const [reminders, setReminders] = useState([]);
+  useEffect(() => {
+    api.get("/dashboard/stats").then((r) => setS(r.data));
+    api.get("/leads/reminders/upcoming", { params: { days: 1 } }).then((r) => setReminders(r.data)).catch(() => setReminders([]));
+  }, []);
   if (!s) return <div className="text-muted-foreground">Loading dashboard…</div>;
 
   const cards = [
     { icon: Building2, label: "Total Properties", value: s.total_properties, sub: `${s.active_listings} active`, testid: "stat-properties" },
     { icon: Users, label: "Total Leads", value: s.total_leads, sub: `${s.today_leads} today`, testid: "stat-leads" },
+    { icon: BellRing, label: "Follow-ups Due", value: s.followups_upcoming ?? reminders.length, sub: "next 24 hours", testid: "stat-followups", highlight: (s.followups_upcoming ?? reminders.length) > 0 },
     { icon: UserCircle2, label: "Customers", value: s.total_customers, sub: "buyers, tenants, investors", testid: "stat-customers" },
     { icon: Briefcase, label: "Staff", value: s.total_staff, sub: "on payroll", testid: "stat-staff" },
     { icon: TrendingUp, label: "Converted Leads", value: s.converted_leads, sub: "lifetime", testid: "stat-conv" },
@@ -30,9 +35,9 @@ export default function Dashboard() {
 
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
         {cards.map((c) => (
-          <div key={c.label} className="rounded-xl border border-border bg-card p-5 hover-lift" data-testid={c.testid}>
+          <div key={c.label} className={`rounded-xl border p-5 hover-lift ${c.highlight ? "border-gold bg-gold/5" : "border-border bg-card"}`} data-testid={c.testid}>
             <div className="flex items-start justify-between">
-              <c.icon className="text-brand" size={20} />
+              <c.icon className={c.highlight ? "text-gold-dark" : "text-brand"} size={20} />
               <ArrowUpRight className="text-muted-foreground" size={14} />
             </div>
             <div className="mt-4 font-display text-3xl leading-none">{c.value}</div>
@@ -41,6 +46,38 @@ export default function Dashboard() {
           </div>
         ))}
       </div>
+
+      {reminders.length > 0 && (
+        <div className="rounded-xl border-2 border-gold bg-gold/5 p-6" data-testid="reminders-panel">
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-lg bg-gold text-brand-900 grid place-items-center animate-pulse"><BellRing size={18} /></div>
+              <div>
+                <div className="text-[10px] uppercase tracking-[0.24em] text-gold-dark">Reminder · action needed</div>
+                <div className="font-display text-xl">Follow-ups in the next 24 hours</div>
+              </div>
+            </div>
+            <span className="text-xs uppercase tracking-widest bg-gold text-brand-900 px-3 py-1 rounded-full font-semibold">{reminders.length} pending</span>
+          </div>
+          <div className="grid md:grid-cols-2 gap-3">
+            {reminders.map((l) => {
+              const isToday = l.follow_up_date === new Date().toISOString().slice(0, 10);
+              return (
+                <div key={l.id} className="rounded-lg bg-card border border-border p-4 flex items-start justify-between gap-3" data-testid={`reminder-${l.id}`}>
+                  <div className="min-w-0">
+                    <div className="font-medium truncate">{l.name}</div>
+                    <div className="text-xs text-muted-foreground truncate mt-0.5">{l.interest || "—"}</div>
+                    <div className="text-[10px] uppercase tracking-widest text-gold-dark font-semibold mt-2">
+                      {isToday ? "Call today" : "Call tomorrow"} · {l.follow_up_date}
+                    </div>
+                  </div>
+                  <a href={`tel:${l.phone}`} className="shrink-0"><Phone size={16} className="text-brand mt-1" /></a>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="grid lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 rounded-xl border border-border bg-card p-6" data-testid="chart-pipeline">

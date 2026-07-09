@@ -578,3 +578,210 @@ class TestLegalAgreements:
         assert d["id"] == aid
         assert d["agreement_no"].startswith("PHG/SA/")
         assert "_id" not in d
+
+
+# ---------- Iteration 4: Lead Follow-up Reminders ----------
+from datetime import date, timedelta as _td
+
+
+def _tomorrow_iso():
+    return (date.today() + _td(days=1)).isoformat()
+
+
+def _today_iso():
+    return date.today().isoformat()
+
+
+class TestLeadFollowUp:
+    """Iteration 4 — follow_up_date field on Lead + /leads/reminders/upcoming."""
+
+    def test_create_lead_with_follow_up_date(self, admin_client):
+        payload = {
+            "name": "TEST_Followup_" + uuid.uuid4().hex[:6],
+            "phone": "9111000001",
+            "source": "manual",
+            "stage": "new",
+            "follow_up_date": _tomorrow_iso(),
+        }
+        r = admin_client.post(f"{API}/leads", json=payload, timeout=10)
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert data["follow_up_date"] == payload["follow_up_date"]
+        lid = data["id"]
+
+        # GET via list — verify persisted
+        leads = admin_client.get(f"{API}/leads", timeout=10).json()
+        found = [l for l in leads if l["id"] == lid][0]
+        assert found["follow_up_date"] == payload["follow_up_date"]
+        pytest.saved_followup_lead_id = lid
+
+    def test_update_lead_with_follow_up_date(self, admin_client):
+        # create baseline
+        create = admin_client.post(f"{API}/leads", json={
+            "name": "TEST_Followup_upd_" + uuid.uuid4().hex[:6],
+            "phone": "9111000002",
+            "source": "manual",
+            "stage": "new",
+        }, timeout=10).json()
+        lid = create["id"]
+        # update with follow_up_date
+        upd = {**create, "follow_up_date": _tomorrow_iso(), "stage": "contacted"}
+        # remove id/created_at fields not part of LeadIn
+        for k in ("id", "created_at", "updated_at"):
+            upd.pop(k, None)
+        r = admin_client.put(f"{API}/leads/{lid}", json=upd, timeout=10)
+        assert r.status_code == 200, r.text
+        assert r.json()["follow_up_date"] == _tomorrow_iso()
+        assert r.json()["stage"] == "contacted"
+
+    def test_reminders_upcoming_returns_tomorrow_leads(self, admin_client):
+        # ensure at least 1 tomorrow lead exists
+        admin_client.post(f"{API}/leads", json={
+            "name": "TEST_Reminder_" + uuid.uuid4().hex[:6],
+            "phone": "9111000003",
+            "source": "manual",
+            "stage": "new",
+            "follow_up_date": _tomorrow_iso(),
+        }, timeout=10)
+        r = admin_client.get(f"{API}/leads/reminders/upcoming?days=1", timeout=10)
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert isinstance(data, list)
+        assert len(data) >= 1
+        # all should have follow_up_date within today..tomorrow window & not converted/lost
+        today = _today_iso()
+        tomorrow = _tomorrow_iso()
+        for l in data:
+            assert l["follow_up_date"] >= today and l["follow_up_date"] <= tomorrow
+            assert l["stage"] not in ("converted", "lost")
+            assert "_id" not in l
+
+    def test_reminders_excludes_converted_and_lost(self, admin_client):
+        # create a converted lead with tomorrow date
+        conv = admin_client.post(f"{API}/leads", json={
+            "name": "TEST_Reminder_conv_" + uuid.uuid4().hex[:6],
+            "phone": "9111000004",
+            "source": "manual",
+            "stage": "converted",
+            "follow_up_date": _tomorrow_iso(),
+        }, timeout=10).json()
+        r = admin_client.get(f"{API}/leads/reminders/upcoming?days=1", timeout=10)
+        assert r.status_code == 200
+        assert all(l["id"] != conv["id"] for l in r.json()), "Converted lead should not appear in reminders"
+
+    def test_reminders_requires_auth(self):
+        r = requests.get(f"{API}/leads/reminders/upcoming?days=1", timeout=10)
+        assert r.status_code == 401
+
+    def test_dashboard_stats_includes_followups_upcoming(self, admin_client):
+        r = admin_client.get(f"{API}/dashboard/stats", timeout=15)
+        assert r.status_code == 200
+        data = r.json()
+        assert "followups_upcoming" in data, f"followups_upcoming missing from dashboard stats: {list(data.keys())}"
+        assert isinstance(data["followups_upcoming"], int)
+        assert data["followups_upcoming"] >= 1  # We created at least one above
+
+
+# ---------- Iteration 4: Permissions Matrix ----------
+class TestPermissions:
+    """Iteration 4 — Permissions matrix (Super Admin only)."""
+
+    def test_get_permissions_super_admin(self, admin_client):
+        r = admin_client.get(f"{API}/permissions", timeout=10)
+        assert r.status_code == 200, r.text
+        data = r.json()
+        # Required fields
+        for k in ("modules", "actions", "roles", "matrix", "updated_at"):
+            assert k in data, f"missing key: {k}"
+        # Shape
+        assert set(data["modules"]) == {
+            "properties", "leads", "customers", "staff", "reports",
+            "legal", "finance", "settings", "website"
+        }, f"unexpected modules: {data['modules']}"
+        assert set(data["actions"]) == {"view", "create", "edit", "delete"}
+        assert len(data["roles"]) == 12
+        # 12 roles × 9 modules × 4 actions
+        for role in data["roles"]:
+            assert role in data["matrix"], f"role {role} missing in matrix"
+            role_row = data["matrix"][role]
+            for m in data["modules"]:
+                assert m in role_row, f"module {m} missing for role {role}"
+                for a in data["actions"]:
+                    assert a in role_row[m], f"action {a} missing for role {role}/{m}"
+                    assert isinstance(role_row[m][a], bool)
+
+    def test_get_permissions_forbidden_for_customer(self):
+        s = requests.Session()
+        s.headers.update({"Content-Type": "application/json"})
+        email = f"cust_perm_{uuid.uuid4().hex[:6]}@example.com"
+        reg = s.post(f"{API}/auth/register", json={
+            "email": email, "password": "Passw0rd!", "name": "TEST PermCust", "role": "customer"
+        }, timeout=10)
+        assert reg.status_code == 200
+        r = s.get(f"{API}/permissions", timeout=10)
+        assert r.status_code == 403, f"expected 403, got {r.status_code} {r.text}"
+
+    def test_get_permissions_forbidden_for_manager_via_admin(self):
+        # A manager should also 403 — register a manager role user
+        s = requests.Session()
+        s.headers.update({"Content-Type": "application/json"})
+        email = f"mgr_perm_{uuid.uuid4().hex[:6]}@example.com"
+        reg = s.post(f"{API}/auth/register", json={
+            "email": email, "password": "Passw0rd!", "name": "TEST Mgr", "role": "manager"
+        }, timeout=10)
+        assert reg.status_code == 200
+        r = s.get(f"{API}/permissions", timeout=10)
+        assert r.status_code == 403
+
+    def test_get_permissions_requires_auth(self):
+        r = requests.get(f"{API}/permissions", timeout=10)
+        assert r.status_code == 401
+
+    def test_update_permissions_persists(self, admin_client):
+        # Get current
+        r = admin_client.get(f"{API}/permissions", timeout=10)
+        data = r.json()
+        matrix = data["matrix"]
+        # Toggle customer→properties→view to True (should default to False)
+        original = matrix["customer"]["properties"]["view"]
+        matrix["customer"]["properties"]["view"] = not original
+        rp = admin_client.put(f"{API}/permissions", json={"matrix": matrix}, timeout=10)
+        assert rp.status_code == 200, rp.text
+        assert rp.json().get("ok") is True
+
+        # GET back — verify persisted
+        r2 = admin_client.get(f"{API}/permissions", timeout=10)
+        assert r2.status_code == 200
+        assert r2.json()["matrix"]["customer"]["properties"]["view"] == (not original), \
+            "permission update did not persist"
+
+    def test_reset_permissions_restores_defaults(self, admin_client):
+        # First flip a value
+        r = admin_client.get(f"{API}/permissions", timeout=10)
+        matrix = r.json()["matrix"]
+        matrix["telecaller"]["properties"]["delete"] = True  # deviate from default (False)
+        admin_client.put(f"{API}/permissions", json={"matrix": matrix}, timeout=10)
+        # Reset
+        rr = admin_client.post(f"{API}/permissions/reset", timeout=10)
+        assert rr.status_code == 200, rr.text
+        assert rr.json().get("ok") is True
+        assert "matrix" in rr.json()
+        # Confirm defaults restored
+        r2 = admin_client.get(f"{API}/permissions", timeout=10)
+        m2 = r2.json()["matrix"]
+        # telecaller should NOT be able to delete properties by default
+        assert m2["telecaller"]["properties"]["delete"] is False
+        # super_admin full access
+        for m in r2.json()["modules"]:
+            for a in r2.json()["actions"]:
+                assert m2["super_admin"][m][a] is True, f"super_admin default wrong at {m}.{a}"
+
+    def test_reset_permissions_forbidden_for_customer(self):
+        s = requests.Session()
+        s.headers.update({"Content-Type": "application/json"})
+        email = f"cust_perm_rst_{uuid.uuid4().hex[:6]}@example.com"
+        s.post(f"{API}/auth/register", json={
+            "email": email, "password": "Passw0rd!", "name": "TEST", "role": "customer"
+        }, timeout=10)
+        r = s.post(f"{API}/permissions/reset", timeout=10)
+        assert r.status_code == 403
