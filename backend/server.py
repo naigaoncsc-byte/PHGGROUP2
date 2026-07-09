@@ -1,89 +1,684 @@
-from fastapi import FastAPI, APIRouter
 from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
-import os
-import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
-from datetime import datetime, timezone
-
 
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+load_dotenv(ROOT_DIR / ".env")
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+import os
+import logging
+import secrets
+from datetime import datetime, timezone, timedelta
+from typing import List, Optional, Annotated
 
-# Create the main app without a prefix
-app = FastAPI()
+import bcrypt
+import jwt
+from bson import ObjectId
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, Query
+from starlette.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field, EmailStr, BeforeValidator, ConfigDict
 
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+# ---------- Config ----------
+MONGO_URL = os.environ["MONGO_URL"]
+DB_NAME = os.environ["DB_NAME"]
+JWT_SECRET = os.environ["JWT_SECRET"]
+FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000")
+JWT_ALGO = "HS256"
+
+client = AsyncIOMotorClient(MONGO_URL)
+db = client[DB_NAME]
+
+app = FastAPI(title="Property Hubs Group API")
+api = APIRouter(prefix="/api")
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+logger = logging.getLogger(__name__)
+
+# ---------- Types ----------
+def _validate_object_id(v):
+    if isinstance(v, ObjectId):
+        return str(v)
+    if isinstance(v, str):
+        return v
+    raise ValueError("Invalid ObjectId")
+
+PyObjectId = Annotated[str, BeforeValidator(_validate_object_id)]
 
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+# ---------- Auth helpers ----------
+def hash_password(pw: str) -> str:
+    return bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
+def verify_password(pw: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(pw.encode(), hashed.encode())
+    except Exception:
+        return False
+
+
+def create_access_token(uid: str, email: str, role: str) -> str:
+    payload = {
+        "sub": uid, "email": email, "role": role, "type": "access",
+        "exp": datetime.now(timezone.utc) + timedelta(hours=8),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
+
+
+def create_refresh_token(uid: str) -> str:
+    payload = {
+        "sub": uid, "type": "refresh",
+        "exp": datetime.now(timezone.utc) + timedelta(days=7),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
+
+
+def set_auth_cookies(response: Response, access: str, refresh: str):
+    response.set_cookie("access_token", access, httponly=True, secure=True, samesite="none", max_age=28800, path="/")
+    response.set_cookie("refresh_token", refresh, httponly=True, secure=True, samesite="none", max_age=604800, path="/")
+
+
+async def get_current_user(request: Request) -> dict:
+    token = request.cookies.get("access_token")
+    if not token:
+        h = request.headers.get("Authorization", "")
+        if h.startswith("Bearer "):
+            token = h[7:]
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
+        if payload.get("type") != "access":
+            raise HTTPException(status_code=401, detail="Invalid token type")
+        user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        user["id"] = str(user["_id"])
+        user.pop("_id", None)
+        user.pop("password_hash", None)
+        return user
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+
+def require_role(*roles: str):
+    async def _dep(user: dict = Depends(get_current_user)):
+        if user["role"] not in roles:
+            raise HTTPException(status_code=403, detail="Forbidden")
+        return user
+    return _dep
+
+
+# ---------- Models ----------
+ROLES = [
+    "super_admin", "admin", "manager", "team_leader", "sales_executive",
+    "telecaller", "reception", "hr", "accountant", "legal",
+    "document_executive", "customer",
+]
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str
+    email: EmailStr
+    name: str
+    role: str
+    phone: Optional[str] = None
+    branch: Optional[str] = None
+    created_at: Optional[str] = None
+
+
+class RegisterIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=6)
+    name: str
+    role: str = "customer"
+    phone: Optional[str] = None
+    branch: Optional[str] = None
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class PropertyIn(BaseModel):
+    title: str
+    description: Optional[str] = ""
+    property_type: str  # residential/commercial/plot/flat/villa/shop/office/warehouse/agricultural
+    listing_type: str = "sale"  # sale/rent/lease
+    price: float
+    area_sqft: Optional[float] = None
+    bedrooms: Optional[int] = 0
+    bathrooms: Optional[int] = 0
+    address: str
+    city: str
+    state: Optional[str] = ""
+    pincode: Optional[str] = ""
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    amenities: List[str] = []
+    nearby: List[str] = []
+    images: List[str] = []
+    videos: List[str] = []
+    floor_plans: List[str] = []
+    status: str = "available"  # available/sold/rented/pending
+    featured: bool = False
+
+
+class PropertyOut(PropertyIn):
+    id: str
+    created_at: str
+    updated_at: Optional[str] = None
+    created_by: Optional[str] = None
+
+
+class LeadIn(BaseModel):
+    name: str
+    email: Optional[EmailStr] = None
+    phone: str
+    source: str = "website"  # website/manual/facebook/whatsapp
+    property_id: Optional[str] = None
+    interest: Optional[str] = ""
+    budget_min: Optional[float] = None
+    budget_max: Optional[float] = None
+    stage: str = "new"  # new/contacted/qualified/site_visit/negotiation/converted/lost
+    notes: Optional[str] = ""
+    assigned_to: Optional[str] = None
+
+
+class LeadOut(LeadIn):
+    id: str
+    created_at: str
+    updated_at: Optional[str] = None
+
+
+class CustomerIn(BaseModel):
+    name: str
+    email: Optional[EmailStr] = None
+    phone: str
+    customer_type: str = "buyer"  # buyer/seller/tenant/investor/owner
+    address: Optional[str] = ""
+    city: Optional[str] = ""
+    notes: Optional[str] = ""
+
+
+class CustomerOut(CustomerIn):
+    id: str
+    created_at: str
+
+
+class StaffIn(BaseModel):
+    name: str
+    email: EmailStr
+    phone: str
+    role: str
+    designation: Optional[str] = ""
+    department: Optional[str] = ""
+    branch: Optional[str] = ""
+    salary: Optional[float] = 0
+    joining_date: Optional[str] = None
+    status: str = "active"
+
+
+class StaffOut(StaffIn):
+    id: str
+    created_at: str
+
+
+class InquiryIn(BaseModel):
+    name: str
+    email: Optional[EmailStr] = None
+    phone: str
+    property_id: Optional[str] = None
+    property_title: Optional[str] = ""
+    message: Optional[str] = ""
+    visit_date: Optional[str] = None
+
+
+# ---------- Helpers ----------
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def doc_to_out(doc: dict) -> dict:
+    doc["id"] = str(doc.pop("_id"))
+    return doc
+
+
+# ---------- Auth Routes ----------
+@api.post("/auth/register", response_model=UserOut)
+async def register(payload: RegisterIn, response: Response):
+    email = payload.email.lower()
+    if payload.role not in ROLES:
+        raise HTTPException(400, "Invalid role")
+    if await db.users.find_one({"email": email}):
+        raise HTTPException(400, "Email already registered")
+    doc = {
+        "email": email,
+        "password_hash": hash_password(payload.password),
+        "name": payload.name,
+        "role": payload.role,
+        "phone": payload.phone,
+        "branch": payload.branch,
+        "created_at": now_iso(),
+    }
+    res = await db.users.insert_one(doc)
+    uid = str(res.inserted_id)
+    set_auth_cookies(response, create_access_token(uid, email, payload.role), create_refresh_token(uid))
+    return {"id": uid, "email": email, "name": payload.name, "role": payload.role, "phone": payload.phone, "branch": payload.branch, "created_at": doc["created_at"]}
+
+
+@api.post("/auth/login", response_model=UserOut)
+async def login(payload: LoginIn, response: Response, request: Request):
+    email = payload.email.lower()
+    ident = f"{request.client.host if request.client else 'unknown'}:{email}"
+    attempt = await db.login_attempts.find_one({"identifier": ident})
+    if attempt and attempt.get("locked_until") and datetime.fromisoformat(attempt["locked_until"]) > datetime.now(timezone.utc):
+        raise HTTPException(429, "Too many failed attempts. Try again later.")
+    user = await db.users.find_one({"email": email})
+    if not user or not verify_password(payload.password, user["password_hash"]):
+        count = (attempt.get("count", 0) if attempt else 0) + 1
+        update = {"identifier": ident, "count": count, "updated_at": now_iso()}
+        if count >= 5:
+            update["locked_until"] = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+        await db.login_attempts.update_one({"identifier": ident}, {"$set": update}, upsert=True)
+        raise HTTPException(401, "Invalid credentials")
+    await db.login_attempts.delete_one({"identifier": ident})
+    uid = str(user["_id"])
+    set_auth_cookies(response, create_access_token(uid, email, user["role"]), create_refresh_token(uid))
+    return {"id": uid, "email": email, "name": user["name"], "role": user["role"], "phone": user.get("phone"), "branch": user.get("branch"), "created_at": user.get("created_at")}
+
+
+@api.post("/auth/logout")
+async def logout(response: Response):
+    response.delete_cookie("access_token", path="/")
+    response.delete_cookie("refresh_token", path="/")
+    return {"ok": True}
+
+
+@api.get("/auth/me", response_model=UserOut)
+async def me(user: dict = Depends(get_current_user)):
+    return user
+
+
+@api.post("/auth/refresh")
+async def refresh(request: Request, response: Response):
+    token = request.cookies.get("refresh_token")
+    if not token:
+        raise HTTPException(401, "No refresh token")
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
+        if payload.get("type") != "refresh":
+            raise HTTPException(401, "Invalid token type")
+        user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
+        if not user:
+            raise HTTPException(401, "User not found")
+        access = create_access_token(str(user["_id"]), user["email"], user["role"])
+        response.set_cookie("access_token", access, httponly=True, secure=True, samesite="none", max_age=28800, path="/")
+        return {"ok": True}
+    except jwt.InvalidTokenError:
+        raise HTTPException(401, "Invalid token")
+
+
+# ---------- Properties (public read, admin write) ----------
+@api.get("/properties")
+async def list_properties(
+    listing_type: Optional[str] = None,
+    property_type: Optional[str] = None,
+    city: Optional[str] = None,
+    featured: Optional[bool] = None,
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    limit: int = 60,
+    skip: int = 0,
+):
+    q = {}
+    if listing_type:
+        q["listing_type"] = listing_type
+    if property_type:
+        q["property_type"] = property_type
+    if city:
+        q["city"] = {"$regex": city, "$options": "i"}
+    if featured is not None:
+        q["featured"] = featured
+    if status:
+        q["status"] = status
+    if search:
+        q["$or"] = [
+            {"title": {"$regex": search, "$options": "i"}},
+            {"description": {"$regex": search, "$options": "i"}},
+            {"address": {"$regex": search, "$options": "i"}},
+            {"city": {"$regex": search, "$options": "i"}},
+        ]
+    total = await db.properties.count_documents(q)
+    docs = await db.properties.find(q).sort("created_at", -1).skip(skip).limit(limit).to_list(limit)
+    return {"total": total, "items": [doc_to_out(d) for d in docs]}
+
+
+@api.get("/properties/{pid}")
+async def get_property(pid: str):
+    try:
+        doc = await db.properties.find_one({"_id": ObjectId(pid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not doc:
+        raise HTTPException(404, "Not found")
+    return doc_to_out(doc)
+
+
+@api.post("/properties", response_model=PropertyOut)
+async def create_property(p: PropertyIn, user: dict = Depends(require_role("super_admin", "admin", "manager", "sales_executive"))):
+    doc = p.model_dump()
+    doc["created_at"] = now_iso()
+    doc["created_by"] = user["id"]
+    res = await db.properties.insert_one(doc)
+    doc["id"] = str(res.inserted_id)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.put("/properties/{pid}", response_model=PropertyOut)
+async def update_property(pid: str, p: PropertyIn, user: dict = Depends(require_role("super_admin", "admin", "manager", "sales_executive"))):
+    update = p.model_dump()
+    update["updated_at"] = now_iso()
+    r = await db.properties.update_one({"_id": ObjectId(pid)}, {"$set": update})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    doc = await db.properties.find_one({"_id": ObjectId(pid)})
+    return doc_to_out(doc)
+
+
+@api.delete("/properties/{pid}")
+async def delete_property(pid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    r = await db.properties.delete_one({"_id": ObjectId(pid)})
+    if r.deleted_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+# ---------- Leads ----------
+@api.get("/leads")
+async def list_leads(stage: Optional[str] = None, source: Optional[str] = None, search: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = {}
+    if stage:
+        q["stage"] = stage
+    if source:
+        q["source"] = source
+    if search:
+        q["$or"] = [
+            {"name": {"$regex": search, "$options": "i"}},
+            {"phone": {"$regex": search, "$options": "i"}},
+            {"email": {"$regex": search, "$options": "i"}},
+        ]
+    # Sales executives only see their own
+    if user["role"] == "sales_executive":
+        q["assigned_to"] = user["id"]
+    docs = await db.leads.find(q).sort("created_at", -1).limit(500).to_list(500)
+    return [doc_to_out(d) for d in docs]
+
+
+@api.post("/leads", response_model=LeadOut)
+async def create_lead(p: LeadIn, user: dict = Depends(get_current_user)):
+    doc = p.model_dump()
+    doc["created_at"] = now_iso()
+    res = await db.leads.insert_one(doc)
+    doc["id"] = str(res.inserted_id)
+    doc.pop("_id", None)
+    return doc
+
+
+# Public inquiry endpoint (creates a lead)
+@api.post("/inquiries")
+async def create_inquiry(inq: InquiryIn):
+    doc = {
+        "name": inq.name,
+        "email": inq.email,
+        "phone": inq.phone,
+        "source": "website",
+        "property_id": inq.property_id,
+        "interest": inq.property_title or "",
+        "stage": "new",
+        "notes": (inq.message or "") + (f" | Visit: {inq.visit_date}" if inq.visit_date else ""),
+        "created_at": now_iso(),
+    }
+    await db.leads.insert_one(doc)
+    return {"ok": True}
+
+
+@api.put("/leads/{lid}", response_model=LeadOut)
+async def update_lead(lid: str, p: LeadIn, user: dict = Depends(get_current_user)):
+    update = p.model_dump()
+    update["updated_at"] = now_iso()
+    r = await db.leads.update_one({"_id": ObjectId(lid)}, {"$set": update})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    doc = await db.leads.find_one({"_id": ObjectId(lid)})
+    return doc_to_out(doc)
+
+
+@api.delete("/leads/{lid}")
+async def delete_lead(lid: str, user: dict = Depends(require_role("super_admin", "admin", "manager"))):
+    r = await db.leads.delete_one({"_id": ObjectId(lid)})
+    if r.deleted_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+# ---------- Customers ----------
+@api.get("/customers")
+async def list_customers(customer_type: Optional[str] = None, search: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = {}
+    if customer_type:
+        q["customer_type"] = customer_type
+    if search:
+        q["$or"] = [
+            {"name": {"$regex": search, "$options": "i"}},
+            {"phone": {"$regex": search, "$options": "i"}},
+            {"email": {"$regex": search, "$options": "i"}},
+        ]
+    docs = await db.customers.find(q).sort("created_at", -1).limit(500).to_list(500)
+    return [doc_to_out(d) for d in docs]
+
+
+@api.post("/customers", response_model=CustomerOut)
+async def create_customer(p: CustomerIn, user: dict = Depends(get_current_user)):
+    doc = p.model_dump()
+    doc["created_at"] = now_iso()
+    res = await db.customers.insert_one(doc)
+    doc["id"] = str(res.inserted_id)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.put("/customers/{cid}", response_model=CustomerOut)
+async def update_customer(cid: str, p: CustomerIn, user: dict = Depends(get_current_user)):
+    update = p.model_dump()
+    r = await db.customers.update_one({"_id": ObjectId(cid)}, {"$set": update})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    doc = await db.customers.find_one({"_id": ObjectId(cid)})
+    return doc_to_out(doc)
+
+
+@api.delete("/customers/{cid}")
+async def delete_customer(cid: str, user: dict = Depends(require_role("super_admin", "admin", "manager"))):
+    r = await db.customers.delete_one({"_id": ObjectId(cid)})
+    if r.deleted_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+# ---------- Staff ----------
+@api.get("/staff")
+async def list_staff(search: Optional[str] = None, user: dict = Depends(require_role("super_admin", "admin", "manager", "hr"))):
+    q = {}
+    if search:
+        q["$or"] = [
+            {"name": {"$regex": search, "$options": "i"}},
+            {"email": {"$regex": search, "$options": "i"}},
+            {"phone": {"$regex": search, "$options": "i"}},
+        ]
+    docs = await db.staff.find(q).sort("created_at", -1).limit(500).to_list(500)
+    return [doc_to_out(d) for d in docs]
+
+
+@api.post("/staff", response_model=StaffOut)
+async def create_staff(p: StaffIn, user: dict = Depends(require_role("super_admin", "admin", "hr"))):
+    doc = p.model_dump()
+    doc["created_at"] = now_iso()
+    res = await db.staff.insert_one(doc)
+    doc["id"] = str(res.inserted_id)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.put("/staff/{sid}", response_model=StaffOut)
+async def update_staff(sid: str, p: StaffIn, user: dict = Depends(require_role("super_admin", "admin", "hr"))):
+    update = p.model_dump()
+    r = await db.staff.update_one({"_id": ObjectId(sid)}, {"$set": update})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    doc = await db.staff.find_one({"_id": ObjectId(sid)})
+    return doc_to_out(doc)
+
+
+@api.delete("/staff/{sid}")
+async def delete_staff(sid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    r = await db.staff.delete_one({"_id": ObjectId(sid)})
+    if r.deleted_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+# ---------- Dashboard ----------
+@api.get("/dashboard/stats")
+async def dashboard_stats(user: dict = Depends(get_current_user)):
+    total_properties = await db.properties.count_documents({})
+    active_listings = await db.properties.count_documents({"status": "available"})
+    total_leads = await db.leads.count_documents({})
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+    today_leads = await db.leads.count_documents({"created_at": {"$gte": today_start}})
+    total_customers = await db.customers.count_documents({})
+    total_staff = await db.staff.count_documents({})
+    converted = await db.leads.count_documents({"stage": "converted"})
+
+    # Lead pipeline breakdown
+    pipeline = {}
+    for stage in ["new", "contacted", "qualified", "site_visit", "negotiation", "converted", "lost"]:
+        pipeline[stage] = await db.leads.count_documents({"stage": stage})
+
+    # Property type breakdown
+    types = {}
+    for t in ["residential", "commercial", "plot", "villa", "flat", "shop", "office", "warehouse", "agricultural"]:
+        c = await db.properties.count_documents({"property_type": t})
+        if c > 0:
+            types[t] = c
+
+    # Revenue: simple estimate = sum(price of sold + rented*12)
+    sold_agg = await db.properties.aggregate([
+        {"$match": {"status": "sold"}},
+        {"$group": {"_id": None, "total": {"$sum": "$price"}}}
+    ]).to_list(1)
+    revenue = float(sold_agg[0]["total"]) if sold_agg else 0.0
+
+    # Recent leads
+    recent = await db.leads.find({}).sort("created_at", -1).limit(8).to_list(8)
+    recent_leads = [doc_to_out(d) for d in recent]
+
+    return {
+        "total_properties": total_properties,
+        "active_listings": active_listings,
+        "total_leads": total_leads,
+        "today_leads": today_leads,
+        "total_customers": total_customers,
+        "total_staff": total_staff,
+        "converted_leads": converted,
+        "monthly_revenue": revenue,
+        "pipeline": pipeline,
+        "property_types": types,
+        "recent_leads": recent_leads,
+    }
+
+
+@api.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"service": "Property Hubs Group", "status": "ok"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
-
-# Include the router in the main app
-app.include_router(api_router)
+# ---------- Register router and middleware ----------
+app.include_router(api)
 
 app.add_middleware(
     CORSMiddleware,
+    allow_origins=[FRONTEND_URL, "http://localhost:3000"],
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+
+# ---------- Seed & Startup ----------
+async def seed_admin():
+    email = os.environ.get("ADMIN_EMAIL", "superadmin@propertyhubs.com").lower()
+    pw = os.environ.get("ADMIN_PASSWORD", "Admin@123")
+    existing = await db.users.find_one({"email": email})
+    if not existing:
+        await db.users.insert_one({
+            "email": email,
+            "password_hash": hash_password(pw),
+            "name": "Super Admin",
+            "role": "super_admin",
+            "phone": "+91 9999999999",
+            "branch": "HQ Mumbai",
+            "created_at": now_iso(),
+        })
+        logger.info(f"Seeded super admin: {email}")
+    elif not verify_password(pw, existing["password_hash"]):
+        await db.users.update_one({"email": email}, {"$set": {"password_hash": hash_password(pw)}})
+        logger.info("Super admin password updated")
+
+
+async def seed_demo_properties():
+    if await db.properties.count_documents({}) > 0:
+        return
+    demo_images = [
+        "https://images.pexels.com/photos/29334668/pexels-photo-29334668.png?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "https://images.unsplash.com/photo-1534655610770-dd69616f05ff?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwzfHxsdXh1cnklMjBoaWdocmlzZSUyMGFwYXJ0bWVudCUyMGJ1aWxkaW5nJTIwZXh0ZXJpb3J8ZW58MHx8fHwxNzgxODU2NzQ4fDA&ixlib=rb-4.1.0&q=85",
+        "https://images.unsplash.com/photo-1624204386084-dd8c05e32226?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwxfHxsdXh1cnklMjBoaWdocmlzZSUyMGFwYXJ0bWVudCUyMGJ1aWxkaW5nJTIwZXh0ZXJpb3J8ZW58MHx8fHwxNzgxODU2NzQ4fDA&ixlib=rb-4.1.0&q=85",
+        "https://images.unsplash.com/photo-1565953522043-baea26b83b7e?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHw0fHxsdXh1cnklMjBoaWdocmlzZSUyMGFwYXJ0bWVudCUyMGJ1aWxkaW5nJTIwZXh0ZXJpb3J8ZW58MHx8fHwxNzgxODU2NzQ4fDA&ixlib=rb-4.1.0&q=85",
+        "https://images.pexels.com/photos/13203179/pexels-photo-13203179.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+    ]
+    demo = [
+        {"title": "Skyline Residences — 4BHK Signature Penthouse", "description": "Sky-touching 4BHK penthouse with private terrace, panoramic sea views, marble flooring, imported fittings and access to a rooftop infinity pool.", "property_type": "flat", "listing_type": "sale", "price": 68500000, "area_sqft": 3200, "bedrooms": 4, "bathrooms": 5, "address": "Worli Sea Face, Dr. Annie Besant Road", "city": "Mumbai", "state": "Maharashtra", "pincode": "400018", "amenities": ["Infinity Pool", "Concierge", "Private Elevator", "Smart Home", "Valet Parking"], "nearby": ["Worli Sea Link 1km", "Palladium Mall 3km", "Airport 12km"], "images": [demo_images[1], demo_images[2]], "featured": True, "status": "available"},
+        {"title": "Coral Bay Villa — Ocean-front 5BHK", "description": "A minimalist coastal villa carved into a private beachfront, with open-plan living, an infinity pool that meets the horizon and a private jetty.", "property_type": "villa", "listing_type": "sale", "price": 125000000, "area_sqft": 6500, "bedrooms": 5, "bathrooms": 6, "address": "North Anjuna Beach", "city": "Goa", "state": "Goa", "pincode": "403509", "amenities": ["Private Beach", "Infinity Pool", "Home Theater", "Gym", "Sauna"], "nearby": ["Anjuna Market 2km", "Airport 45km"], "images": [demo_images[0], demo_images[4]], "featured": True, "status": "available"},
+        {"title": "Bandra West — 2BHK Modern Apartment", "description": "Contemporary apartment in the heart of Bandra with floor-to-ceiling windows and modular kitchen.", "property_type": "flat", "listing_type": "rent", "price": 175000, "area_sqft": 1150, "bedrooms": 2, "bathrooms": 2, "address": "Turner Road, Bandra West", "city": "Mumbai", "state": "Maharashtra", "pincode": "400050", "amenities": ["Gym", "Clubhouse", "24x7 Security"], "images": [demo_images[3]], "featured": False, "status": "available"},
+        {"title": "BKC Corporate Tower — Grade A Office Space", "description": "12,000 sqft of pristine Grade-A office floor plate with 12-ft ceilings, uninterrupted power and world-class end-of-trip facilities.", "property_type": "office", "listing_type": "lease", "price": 4800000, "area_sqft": 12000, "bedrooms": 0, "bathrooms": 4, "address": "Bandra Kurla Complex", "city": "Mumbai", "state": "Maharashtra", "pincode": "400051", "amenities": ["Central AC", "Fibre", "Cafeteria", "Parking"], "images": [demo_images[2]], "featured": True, "status": "available"},
+        {"title": "Green Meadows Plot — 5 Acre Development Land", "description": "A rare 5-acre parcel with clear title, road-facing frontage and NA conversion — ideal for boutique villa community.", "property_type": "plot", "listing_type": "sale", "price": 85000000, "area_sqft": 217800, "bedrooms": 0, "bathrooms": 0, "address": "Karjat-Chowk Highway", "city": "Karjat", "state": "Maharashtra", "pincode": "410201", "amenities": ["Clear Title", "NA Approved"], "images": [demo_images[4]], "featured": False, "status": "available"},
+        {"title": "Linking Road — Premium Retail Shop", "description": "180 sqft retail frontage on Linking Road with high daily footfall — ideal for luxury boutique.", "property_type": "shop", "listing_type": "rent", "price": 285000, "area_sqft": 180, "bedrooms": 0, "bathrooms": 1, "address": "Linking Road, Khar West", "city": "Mumbai", "state": "Maharashtra", "pincode": "400052", "amenities": ["Corner Shop", "Signage"], "images": [demo_images[1]], "featured": False, "status": "available"},
+    ]
+    now = now_iso()
+    for d in demo:
+        d["created_at"] = now
+        d.setdefault("videos", [])
+        d.setdefault("floor_plans", [])
+    await db.properties.insert_many(demo)
+    logger.info(f"Seeded {len(demo)} demo properties")
+
+
+@app.on_event("startup")
+async def startup():
+    await db.users.create_index("email", unique=True)
+    await db.login_attempts.create_index("identifier")
+    await db.properties.create_index("city")
+    await db.properties.create_index("listing_type")
+    await db.leads.create_index("stage")
+    await seed_admin()
+    await seed_demo_properties()
+
 
 @app.on_event("shutdown")
-async def shutdown_db_client():
+async def shutdown():
     client.close()

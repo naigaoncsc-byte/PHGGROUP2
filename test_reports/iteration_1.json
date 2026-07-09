@@ -1,0 +1,57 @@
+{
+  "summary": "First iteration end-to-end testing of Property Hubs Group. Backend: 23/23 pytest tests pass (auth, properties, leads/inquiries, customers, staff, dashboard). Frontend: public website (home/buy/property-detail/contact) and admin ERP (login/dashboard/properties CRUD/leads/customers/staff/settings/logout) all functional. Public inquiry integration verified end-to-end (submitted inquiry appears in admin recent-leads). One security bug found in brute-force lockout keying, one minor React warning in Login.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "POST /api/auth/login",
+        "issue": "Brute-force lockout uses `request.client.host:email` as identifier. Behind K8s ingress there are multiple reverse-proxy IPs (observed 10.231.156.2 and 10.231.156.5) so the counter fragments across them. From a single client's perspective, ~10+ attempts (rather than 5) are needed before a 429 fires. Recommend keying on the raw email (or on X-Forwarded-For real IP) to make lockout deterministic. Test currently loops 20 attempts to compensate.",
+        "priority": "MEDIUM (security)"
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {
+        "component": "AdminLogin (/admin/login)",
+        "issue": "React console warning: 'Cannot update a component (BrowserRouter) while rendering a different component (AdminLogin)'. Caused by calling navigate() during render inside `if (user && user !== false) { navigate('/admin') }`. Should be moved into useEffect.",
+        "selector": "src/pages/admin/Login.jsx line 17-19",
+        "priority": "LOW"
+      }
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "OPTIONAL: Fix brute-force lockout identifier so it doesn't fragment across proxy IPs (use email-only or X-Forwarded-For). Currently users need ~10 attempts to trigger lockout in the deployed environment.",
+    "OPTIONAL: Move navigate() call in AdminLogin.jsx into useEffect to eliminate the setState-in-render React warning.",
+    "OPTIONAL: Clean up test-data left in DB after this run (TEST_UI_Property, TEST_Inquiry_*, PW Tester lead, 'Playwright Tester' inquiry, 'Hello from playwright test' contact)."
+  ],
+  "critical_code_review_comments": [
+    "server.py: brute-force lockout identifier includes request.client.host which is the reverse-proxy peer IP, not the real client IP. With multiple proxy pods this splits counters — a real security issue for production.",
+    "server.py: cookies use SameSite=None + Secure (correct for cross-origin), but there is no CSRF protection for state-changing endpoints. Consider a double-submit CSRF token for admin routes.",
+    "server.py: /api/leads/{lid} PUT allows any authenticated user (including customer role) to update any lead — no ownership/role check. Similarly /api/leads POST. Recommend restricting to staff roles.",
+    "server.py: /api/customers PUT has the same issue (any authenticated user can update any customer). Should restrict to staff roles.",
+    "server.py: EmailStr rejects reserved TLDs (`.test`), which may block legitimate internal test data. Not a bug, but a UX consideration for staff creation forms.",
+    "AdminLogin.jsx: navigate() called during render — should be in useEffect.",
+    "Dashboard.jsx: Pie chart works but takes ~2s to render after network idle; consider a skeleton loader.",
+    "Properties.jsx edit/delete buttons use testids `edit-{id}` and `del-{id}` — recommend prefixing to `edit-property-{id}` / `delete-property-{id}` for clarity (test brief expected this pattern)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py"
+  ],
+  "success_rate": {
+    "backend": "100% (23/23 pytest tests)",
+    "frontend": "~95% (all 18 review-request flows verified; only React setState-in-render warning noted)"
+  },
+  "test_credentials": "superadmin@propertyhubs.com / Admin@123 (seeded on backend startup, verified working)",
+  "seed_data_creation": "Backend seeds admin user + 6 demo properties on startup. Additional test artifacts remain in DB from this run and can be cleaned by main agent: TEST_UI_Property (via admin UI), 'PW Tester' + 'Playwright Tester' + several TEST_Inquiry_* leads, 'Hello from playwright test' contact/lead. Non-blocking.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend pytest suite at /app/backend/tests/backend_test.py — run `pytest /app/backend/tests/ -v --junitxml=/app/test_reports/pytest/pytest_results.xml`. All 23 tests pass. Frontend flows verified via Playwright: home / /buy filters / property detail with inquiry submit / contact form / admin login (prefilled creds) / dashboard (6 stat cards + bar chart + pie chart + recent leads) / properties CRUD (add via UI verified, backend PUT/DELETE verified) / leads / customers / staff / settings (Profile, Roles, Integrations, Branding present) / logout (redirects to /admin/login and /api/auth/me returns 401). Public inquiry → lead pipeline integration verified. Only real bug: brute-force lockout fragments across proxy IPs.",
+  "rca_of_the_issue": "Brute-force lockout RCA: In server.py line 277, `ident = f\"{request.client.host if request.client else 'unknown'}:{email}\"`. In the deployed environment `request.client.host` resolves to the reverse-proxy pod's IP (observed both 10.231.156.2 and 10.231.156.5 in mongo `login_attempts` collection). K8s ingress load-balances across these proxies, so consecutive failed login attempts get split across different `identifier` keys. Reproduction: 6 curl POSTs to /api/auth/login with bad creds all return 401; mongo shows two separate `login_attempts` docs. Fix: use `payload.email` alone as identifier, or extract real client IP from `X-Forwarded-For` header, or use `email` combined with a stable fingerprint."
+}

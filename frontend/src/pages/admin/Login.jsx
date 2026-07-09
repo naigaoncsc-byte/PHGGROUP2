@@ -1,0 +1,79 @@
+import { useEffect, useState } from "react";
+import { useNavigate, Link } from "react-router-dom";
+import { useAuth } from "@/context/AuthContext";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Building2, LockKeyhole } from "lucide-react";
+import { toast, Toaster } from "sonner";
+
+export default function AdminLogin() {
+  const { login, user } = useAuth();
+  const [email, setEmail] = useState("superadmin@propertyhubs.com");
+  const [password, setPassword] = useState("Admin@123");
+  const [busy, setBusy] = useState(false);
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (user && user !== false) {
+      navigate("/admin", { replace: true });
+    }
+  }, [user, navigate]);
+
+  const submit = async (e) => {
+    e.preventDefault(); setBusy(true);
+    const r = await login(email, password);
+    setBusy(false);
+    if (r.ok) { toast.success("Signed in"); navigate("/admin"); }
+    else toast.error(r.error || "Invalid credentials");
+  };
+
+  return (
+    <div className="min-h-screen grid lg:grid-cols-2 bg-background">
+      <Toaster position="top-right" richColors />
+      <div className="relative hidden lg:block brand-gradient grain">
+        <img src="https://images.unsplash.com/photo-1624204386084-dd8c05e32226?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwxfHxsdXh1cnklMjBoaWdocmlzZSUyMGFwYXJ0bWVudCUyMGJ1aWxkaW5nJTIwZXh0ZXJpb3J8ZW58MHx8fHwxNzgxODU2NzQ4fDA&ixlib=rb-4.1.0&q=85" alt="" className="absolute inset-0 w-full h-full object-cover opacity-25" />
+        <div className="relative z-10 h-full flex flex-col justify-between p-12 text-white">
+          <Link to="/" className="flex items-center gap-2.5">
+            <div className="grid place-items-center w-10 h-10 rounded-md bg-white text-brand"><Building2 size={20} strokeWidth={2.4} /></div>
+            <div><div className="font-display text-2xl leading-none">Property Hubs</div><div className="text-[10px] uppercase tracking-[0.28em] text-gold-light">Group</div></div>
+          </Link>
+          <div>
+            <div className="text-[10px] uppercase tracking-[0.32em] text-gold-light mb-4">Command Center</div>
+            <div className="font-display text-5xl leading-[0.95] max-w-md">The operating system of the modern real estate firm.</div>
+            <p className="mt-6 text-white/70 max-w-md">Manage properties, leads, customers, staff and finance — from a single console designed for scale.</p>
+          </div>
+          <div className="text-xs text-white/60 max-w-md">Demo credentials pre-filled. Use them to explore the ERP without setting up your own account.</div>
+        </div>
+      </div>
+
+      <div className="grid place-items-center p-8">
+        <div className="w-full max-w-md">
+          <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-3 flex items-center gap-2"><LockKeyhole size={12} /> Staff Sign-in</div>
+          <div className="font-display text-4xl leading-tight">Welcome back.</div>
+          <p className="text-muted-foreground mt-2">Sign in to your Property Hubs workspace.</p>
+
+          <form onSubmit={submit} className="mt-8 space-y-4" data-testid="login-form">
+            <div>
+              <Label>Email address</Label>
+              <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} data-testid="login-email" />
+            </div>
+            <div>
+              <Label>Password</Label>
+              <Input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} data-testid="login-password" />
+            </div>
+            <Button type="submit" disabled={busy} className="w-full bg-brand text-white hover:bg-brand-600 h-11" data-testid="login-submit">{busy ? "Signing in…" : "Sign in to workspace"}</Button>
+          </form>
+
+          <div className="mt-8 rounded-lg border border-border bg-card p-4 text-xs text-muted-foreground">
+            <div className="uppercase tracking-widest text-brand mb-1">Demo access</div>
+            <div>Email: <span className="text-foreground">superadmin@propertyhubs.com</span></div>
+            <div>Password: <span className="text-foreground">Admin@123</span></div>
+          </div>
+
+          <Link to="/" className="mt-6 inline-block text-sm text-muted-foreground hover:text-brand" data-testid="back-to-site">← Back to public website</Link>
+        </div>
+      </div>
+    </div>
+  );
+}
