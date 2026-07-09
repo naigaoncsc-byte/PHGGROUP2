@@ -997,9 +997,9 @@ DEFAULT_WA_TEMPLATES = [
 
 
 class WATemplateIn(BaseModel):
-    name: str
-    category: str = "custom"
-    message: str
+    name: str = Field(min_length=2, max_length=120)
+    category: Literal["follow_up", "welcome", "site_visit", "offer", "feedback", "custom"] = "custom"
+    message: str = Field(min_length=5, max_length=4000)
 
 
 @api.get("/whatsapp/templates")
@@ -1028,12 +1028,16 @@ async def update_wa_template(
     payload: WATemplateIn,
     user: dict = Depends(require_role("super_admin", "admin", "manager", "team_leader", "sales_executive", "telecaller")),
 ):
+    try:
+        oid = ObjectId(tid)
+    except Exception:
+        raise HTTPException(404, "Not found")
     update = payload.model_dump()
     update["updated_at"] = now_iso()
-    r = await db.wa_templates.update_one({"_id": ObjectId(tid)}, {"$set": update})
+    r = await db.wa_templates.update_one({"_id": oid}, {"$set": update})
     if r.matched_count == 0:
         raise HTTPException(404, "Not found")
-    doc = await db.wa_templates.find_one({"_id": ObjectId(tid)})
+    doc = await db.wa_templates.find_one({"_id": oid})
     return doc_to_out(doc)
 
 
@@ -1042,7 +1046,11 @@ async def delete_wa_template(
     tid: str,
     user: dict = Depends(require_role("super_admin", "admin", "manager")),
 ):
-    r = await db.wa_templates.delete_one({"_id": ObjectId(tid)})
+    try:
+        oid = ObjectId(tid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    r = await db.wa_templates.delete_one({"_id": oid})
     if r.deleted_count == 0:
         raise HTTPException(404, "Not found")
     return {"ok": True}

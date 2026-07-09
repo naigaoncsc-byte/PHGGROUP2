@@ -87,7 +87,7 @@ export default function WhatsAppTemplates() {
                 </div>
                 <div className="shrink-0">
                   <Button variant="ghost" size="sm" onClick={() => { setEditing(t); setForm({ name: t.name, category: t.category, message: t.message }); setOpen(true); }} data-testid={`edit-tpl-${t.id}`}><Pencil size={14} /></Button>
-                  <Button variant="ghost" size="sm" onClick={() => del(t)}><Trash2 size={14} className="text-destructive" /></Button>
+                  <Button variant="ghost" size="sm" onClick={() => del(t)} data-testid={`del-tpl-${t.id}`}><Trash2 size={14} className="text-destructive" /></Button>
                 </div>
               </div>
               <div className="mt-3 text-sm text-foreground/85 whitespace-pre-line line-clamp-6 rounded-md bg-muted/40 p-3 border border-border/60">{t.message}</div>
