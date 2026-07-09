@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Copy, Facebook, Instagram, Mail, Webhook, Check } from "lucide-react";
 import { toast, Toaster } from "sonner";
 
-function EndpointRow({ label, path, icon: Icon, hint }) {
+function EndpointRow({ label, path, icon: Icon, hint, testKey }) {
   const url = `${API}${path}`;
   const [copied, setCopied] = useState(false);
   const copy = async () => {
@@ -16,7 +16,7 @@ function EndpointRow({ label, path, icon: Icon, hint }) {
     } catch { toast.error("Copy failed"); }
   };
   return (
-    <div className="rounded-lg border border-border p-3 bg-muted/30" data-testid={`endpoint-${label.toLowerCase().replace(/\W+/g, "-")}`}>
+    <div className="rounded-lg border border-border p-3 bg-muted/30" data-testid={`endpoint-${testKey}`}>
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
           <Icon size={16} className="text-brand shrink-0" />
@@ -73,13 +73,13 @@ export default function Settings() {
           </div>
         </div>
         <div className="grid md:grid-cols-2 gap-4">
-          <EndpointRow label="Meta / Facebook Lead Ads" path="/webhooks/facebook" icon={Facebook}
+          <EndpointRow testKey="meta-facebook-lead-ads" label="Meta / Facebook Lead Ads" path="/webhooks/facebook" icon={Facebook}
             hint="Handles native Meta Lead Ads webhook shape (entry[].changes[].value.field_data). Also accepts flat {name, phone, email} JSON from Zapier/Make. GET on the same URL supports Facebook's subscription verification (hub.challenge)." />
-          <EndpointRow label="Meta / Instagram DM lead" path="/webhooks/instagram" icon={Instagram}
+          <EndpointRow testKey="meta-instagram-dm-lead" label="Meta / Instagram DM lead" path="/webhooks/instagram" icon={Instagram}
             hint="Accepts flat {name, phone, message} JSON. Wire Instagram DM automations here." />
-          <EndpointRow label="Email → Lead" path="/webhooks/email" icon={Mail}
+          <EndpointRow testKey="email-lead" label="Email → Lead" path="/webhooks/email" icon={Mail}
             hint="Point your email parser (Zapier, Make, Cloudflare Email Workers) here. Accepts {from_name, from_email, subject, body, phone}." />
-          <EndpointRow label="Generic (any source)" path="/webhooks/generic" icon={Webhook}
+          <EndpointRow testKey="generic-any-source" label="Generic (any source)" path="/webhooks/generic" icon={Webhook}
             hint="Universal receiver — accepts any JSON, normalises common keys (name, phone, email, message, interest) and creates a lead with source=generic." />
         </div>
         <div className="mt-4 text-xs text-muted-foreground">

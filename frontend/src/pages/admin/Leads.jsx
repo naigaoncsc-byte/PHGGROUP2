@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
+import { api, formatApiError } from "@/lib/api";
 import WhatsAppTemplateSender from "@/components/WhatsAppTemplateSender";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -49,6 +49,8 @@ export default function AdminLeads() {
     e.preventDefault(); setBusy(true);
     try {
       const payload = { ...form };
+      if (!payload.email) delete payload.email;
+      if (!payload.follow_up_date) delete payload.follow_up_date;
       // Attach staff name for display when assigning
       if (payload.assigned_to) {
         const s = eligibleStaff.find((x) => x.id === payload.assigned_to);
@@ -59,7 +61,7 @@ export default function AdminLeads() {
       if (editing) await api.put(`/leads/${editing.id}`, payload);
       else await api.post("/leads", payload);
       toast.success("Saved"); setOpen(false); load();
-    } catch (e) { toast.error(e.response?.data?.detail || "Failed"); }
+    } catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Failed"); }
     finally { setBusy(false); }
   };
 
@@ -116,14 +118,16 @@ export default function AdminLeads() {
               <th className="text-left px-4 py-3">Name</th>
               <th className="text-left px-4 py-3">Phone</th>
               <th className="text-left px-4 py-3">Source</th>
+              <th className="text-left px-4 py-3">Temp</th>
               <th className="text-left px-4 py-3">Interest</th>
+              <th className="text-left px-4 py-3">Assigned to</th>
               <th className="text-left px-4 py-3">Stage</th>
               <th className="text-left px-4 py-3">Follow-up</th>
               <th className="text-right px-4 py-3">Actions</th>
             </tr>
           </thead>
           <tbody>
-            {items.length === 0 && <tr><td colSpan={7} className="text-center py-16 text-muted-foreground">No leads yet.</td></tr>}
+            {items.length === 0 && <tr><td colSpan={9} className="text-center py-16 text-muted-foreground">No leads yet.</td></tr>}
             {items.map((l) => {
               const isTomorrow = l.follow_up_date && (() => {
                 const t = new Date(); t.setDate(t.getDate() + 1);

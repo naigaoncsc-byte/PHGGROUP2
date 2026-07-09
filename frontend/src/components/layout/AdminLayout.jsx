@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Link } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { api } from "@/lib/api";
-import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, Settings, LogOut, ExternalLink, Bell } from "lucide-react";
+import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, Bell } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 const baseNav = [
@@ -29,9 +29,18 @@ export default function AdminLayout() {
       .catch(() => setReminderCount(0));
   }, [user]);
 
-  const nav = user?.role === "super_admin"
-    ? [...baseNav.slice(0, 7), { to: "/admin/permissions", label: "Permissions", icon: KeyRound }, ...baseNav.slice(7)]
-    : baseNav;
+  const nav = (() => {
+    let items = [...baseNav];
+    // Users management: Super Admin + Admin
+    if (user?.role === "super_admin" || user?.role === "admin") {
+      items.splice(items.length - 1, 0, { to: "/admin/users", label: "Users", icon: ShieldCheck });
+    }
+    if (user?.role === "super_admin") {
+      items.splice(items.length - 1, 0, { to: "/admin/permissions", label: "Permissions", icon: KeyRound });
+      items.splice(items.length - 1, 0, { to: "/admin/trash", label: "Recycle Bin", icon: Archive });
+    }
+    return items;
+  })();
 
   const doLogout = async () => { await logout(); navigate("/admin/login"); };
 

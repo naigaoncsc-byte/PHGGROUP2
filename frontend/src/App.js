@@ -20,6 +20,8 @@ import AdminReports from "@/pages/admin/Reports";
 import AdminLegal from "@/pages/admin/Legal";
 import AdminPermissions from "@/pages/admin/Permissions";
 import WhatsAppTemplates from "@/pages/admin/WhatsAppTemplates";
+import AdminUsers from "@/pages/admin/Users";
+import AdminTrash from "@/pages/admin/Trash";
 import Settings from "@/pages/admin/Settings";
 
 export default function App() {
@@ -50,6 +52,8 @@ export default function App() {
               <Route path="legal" element={<AdminLegal />} />
               <Route path="permissions" element={<AdminPermissions />} />
               <Route path="whatsapp-templates" element={<WhatsAppTemplates />} />
+              <Route path="users" element={<AdminUsers />} />
+              <Route path="trash" element={<AdminTrash />} />
               <Route path="settings" element={<Settings />} />
             </Route>
           </Routes>

@@ -6,8 +6,9 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Plus, Pencil, Trash2 } from "lucide-react";
+import { Plus, Pencil, Trash2, Upload } from "lucide-react";
 import { toast, Toaster } from "sonner";
+import CustomerImportDialog from "@/components/CustomerImportDialog";
 
 const EMPTY = { name: "", email: "", phone: "", customer_type: "buyer", address: "", city: "", notes: "" };
 const TYPES = ["buyer", "seller", "tenant", "investor", "owner"];
@@ -16,6 +17,7 @@ export default function AdminCustomers() {
   const [items, setItems] = useState([]);
   const [type, setType] = useState("all");
   const [open, setOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
@@ -52,6 +54,7 @@ export default function AdminCustomers() {
             <SelectTrigger className="w-48" data-testid="cust-type-filter"><SelectValue /></SelectTrigger>
             <SelectContent><SelectItem value="all">All types</SelectItem>{TYPES.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
           </Select>
+          <Button variant="outline" onClick={() => setImportOpen(true)} data-testid="import-customers-btn"><Upload size={14} className="mr-1" />Import</Button>
           <Button onClick={() => { setEditing(null); setForm(EMPTY); setOpen(true); }} className="bg-brand text-white hover:bg-brand-600" data-testid="add-customer-btn"><Plus size={14} className="mr-1" />Add customer</Button>
         </div>
       </div>
@@ -108,6 +111,8 @@ export default function AdminCustomers() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <CustomerImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={() => load()} />
     </div>
   );
 }

@@ -410,7 +410,7 @@ async def delete_property(pid: str, user: dict = Depends(require_role("super_adm
 # ---------- Leads ----------
 @api.get("/leads")
 async def list_leads(stage: Optional[str] = None, source: Optional[str] = None, search: Optional[str] = None, user: dict = Depends(get_current_user)):
-    q = {}
+    q = {"deleted_at": {"$exists": False}}
     if stage:
         q["stage"] = stage
     if source:
@@ -600,11 +600,213 @@ async def update_lead(lid: str, p: LeadIn, user: dict = Depends(get_current_user
 
 
 @api.delete("/leads/{lid}")
-async def delete_lead(lid: str, user: dict = Depends(require_role("super_admin", "admin", "manager"))):
-    r = await db.leads.delete_one({"_id": ObjectId(lid)})
-    if r.deleted_count == 0:
+async def delete_lead(lid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "team_leader", "sales_executive", "telecaller"))):
+    """Soft-delete: move to recycle bin (super_admin can restore)."""
+    try:
+        oid = ObjectId(lid)
+    except Exception:
         raise HTTPException(404, "Not found")
+    r = await db.leads.update_one(
+        {"_id": oid, "deleted_at": {"$exists": False}},
+        {"$set": {
+            "deleted_at": now_iso(),
+            "deleted_by": user["id"],
+            "deleted_by_name": user.get("name", ""),
+            "deleted_by_role": user.get("role", ""),
+        }},
+    )
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True, "moved_to": "recycle_bin"}
+
+
+@api.get("/leads/trash/list")
+async def list_deleted_leads(user: dict = Depends(require_role("super_admin"))):
+    docs = await db.leads.find({"deleted_at": {"$exists": True}}).sort("deleted_at", -1).limit(500).to_list(500)
+    return [doc_to_out(d) for d in docs]
+
+
+class RestoreLeadIn(BaseModel):
+    assigned_to: Optional[str] = None
+    assigned_to_name: Optional[str] = None
+
+
+@api.post("/leads/trash/{lid}/restore")
+async def restore_lead(lid: str, payload: RestoreLeadIn, user: dict = Depends(require_role("super_admin"))):
+    try:
+        oid = ObjectId(lid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    unset = {"deleted_at": "", "deleted_by": "", "deleted_by_name": "", "deleted_by_role": ""}
+    set_ = {"restored_at": now_iso(), "restored_by": user["id"]}
+    if payload.assigned_to is not None:
+        set_["assigned_to"] = payload.assigned_to
+        set_["assigned_to_name"] = payload.assigned_to_name or ""
+    r = await db.leads.update_one({"_id": oid, "deleted_at": {"$exists": True}}, {"$set": set_, "$unset": unset})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found or not in bin")
+    doc = await db.leads.find_one({"_id": oid})
+    return doc_to_out(doc)
+
+
+@api.delete("/leads/trash/{lid}/purge")
+async def purge_lead(lid: str, user: dict = Depends(require_role("super_admin"))):
+    """Permanent deletion — only super_admin."""
+    try:
+        oid = ObjectId(lid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    r = await db.leads.delete_one({"_id": oid, "deleted_at": {"$exists": True}})
+    if r.deleted_count == 0:
+        raise HTTPException(404, "Not found in bin")
+    return {"ok": True, "purged": True}
+
+
+@api.post("/leads/trash/empty")
+async def empty_trash(user: dict = Depends(require_role("super_admin"))):
+    r = await db.leads.delete_many({"deleted_at": {"$exists": True}})
+    return {"ok": True, "purged": r.deleted_count}
+
+
+# ---------- User Management (role hierarchy) ----------
+# Super Admin → creates anyone (including Admins).
+# Admin       → creates Manager, Team Leader, Sales Executive, Telecaller, Reception, HR, Accountant, Legal, Document Executive, Customer.
+# Anyone else → cannot create users.
+
+USER_HIERARCHY_ALLOWED = {
+    "super_admin": {"admin", "manager", "team_leader", "sales_executive", "telecaller", "reception", "hr", "accountant", "legal", "document_executive", "customer", "super_admin"},
+    "admin": {"manager", "team_leader", "sales_executive", "telecaller", "reception", "hr", "accountant", "legal", "document_executive", "customer"},
+}
+
+
+def _can_create_role(creator_role: str, target_role: str) -> bool:
+    allowed = USER_HIERARCHY_ALLOWED.get(creator_role, set())
+    return target_role in allowed
+
+
+class UserAdminCreate(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=6)
+    name: str
+    role: str
+    phone: Optional[str] = ""
+    branch: Optional[str] = ""
+
+
+class UserAdminUpdate(BaseModel):
+    name: Optional[str] = None
+    role: Optional[str] = None
+    phone: Optional[str] = None
+    branch: Optional[str] = None
+    password: Optional[str] = None
+    active: Optional[bool] = None
+
+
+@api.get("/users")
+async def list_users(user: dict = Depends(require_role("super_admin", "admin"))):
+    docs = await db.users.find({}).sort("created_at", -1).limit(500).to_list(500)
+    out = []
+    for d in docs:
+        d["id"] = str(d.pop("_id"))
+        d.pop("password_hash", None)
+        out.append(d)
+    return out
+
+
+@api.post("/users")
+async def admin_create_user(payload: UserAdminCreate, user: dict = Depends(require_role("super_admin", "admin"))):
+    if payload.role not in ROLES:
+        raise HTTPException(400, "Invalid role")
+    if not _can_create_role(user["role"], payload.role):
+        raise HTTPException(403, f"{user['role']} cannot create users with role '{payload.role}'")
+    email = payload.email.lower()
+    if await db.users.find_one({"email": email}):
+        raise HTTPException(400, "Email already registered")
+    doc = {
+        "email": email,
+        "password_hash": hash_password(payload.password),
+        "name": payload.name,
+        "role": payload.role,
+        "phone": payload.phone,
+        "branch": payload.branch,
+        "active": True,
+        "created_at": now_iso(),
+        "created_by": user["id"],
+        "created_by_name": user.get("name", ""),
+    }
+    res = await db.users.insert_one(doc)
+    doc["id"] = str(res.inserted_id)
+    doc.pop("_id", None)
+    doc.pop("password_hash", None)
+    return doc
+
+
+@api.put("/users/{uid}")
+async def admin_update_user(uid: str, payload: UserAdminUpdate, user: dict = Depends(require_role("super_admin", "admin"))):
+    try:
+        oid = ObjectId(uid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    target = await db.users.find_one({"_id": oid})
+    if not target:
+        raise HTTPException(404, "Not found")
+    # An Admin cannot edit a Super Admin or another Admin (only Super Admin can).
+    if user["role"] == "admin" and target.get("role") in ("super_admin", "admin"):
+        raise HTTPException(403, "Admins cannot modify Admin or Super Admin accounts")
+    upd = {}
+    if payload.name is not None:
+        upd["name"] = payload.name
+    if payload.phone is not None:
+        upd["phone"] = payload.phone
+    if payload.branch is not None:
+        upd["branch"] = payload.branch
+    if payload.active is not None:
+        upd["active"] = payload.active
+    if payload.role is not None:
+        if payload.role not in ROLES:
+            raise HTTPException(400, "Invalid role")
+        if not _can_create_role(user["role"], payload.role):
+            raise HTTPException(403, f"{user['role']} cannot assign role '{payload.role}'")
+        upd["role"] = payload.role
+    if payload.password:
+        upd["password_hash"] = hash_password(payload.password)
+    upd["updated_at"] = now_iso()
+    upd["updated_by"] = user["id"]
+    await db.users.update_one({"_id": oid}, {"$set": upd})
+    doc = await db.users.find_one({"_id": oid})
+    doc["id"] = str(doc.pop("_id"))
+    doc.pop("password_hash", None)
+    return doc
+
+
+@api.delete("/users/{uid}")
+async def admin_delete_user(uid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    try:
+        oid = ObjectId(uid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if uid == user["id"]:
+        raise HTTPException(400, "Cannot delete your own account")
+    target = await db.users.find_one({"_id": oid})
+    if not target:
+        raise HTTPException(404, "Not found")
+    if user["role"] == "admin" and target.get("role") in ("super_admin", "admin"):
+        raise HTTPException(403, "Admins cannot delete Admin or Super Admin accounts")
+    if target.get("role") == "super_admin":
+        # count how many super admins exist — refuse to delete the last one
+        remaining = await db.users.count_documents({"role": "super_admin"})
+        if remaining <= 1:
+            raise HTTPException(400, "Cannot delete the last Super Admin")
+    await db.users.delete_one({"_id": oid})
     return {"ok": True}
+
+
+@api.get("/users/allowed-roles")
+async def users_allowed_roles(user: dict = Depends(require_role("super_admin", "admin"))):
+    return {"allowed_roles": sorted(list(USER_HIERARCHY_ALLOWED.get(user["role"], set())))}
+
+
+
 
 
 @api.get("/leads/reminders/upcoming")
@@ -734,6 +936,204 @@ async def delete_customer(cid: str, user: dict = Depends(require_role("super_adm
     if r.deleted_count == 0:
         raise HTTPException(404, "Not found")
     return {"ok": True}
+
+
+# ---------- Customer Import (Excel / CSV / Google Sheet) ----------
+import io
+import csv
+import re
+import httpx
+from fastapi import UploadFile, File, Form
+
+CUSTOMER_TYPES = {"buyer", "seller", "tenant", "investor", "owner"}
+
+
+def _norm_header(h: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(h or "").strip().lower()).strip("_")
+
+
+HEADER_ALIASES = {
+    "name": ["name", "full_name", "fullname", "contact_name", "customer_name", "first_name"],
+    "phone": ["phone", "phone_number", "mobile", "mobile_number", "contact", "contact_number", "whatsapp", "cell"],
+    "email": ["email", "email_address", "mail", "e_mail"],
+    "customer_type": ["type", "customer_type", "category", "role"],
+    "address": ["address", "location", "street"],
+    "city": ["city", "town"],
+    "notes": ["notes", "remarks", "comment", "comments", "description"],
+}
+
+
+def _map_row(headers_norm, row_vals):
+    """Return dict with canonical customer keys from a raw row."""
+    idx = {h: i for i, h in enumerate(headers_norm)}
+    out = {}
+    for canonical, aliases in HEADER_ALIASES.items():
+        for a in aliases:
+            if a in idx and idx[a] < len(row_vals):
+                v = row_vals[idx[a]]
+                if v is not None and str(v).strip() != "":
+                    out[canonical] = str(v).strip()
+                    break
+    return out
+
+
+def _parse_csv_bytes(data: bytes):
+    text = data.decode("utf-8-sig", errors="replace")
+    reader = csv.reader(io.StringIO(text))
+    rows = list(reader)
+    if not rows:
+        return [], []
+    return rows[0], rows[1:]
+
+
+def _parse_xlsx_bytes(data: bytes):
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    ws = wb.active
+    it = ws.iter_rows(values_only=True)
+    try:
+        headers = list(next(it))
+    except StopIteration:
+        return [], []
+    rows = [list(r) for r in it]
+    return headers, rows
+
+
+def _gsheet_csv_url(url: str) -> Optional[str]:
+    """Convert Google Sheet share URL to CSV export URL."""
+    m = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", url)
+    if not m:
+        return None
+    sheet_id = m.group(1)
+    gid_m = re.search(r"[#&?]gid=(\d+)", url)
+    gid = gid_m.group(1) if gid_m else "0"
+    return f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}"
+
+
+async def _fetch_url(url: str) -> bytes:
+    async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as c:
+        r = await c.get(url)
+        r.raise_for_status()
+        return r.content
+
+
+class ImportPreviewIn(BaseModel):
+    source_url: Optional[str] = None
+    csv_text: Optional[str] = None
+
+
+async def _load_rows_from_upload(file: Optional[UploadFile], source_url: Optional[str]):
+    """Return (headers_normalised, data_rows, format_name)."""
+    if file is not None:
+        data = await file.read()
+        fname = (file.filename or "").lower()
+        if fname.endswith(".xlsx") or fname.endswith(".xlsm"):
+            h, rows = _parse_xlsx_bytes(data)
+            return [_norm_header(x) for x in h], rows, "xlsx"
+        # default csv
+        h, rows = _parse_csv_bytes(data)
+        return [_norm_header(x) for x in h], rows, "csv"
+    if source_url:
+        # Google Sheet -> CSV
+        gs = _gsheet_csv_url(source_url) or source_url
+        try:
+            data = await _fetch_url(gs)
+        except Exception as e:
+            raise HTTPException(400, f"Could not fetch sheet: {e}")
+        h, rows = _parse_csv_bytes(data)
+        return [_norm_header(x) for x in h], rows, "google_sheet"
+    raise HTTPException(400, "Provide either a file upload or source_url")
+
+
+@api.post("/customers/import/preview")
+async def customer_import_preview(
+    file: Optional[UploadFile] = File(None),
+    source_url: Optional[str] = Form(None),
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "hr")),
+):
+    headers_norm, rows, fmt = await _load_rows_from_upload(file, source_url)
+    sample_mapped = []
+    for r in rows[:10]:
+        mapped = _map_row(headers_norm, r)
+        sample_mapped.append(mapped)
+    return {
+        "format": fmt,
+        "raw_headers": headers_norm,
+        "total_rows": len(rows),
+        "sample": sample_mapped,
+        "recognised_columns": [h for h in headers_norm if any(h in aliases for aliases in HEADER_ALIASES.values())],
+    }
+
+
+@api.post("/customers/import")
+async def customer_import(
+    file: Optional[UploadFile] = File(None),
+    source_url: Optional[str] = Form(None),
+    default_customer_type: str = Form("buyer"),
+    skip_duplicates: bool = Form(True),
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "hr")),
+):
+    headers_norm, rows, fmt = await _load_rows_from_upload(file, source_url)
+
+    imported, skipped, errors = 0, 0, []
+    now = now_iso()
+    for i, r in enumerate(rows, start=2):  # header is row 1
+        try:
+            mapped = _map_row(headers_norm, r)
+            name = mapped.get("name")
+            phone = mapped.get("phone")
+            if not name or not phone:
+                skipped += 1
+                errors.append({"row": i, "reason": "missing name or phone", "data": mapped})
+                continue
+            ctype = (mapped.get("customer_type") or default_customer_type or "buyer").lower()
+            if ctype not in CUSTOMER_TYPES:
+                ctype = "buyer"
+            phone_clean = re.sub(r"\D", "", phone)
+            if skip_duplicates and phone_clean:
+                dup = await db.customers.find_one({"phone": {"$regex": phone_clean + "$"}})
+                if dup:
+                    skipped += 1
+                    continue
+            doc = {
+                "name": name,
+                "email": mapped.get("email"),
+                "phone": phone,
+                "customer_type": ctype,
+                "address": mapped.get("address", ""),
+                "city": mapped.get("city", ""),
+                "notes": mapped.get("notes", "") + (f" [imported from {fmt}]" if mapped.get("notes") else f"[imported from {fmt}]"),
+                "created_at": now,
+                "imported_by": user["id"],
+            }
+            await db.customers.insert_one(doc)
+            imported += 1
+        except Exception as e:
+            skipped += 1
+            errors.append({"row": i, "reason": str(e)})
+
+    return {
+        "ok": True,
+        "format": fmt,
+        "imported": imported,
+        "skipped": skipped,
+        "total_rows": len(rows),
+        "errors": errors[:20],
+        "headers_detected": headers_norm,
+    }
+
+
+@api.get("/customers/import/template.csv")
+async def customer_import_template(user: dict = Depends(require_role("super_admin", "admin", "manager", "hr"))):
+    csv_body = "name,phone,email,customer_type,city,address,notes\nRakesh Kadam,9876543210,rakesh@example.com,buyer,Vasai,Ramdev Park,Prefers 2BHK\nPriya Shah,9998877665,priya@example.com,seller,Naigaon,Sunshine Apts,Ready to move\n"
+    return StreamingResponse(
+        iter([csv_body.encode("utf-8")]),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="customers_template.csv"'},
+    )
+
+
+
 
 
 # ---------- Staff ----------

@@ -1,0 +1,49 @@
+{
+  "summary": "Iteration 7 focused test: Customer Import (CSV/XLSX/Google Sheet URL, preview + import + template.csv), Lead soft-delete + Recycle Bin (list/restore/purge with super-admin-only guards + reassign dropdown), User Management with role hierarchy, and /users/allowed-roles endpoint. Backend: 22/22 pytest tests PASS, 1 XFAIL (iter-6 empty-email 422 still returned by backend — handled frontend-side per iter-7 fix, non-blocking). Frontend: all UI flows verified end-to-end via Playwright — Import dialog complete (preview shows recognised columns/format/rows, import shows imported/skipped/scanned counts, API confirms persistence), Recycle Bin shows deleted lead with deleted_by name+role+timestamp, Restore dialog opens with reassign dropdown (Keep previous / — Unassigned — / staff list of 4 eligible), restore successfully removes lead from bin. Iter-6 React crash on /admin/leads NO LONGER reproduces. Sidebar hierarchy correct: Super Admin sees Users + Recycle Bin + Permissions; Admin sees Users only (no Recycle Bin, no Permissions); Admin's u-role selector correctly hides 'admin' and 'super_admin' options. Admin cannot edit super_admin / other admin rows (edit button disabled). Admin trying to view /admin/trash sees Super-Admin-only gate.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/leads with email=''", "issue": "Backend LeadIn.email is EmailStr and rejects empty string with 422 (iter-6 known behaviour). Iter-7 frontend fix (strip empties in Leads.jsx submit()) is the compensating change. If frontend regresses, users will hit 422 again. Consider coercing '' → None in LeadIn."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Users.jsx delete button (line 147)", "issue": "Delete button uses disabled={!canModify(u)} correctly (hierarchy enforced), but lacks a data-testid attribute (only edit button has data-testid=\"edit-user-{id}\"). Recommend adding data-testid=\"del-user-{id}\" for testability.", "selector": "table [data-testid^=\"user-row-\"] button:has(svg.text-destructive)", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "AdminLayout sidebar", "issues": ["Sidebar testid generated dynamically from label — 'Recycle Bin' becomes 'sidebar-recycle bin' (with space). Works, but consider using explicit testids per menu item to avoid space/special-char surprises for QA scripts."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration7.py",
+    "/app/test_reports/pytest/pytest_iter7_results.xml"
+  ],
+  "action_items": [
+    "(Optional) Add data-testid=\"del-user-{id}\" to the delete button on /admin/users for improved testability.",
+    "(Optional) Coerce empty-string email to None inside LeadIn Pydantic model so backend doesn't rely on frontend stripping to avoid 422 (defence-in-depth for the iter-6 fix).",
+    "(Optional) In AdminLayout, replace auto-generated testids like 'sidebar-recycle bin' (space-containing) with explicit stable IDs (e.g. sidebar-trash, sidebar-users)."
+  ],
+  "critical_code_review_comments": [
+    "server.py delete_lead uses require_role('super_admin','admin','manager','team_leader','sales_executive','telecaller') — that includes low-level roles like telecaller who can now soft-delete leads into a bin only super_admin can restore/purge from. This is intentional per spec but flags an operational risk (a rogue telecaller can move active leads to the bin en masse). Consider adding an audit-log entry on soft-delete for traceability.",
+    "server.py admin_delete_user 'last super_admin' guard (line 795) is currently unreachable in normal flow because 'cannot delete own account' guard fires first when count=1 (only self can be the last super). Defence is fine but keep as documented dead-code branch.",
+    "server.py customer_import inserts customer even if email is empty/None → email:null persists. Optional: mirror the LeadIn stripping for customer email uniqueness enforcement in future.",
+    "Trash.jsx page-level gate (isSuper check at line 72) is good, but the route in App.js has no wrapping ProtectedRoute check for super_admin — non-super users can navigate to the URL and see the 'Super Admin only' card. Backend still enforces 403 on list_deleted_leads. Consider adding a role-check on the router side as well.",
+    "Users.jsx delete button missing data-testid (line 147) — testability gap; adding data-testid=\"del-user-{id}\" would allow automated hierarchy checks on delete.",
+    "CustomerImportDialog: recognised_columns shown in preview does not distinguish which alias maps to which canonical field — UX could highlight mapping (e.g. 'mobile → phone'). Not a bug, an improvement.",
+    "server.py restore_lead sets restored_at/restored_by on the doc but doc_to_out doesn't exclude these on GET — leads returned to /api/leads carry restored_at metadata which the frontend never uses. Not harmful, minor cleanup."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration7.py"
+  ],
+  "success_rate": {
+    "backend": "100% (22 passed, 1 xfailed for known iter-6 empty-email edge)",
+    "frontend": "100% (all iter-7 UI flows verified: import preview + import + template download, sidebar hierarchy for super/admin, users page role select, users hierarchy row-disable, recycle bin list + restore dialog + reassign dropdown + purge, iter-6 React crash regression clear)"
+  },
+  "test_credentials": "Super Admin: superadmin@propertyhubs.com / Admin@123 (working). Test Admin: newadmin@propertyhubs.com / Admin@123 (working). Both verified via curl and Playwright login.",
+  "seed_data_creation": "Backend tests created several TEST_ prefixed users (TEST_Admin_*, TEST_Mgr_*, TEST_SuperA, TEST_SuperB — most cleaned up after tests). Frontend tests created 2 ZTEST_UI_A/B customer rows + 1 ZTEST_TrashUI lead (created→soft-deleted→restored→re-deleted→purged, so no leftover). Some TEST_ leads created during iter-6 backend testing remain in the Recycle Bin (visible in screenshot).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Iteration 7 verified fully. All 3 iter-6 HIGH bugs fixed: (a) Leads.jsx table header + tbody columns aligned (no visual misalignment observed), (b) empty-email is stripped frontend-side before POST (no 422 or app crash), (c) toast errors coerced via formatApiError so 422 arrays no longer trigger a React red-screen (verified /admin/leads doesn't crash). Recycle Bin has 2 leftover TEST_Iter7LeadSoftDel_* rows from earlier test run that were not purged — safe to Empty bin if desired. When retesting: verify /api/leads/trash/list stays super-admin-only, /admin/users role selector for admin excludes admin/super_admin, and CustomerImportDialog file input is [data-testid=\"import-file\"] (which IS the <input type=\"file\"> element itself — set_input_files targets it directly).",
+  "rca_of_the_issue": "N/A — no blocking issues found in iteration 7. Backend fully functional (soft-delete uses $exists filter, role hierarchy enforced via _can_create_role + admin-target-role guards, CSV/XLSX/gsheet all parsed via _load_rows_from_upload). Frontend UI wiring, testids, dialogs, sidebar visibility all correct."
+}
