@@ -1,0 +1,101 @@
+{
+  "project_name": "Property Hubs Group",
+  "app_type": "hybrid_fullstack",
+  "theme_strategy": "Both light and dark themes required with a toggle. Marketing site leans towards immersive imagery (Light mode preference but Dark mode ready). Dashboard requires high data clarity (Light/Dark switchable).",
+  "colors": {
+    "brand_primary": "#0F4C81",
+    "brand_accent": "#D4AF37",
+    "neutral": {
+      "white": "#FFFFFF",
+      "light_gray": "#F3F4F6",
+      "medium_gray": "#9CA3AF",
+      "dark_gray": "#1F2937",
+      "black_tinted": "#0B1120"
+    },
+    "dashboard_specific": {
+      "bg_light": "#F8FAFC",
+      "bg_dark": "#0A0F1C",
+      "surface_light": "#FFFFFF",
+      "surface_dark": "#111827",
+      "border_light": "#E2E8F0",
+      "border_dark": "#1E293B"
+    },
+    "rules": "Never use pure #000000. Always tint dark backgrounds slightly with primary blue (e.g., #0A0F1C) to maintain color harmony. Use #0F4C81 as the authoritative primary action color. #D4AF37 (Champagne Gold) must be used sparingly for premium badges, active states, or subtle highlights."
+  },
+  "typography": {
+    "fonts": {
+      "display": "Cormorant Garamond, serif",
+      "body": "Outfit, sans-serif",
+      "mono": "JetBrains Mono, monospace"
+    },
+    "scale": {
+      "h1": "text-4xl sm:text-5xl lg:text-6xl tracking-tighter",
+      "h2": "text-2xl sm:text-3xl lg:text-4xl tracking-tight",
+      "h3": "text-xl sm:text-2xl",
+      "body": "text-base leading-relaxed",
+      "small_label": "text-xs sm:text-sm uppercase tracking-[0.2em] font-medium"
+    },
+    "rules": "BANNED: Inter, Roboto. Public marketing pages MUST use Cormorant Garamond for main headings to establish luxury/premium feel. Dashboard and body text MUST use Outfit for crisp, geometric modern clarity."
+  },
+  "visual_enhancers": {
+    "glassmorphism": "Use Crystal Glass effect: backdrop-blur-xl bg-white/70 (light) or bg-black/60 (dark). MUST have a delicate 1px inner stroke (border-white/20). CRITICAL: Do NOT use fully transparent backgrounds for navs or floating elements over content.",
+    "shadows": "Ambient diffuse shadows: shadow-[0_8px_32px_rgba(15,76,129,0.08)]. Avoid harsh black drop shadows.",
+    "borders": "Use subtle 1px borders (border-border/40) for grids to expose technical structure in the dashboard. Max border-radius of 8px to 12px for cards to maintain corporate sharpness."
+  },
+  "components": {
+    "buttons": "Modern shapes. Primary buttons: bg-[#0F4C81] text-white with hover state slightly lighter. Add subtle interaction transforms (-translate-y-[1px]).",
+    "cards": "Flat solid background with 1px border. Do not overuse shadows. On hover, apply slight lift and shadow-md.",
+    "tables": "Clean, dense. Use border-collapse. Subdued header backgrounds. Actions hidden in a Shadcn DropdownMenu.",
+    "forms": "Use Shadcn components. Focus states MUST have higher contrast ring (e.g., ring-2 ring-[#0F4C81])."
+  },
+  "layouts": {
+    "marketing_public_site": {
+      "strategy": "Asymmetrical, immersive. Use Tailwind Spacing heavily (p-12, p-16, p-24). Avoid generic Bootstrap 12-column symmetry.",
+      "hero": "Hero imagery overlay max opacity is bg-black/40 or bg-gradient-to-r from-[#0F4C81]/80 to-transparent. Let architecture be visible."
+    },
+    "dashboard_erp": {
+      "strategy": "High Density Grid (Bento style). Base grid md:grid-cols-3 lg:grid-cols-4 with gap-4 or gap-6.",
+      "structure": "Fixed left sidebar or top glass nav. Content area must be strictly structured, maximizing horizontal and vertical space."
+    }
+  },
+  "motion": {
+    "rules": "No generic 'transition: all'. Micro-interactions for buttons (transform, opacity). Smooth entrance staggers for property lists. Respect 'prefers-reduced-motion'."
+  },
+  "accessibility": {
+    "contrast": "Ensure minimum 4.5:1 ratio for normal text. Use APCA standards if possible.",
+    "testing": "CRITICAL: All interactive elements (buttons, links, inputs, dialog triggers) MUST include a 'data-testid' attribute (e.g., data-testid='submit-lead-button')."
+  },
+  "media": {
+    "image_urls": {
+      "luxury_villas": [
+        "https://images.pexels.com/photos/29334668/pexels-photo-29334668.png?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "https://images.pexels.com/photos/13203179/pexels-photo-13203179.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"
+      ],
+      "high_rise_apartments": [
+        "https://images.unsplash.com/photo-1534655610770-dd69616f05ff?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwzfHxsdXh1cnklMjBoaWdocmlzZSUyMGFwYXJ0bWVudCUyMGJ1aWxkaW5nJTIwZXh0ZXJpb3J8ZW58MHx8fHwxNzgxODU2NzQ4fDA&ixlib=rb-4.1.0&q=85",
+        "https://images.unsplash.com/photo-1624204386084-dd8c05e32226?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwxfHxsdXh1cnklMjBoaWdocmlzZSUyMGFwYXJ0bWVudCUyMGJ1aWxkaW5nJTIwZXh0ZXJpb3J8ZW58MHx8fHwxNzgxODU2NzQ4fDA&ixlib=rb-4.1.0&q=85",
+        "https://images.unsplash.com/photo-1565953522043-baea26b83b7e?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHw0fHxsdXh1cnklMjBoaWdocmlzZSUyMGFwYXJ0bWVudCUyMGJ1aWxkaW5nJTIwZXh0ZXJpb3J8ZW58MHx8fHwxNzgxODU2NzQ4fDA&ixlib=rb-4.1.0&q=85"
+      ],
+      "corporate_team": [
+        "https://images.unsplash.com/photo-1714974528718-b3b52f91c334?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDk1NzZ8MHwxfHNlYXJjaHwzfHxidXNpbmVzcyUyMHBlb3BsZSUyMGNvcnBvcmF0ZSUyMG1lZXRpbmclMjBtb2Rlcm58ZW58MHx8fHwxNzgzMDgxNTgzfDA&ixlib=rb-4.1.0&q=85",
+        "https://images.unsplash.com/photo-1542744173-8e7e53415bb0?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDk1NzZ8MHwxfHNlYXJjaHwyfHxidXNpbmVzcyUyMHBlb3BsZSUyMGNvcnBvcmF0ZSUyMG1lZXRpbmclMjBtb2Rlcm58ZW58MHx8fHwxNzgzMDgxNTgzfDA&ixlib=rb-4.1.0&q=85"
+      ]
+    },
+    "rules": "Never use placeholder text/URLs. Always use object-cover to preserve aspect ratio. For mobile, limit image heights (max-h-[80vh])."
+  },
+  "libraries": {
+    "icons": "lucide-react (General) and @phosphor-icons/react (for duotone premium marketing icons if needed)",
+    "motion": "framer-motion",
+    "charts": "recharts or shadcn/ui charts",
+    "notifications": "sonner"
+  },
+  "instructions_to_main_agent": [
+    "NOTE: You have .js files, NOT .tsx files. Share and implement the guidelines using .jsx / .js syntax accordingly.",
+    "Configure Tailwind with the specified colors (primary #0F4C81, accent #D4AF37) and add Cormorant Garamond and Outfit to standard sans/serif stacks.",
+    "Implement a robust layout architecture that cleanly separates the Public Website from the Authenticated ERP Dashboard.",
+    "Use Shadcn UI for the dashboard, form inputs, dialogs, and tables. Restyle them to have 8px-12px rounded corners and a premium feel.",
+    "Marketing sections should primarily rely on standard HTML/Tailwind to allow highly creative, asymmetric grids and overlapping elements.",
+    "Always apply 'data-testid' to critical action elements (e.g., login-button, filter-status, add-property)."
+  ],
+  "UNIVERSAL_GUIDELINES_FOR_MAIN_AGENT": "Avoid 'AI slop' aesthetics. Do not center-align app containers (.App { text-align: left; }). Layer design elements to create z-index depth. Ensure components are reusable and placed logically in src/components/ui. Toast notifications MUST use Sonner. NEVER use AI emojis (🤖💡) for icons; use appropriate Lucide or Phosphor icons."
+}
