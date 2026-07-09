@@ -7,16 +7,26 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Plus, Pencil, Trash2 } from "lucide-react";
+import { Plus, Pencil, Trash2, User } from "lucide-react";
 import { toast, Toaster } from "sonner";
 
-const EMPTY = { name: "", email: "", phone: "", source: "manual", interest: "", stage: "new", notes: "", follow_up_date: "" };
+const EMPTY = { name: "", email: "", phone: "", source: "manual", interest: "", stage: "new", temperature: "warm", notes: "", follow_up_date: "", assigned_to: "", assigned_to_name: "" };
 const STAGES = ["new", "contacted", "qualified", "site_visit", "negotiation", "converted", "lost"];
-const SOURCES = ["website", "manual", "facebook", "whatsapp"];
+const SOURCES = ["website", "manual", "facebook", "meta", "instagram", "whatsapp", "email"];
+const TEMPS = ["cold", "warm", "hot"];
+const TEMP_STYLE = {
+  cold: "bg-sky-100 text-sky-700 border-sky-200",
+  warm: "bg-amber-100 text-amber-800 border-amber-200",
+  hot: "bg-red-100 text-red-700 border-red-200",
+};
+const TEMP_ICON = { cold: "❄", warm: "◐", hot: "🔥" };
 
 export default function AdminLeads() {
   const [items, setItems] = useState([]);
   const [stage, setStage] = useState("all");
+  const [temperature, setTemperature] = useState("all");
+  const [source, setSource] = useState("all");
+  const [eligibleStaff, setEligibleStaff] = useState([]);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY);
@@ -25,16 +35,29 @@ export default function AdminLeads() {
   const load = async () => {
     const params = {};
     if (stage !== "all") params.stage = stage;
+    if (source !== "all") params.source = source;
     const { data } = await api.get("/leads", { params });
-    setItems(data);
+    setItems(temperature === "all" ? data : data.filter((l) => (l.temperature || "warm") === temperature));
   };
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [stage]);
+
+  useEffect(() => {
+    api.get("/staff/eligible-for-leads").then((r) => setEligibleStaff(r.data.items || [])).catch(() => setEligibleStaff([]));
+  }, []);
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [stage, source, temperature]);
 
   const submit = async (e) => {
     e.preventDefault(); setBusy(true);
     try {
-      if (editing) await api.put(`/leads/${editing.id}`, form);
-      else await api.post("/leads", form);
+      const payload = { ...form };
+      // Attach staff name for display when assigning
+      if (payload.assigned_to) {
+        const s = eligibleStaff.find((x) => x.id === payload.assigned_to);
+        payload.assigned_to_name = s?.name || "";
+      } else {
+        payload.assigned_to_name = "";
+      }
+      if (editing) await api.put(`/leads/${editing.id}`, payload);
+      else await api.post("/leads", payload);
       toast.success("Saved"); setOpen(false); load();
     } catch (e) { toast.error(e.response?.data?.detail || "Failed"); }
     finally { setBusy(false); }
@@ -60,12 +83,26 @@ export default function AdminLeads() {
           <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1">CRM</div>
           <h1 className="font-display text-4xl leading-tight">Lead Pipeline</h1>
         </div>
-        <div className="flex gap-2">
+        <div className="flex gap-2 flex-wrap">
           <Select value={stage} onValueChange={setStage}>
-            <SelectTrigger className="w-48" data-testid="lead-stage-filter"><SelectValue placeholder="All stages" /></SelectTrigger>
+            <SelectTrigger className="w-40" data-testid="lead-stage-filter"><SelectValue placeholder="All stages" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All stages</SelectItem>
               {STAGES.map(s => <SelectItem key={s} value={s}>{s.replace("_", " ")}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={temperature} onValueChange={setTemperature}>
+            <SelectTrigger className="w-36" data-testid="lead-temp-filter"><SelectValue placeholder="Temperature" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All temps</SelectItem>
+              {TEMPS.map(t => <SelectItem key={t} value={t}>{TEMP_ICON[t]} {t}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={source} onValueChange={setSource}>
+            <SelectTrigger className="w-36" data-testid="lead-source-filter"><SelectValue placeholder="Source" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All sources</SelectItem>
+              {SOURCES.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
             </SelectContent>
           </Select>
           <Button onClick={startNew} className="bg-brand text-white hover:bg-brand-600" data-testid="add-lead-btn"><Plus size={14} className="mr-1" />Add lead</Button>
@@ -99,7 +136,19 @@ export default function AdminLeads() {
                 <td className="px-4 py-3 font-medium">{l.name}</td>
                 <td className="px-4 py-3 text-muted-foreground">{l.phone}</td>
                 <td className="px-4 py-3"><span className="text-xs uppercase tracking-widest bg-brand-50 text-brand px-2 py-0.5 rounded">{l.source}</span></td>
+                <td className="px-4 py-3">
+                  <span className={`text-xs uppercase tracking-widest border px-2 py-0.5 rounded ${TEMP_STYLE[l.temperature || "warm"]}`}>
+                    {TEMP_ICON[l.temperature || "warm"]} {l.temperature || "warm"}
+                  </span>
+                </td>
                 <td className="px-4 py-3 max-w-xs truncate">{l.interest}</td>
+                <td className="px-4 py-3 text-xs">
+                  {l.assigned_to_name ? (
+                    <span className="inline-flex items-center gap-1 bg-brand-50 text-brand px-2 py-0.5 rounded">
+                      <User size={11} />{l.assigned_to_name}
+                    </span>
+                  ) : <span className="text-muted-foreground">Unassigned</span>}
+                </td>
                 <td className="px-4 py-3"><span className={`text-xs uppercase tracking-widest px-2 py-0.5 rounded ${stageColor(l.stage)}`}>{l.stage}</span></td>
                 <td className="px-4 py-3 text-xs">
                   {l.follow_up_date ? (
@@ -137,13 +186,34 @@ export default function AdminLeads() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div><Label>Source</Label>
-                <Select value={form.source} onValueChange={(v) => setForm({ ...form, source: v })}><SelectTrigger><SelectValue /></SelectTrigger>
+                <Select value={form.source} onValueChange={(v) => setForm({ ...form, source: v })}><SelectTrigger data-testid="l-source"><SelectValue /></SelectTrigger>
                   <SelectContent>{SOURCES.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
               <div><Label>Stage</Label>
                 <Select value={form.stage} onValueChange={(v) => setForm({ ...form, stage: v })}><SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>{STAGES.map(s => <SelectItem key={s} value={s}>{s.replace("_", " ")}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Temperature</Label>
+                <Select value={form.temperature || "warm"} onValueChange={(v) => setForm({ ...form, temperature: v })}>
+                  <SelectTrigger data-testid="l-temp"><SelectValue /></SelectTrigger>
+                  <SelectContent>{TEMPS.map(t => <SelectItem key={t} value={t}>{TEMP_ICON[t]} {t}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Assign to <span className="text-muted-foreground text-xs">(eligible staff only)</span></Label>
+                <Select value={form.assigned_to || "__unassigned__"} onValueChange={(v) => setForm({ ...form, assigned_to: v === "__unassigned__" ? "" : v })}>
+                  <SelectTrigger data-testid="l-assigned"><SelectValue placeholder="Unassigned" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__unassigned__">— Unassigned —</SelectItem>
+                    {eligibleStaff.map((s) => (
+                      <SelectItem key={s.id} value={s.id}>{s.name} · {String(s.role || "").replace("_", " ")}{s.branch ? ` (${s.branch})` : ""}</SelectItem>
+                    ))}
+                  </SelectContent>
                 </Select>
               </div>
             </div>

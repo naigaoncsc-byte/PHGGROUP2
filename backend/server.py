@@ -182,14 +182,16 @@ class LeadIn(BaseModel):
     name: str
     email: Optional[EmailStr] = None
     phone: str
-    source: str = "website"  # website/manual/facebook/whatsapp
+    source: str = "website"  # website/manual/facebook/whatsapp/meta/email/instagram
     property_id: Optional[str] = None
     interest: Optional[str] = ""
     budget_min: Optional[float] = None
     budget_max: Optional[float] = None
     stage: str = "new"  # new/contacted/qualified/site_visit/negotiation/converted/lost
+    temperature: Literal["cold", "warm", "hot"] = "warm"
     notes: Optional[str] = ""
-    assigned_to: Optional[str] = None
+    assigned_to: Optional[str] = None  # user id (staff)
+    assigned_to_name: Optional[str] = None
     follow_up_date: Optional[str] = None  # ISO date "YYYY-MM-DD"
 
 
@@ -447,11 +449,143 @@ async def create_inquiry(inq: InquiryIn):
         "property_id": inq.property_id,
         "interest": inq.property_title or "",
         "stage": "new",
+        "temperature": "warm",
         "notes": (inq.message or "") + (f" | Visit: {inq.visit_date}" if inq.visit_date else ""),
         "created_at": now_iso(),
     }
     await db.leads.insert_one(doc)
     return {"ok": True}
+
+
+# ---------- External Lead Webhooks (Meta/Facebook/Instagram/Email) ----------
+WEBHOOK_TOKEN = os.environ.get("WEBHOOK_TOKEN", "")
+
+
+def _check_webhook_token(request: Request):
+    """Optional shared-secret check. If WEBHOOK_TOKEN env is set, incoming
+    webhooks must provide it via ?token=... or X-Webhook-Token header."""
+    if not WEBHOOK_TOKEN:
+        return
+    provided = request.query_params.get("token") or request.headers.get("x-webhook-token")
+    if provided != WEBHOOK_TOKEN:
+        raise HTTPException(401, "Invalid webhook token")
+
+
+async def _create_lead_from_external(source: str, payload: dict) -> dict:
+    """Normalise arbitrary external payload keys into a Lead document."""
+    def pick(*keys):
+        for k in keys:
+            if k in payload and payload[k]:
+                return payload[k]
+        return ""
+
+    name = pick("name", "full_name", "full name", "first_name", "sender_name") or "Unknown Lead"
+    phone = pick("phone", "phone_number", "mobile", "whatsapp", "contact_number", "phone number")
+    email = pick("email", "email_address", "from_email", "sender_email") or None
+    interest = pick("interest", "property", "property_type", "message", "subject", "campaign", "ad_name") or ""
+    budget_raw = pick("budget", "budget_range", "price_range")
+    notes_bits = [f"[{source}]"]
+    if payload.get("form_name"):
+        notes_bits.append(f"form={payload['form_name']}")
+    if payload.get("campaign_name"):
+        notes_bits.append(f"campaign={payload['campaign_name']}")
+    if payload.get("ad_name"):
+        notes_bits.append(f"ad={payload['ad_name']}")
+    if payload.get("message"):
+        notes_bits.append(str(payload["message"])[:800])
+    if budget_raw:
+        notes_bits.append(f"budget={budget_raw}")
+
+    doc = {
+        "name": str(name).strip(),
+        "email": email,
+        "phone": str(phone).strip(),
+        "source": source,
+        "interest": str(interest)[:500],
+        "stage": "new",
+        "temperature": "warm",
+        "notes": " · ".join(notes_bits),
+        "external_id": pick("id", "leadgen_id", "lead_id"),
+        "external_payload": payload,
+        "created_at": now_iso(),
+    }
+    res = await db.leads.insert_one(doc)
+    return {"ok": True, "lead_id": str(res.inserted_id), "source": source}
+
+
+@api.get("/webhooks/{provider}")
+async def webhook_verify(provider: str, request: Request):
+    """Facebook / Meta webhook subscription verification handshake.
+    Returns hub.challenge if hub.verify_token matches WEBHOOK_TOKEN (or accepts any if unset)."""
+    mode = request.query_params.get("hub.mode")
+    token = request.query_params.get("hub.verify_token")
+    challenge = request.query_params.get("hub.challenge")
+    if mode == "subscribe" and challenge and (not WEBHOOK_TOKEN or token == WEBHOOK_TOKEN):
+        return int(challenge) if challenge.isdigit() else challenge
+    raise HTTPException(403, "Verification failed")
+
+
+@api.post("/webhooks/facebook")
+async def webhook_facebook(request: Request):
+    _check_webhook_token(request)
+    body = await request.json()
+    created = []
+
+    # Handle Facebook Lead Ads Webhook shape: { entry: [{changes: [{value: {field_data: [...]}}]}]}
+    if isinstance(body, dict) and "entry" in body:
+        for entry in body.get("entry", []):
+            for change in entry.get("changes", []):
+                val = change.get("value", {})
+                flat = {}
+                for f in val.get("field_data", []) or []:
+                    key = f.get("name") or ""
+                    vals = f.get("values") or []
+                    flat[key] = vals[0] if vals else ""
+                # extra context
+                for k in ("form_id", "leadgen_id", "campaign_name", "ad_name", "form_name"):
+                    if k in val:
+                        flat[k] = val[k]
+                result = await _create_lead_from_external("facebook", flat)
+                created.append(result["lead_id"])
+    else:
+        # Assume Zapier/Meta-flat shape
+        result = await _create_lead_from_external("facebook", body if isinstance(body, dict) else {"raw": body})
+        created.append(result["lead_id"])
+
+    return {"ok": True, "leads_created": len(created), "ids": created}
+
+
+@api.post("/webhooks/meta")
+async def webhook_meta(request: Request):
+    """Alias for Facebook — Meta business platform lead ads."""
+    return await webhook_facebook(request)
+
+
+@api.post("/webhooks/instagram")
+async def webhook_instagram(request: Request):
+    _check_webhook_token(request)
+    body = await request.json()
+    return await _create_lead_from_external("instagram", body if isinstance(body, dict) else {"raw": body})
+
+
+@api.post("/webhooks/email")
+async def webhook_email(request: Request):
+    """Generic email-parsed webhook. Accepts JSON with keys: from_name, from_email,
+    subject, body, phone. Compatible with Zapier, Make, Cloudflare Email Workers etc."""
+    _check_webhook_token(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        body = {"raw": str(body)}
+    body.setdefault("name", body.get("from_name") or body.get("from") or "")
+    body.setdefault("email", body.get("from_email") or body.get("from"))
+    return await _create_lead_from_external("email", body)
+
+
+@api.post("/webhooks/generic")
+async def webhook_generic(request: Request):
+    _check_webhook_token(request)
+    body = await request.json()
+    return await _create_lead_from_external("generic", body if isinstance(body, dict) else {"raw": body})
 
 
 @api.put("/leads/{lid}", response_model=LeadOut)
@@ -614,6 +748,45 @@ async def list_staff(search: Optional[str] = None, user: dict = Depends(require_
         ]
     docs = await db.staff.find(q).sort("created_at", -1).limit(500).to_list(500)
     return [doc_to_out(d) for d in docs]
+
+
+LEAD_ELIGIBLE_ROLES = ["sales_executive", "telecaller", "team_leader", "manager", "reception"]
+
+
+@api.get("/staff/eligible-for-leads")
+async def staff_eligible_for_leads(user: dict = Depends(get_current_user)):
+    """Return the pool of users who can be assigned leads. Sourced from both
+    the users collection (login accounts) and the staff HR collection."""
+    users_docs = await db.users.find({"role": {"$in": LEAD_ELIGIBLE_ROLES}}).to_list(500)
+    staff_docs = await db.staff.find({"role": {"$in": LEAD_ELIGIBLE_ROLES}, "status": "active"}).to_list(500)
+
+    pool = {}
+    for u in users_docs:
+        pool[str(u["_id"])] = {
+            "id": str(u["_id"]),
+            "name": u.get("name", u.get("email", "—")),
+            "role": u.get("role"),
+            "branch": u.get("branch"),
+            "email": u.get("email"),
+            "source": "user",
+        }
+    for s in staff_docs:
+        sid = str(s["_id"])
+        # user account has priority if same email exists
+        if any(v.get("email") == s.get("email") for v in pool.values()):
+            continue
+        pool[sid] = {
+            "id": sid,
+            "name": s.get("name", "—"),
+            "role": s.get("role"),
+            "branch": s.get("branch"),
+            "email": s.get("email"),
+            "source": "staff",
+        }
+    return {"eligible_roles": LEAD_ELIGIBLE_ROLES, "items": sorted(pool.values(), key=lambda x: x["name"].lower())}
+
+
+
 
 
 @api.post("/staff", response_model=StaffOut)

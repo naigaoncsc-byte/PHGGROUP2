@@ -1,0 +1,57 @@
+{
+  "summary": "Iteration 6 backend fully passes (17/17 new pytest tests): all 5 webhooks (facebook lead-ads shape + flat/zapier shape, meta alias, instagram, email, generic), GET /webhooks/facebook hub.challenge verification (200 with challenge, 403 without), LeadIn temperature Literal (cold/warm/hot, default warm, invalid=422), LeadIn assigned_to + assigned_to_name persist on POST/PUT and are returned by GET /api/leads, /api/staff/eligible-for-leads returns shape {eligible_roles, items:[…]} — only 5 eligible roles, excludes super_admin, includes both user-account + HR-staff sources (dedup by email). Frontend Settings page renders 4 endpoint rows + full webhook URLs, Copy button copies correct URL to clipboard (verified via navigator.clipboard.readText), and Integrations panel shows Meta/Facebook/Instagram/Email webhook as Ready. Leads page filters (stage/temp/source) all narrow rows correctly; Dialog opens with defaults (◐ warm, — Unassigned —) and assigned-to Select populated from /api/staff/eligible-for-leads. HOWEVER: 3 critical frontend bugs found — see backend_issues=[] & frontend_issues below.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/webhooks/facebook", "issue": "hub.verify_token is currently accepted as ANY value when WEBHOOK_TOKEN env var is unset (documented behaviour, but a Facebook subscribe check with wrong token still succeeds). Acceptable for dev; recommend setting WEBHOOK_TOKEN before production."},
+      {"endpoint": "POST /api/webhooks/* ", "issue": "Webhooks accept payloads unauthenticated (by design), no rate-limit. Recommend WEBHOOK_TOKEN in production."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "AdminLeads (Leads.jsx)", "issue": "Table HEADER row has only 7 <th> (Name, Phone, Source, Interest, Stage, Follow-up, Actions) but BODY row has 9 <td> after adding Temperature + Assigned-to columns. Result: temperature badge renders under 'INTEREST' header, assigned-name pill renders under 'FOLLOW-UP' header, stage/follow-up/actions shift right. Confirmed via screenshot. Also empty-state row uses colSpan={7} instead of 9. Fix: add <th>Temp</th> and <th>Assigned to</th> in the correct positions and update colSpan.", "selector": "table thead > tr / tbody > tr[data-testid^='lead-row-']", "priority": "HIGH"},
+      {"component": "AdminLeads Add-lead form (Leads.jsx submit())", "issue": "The form sends email='' (empty string) when the Email input is left blank, which fails FastAPI EmailStr validation → 422 'value is not a valid email address'. Confirmed: POST /api/leads with {email:''} returns 422; POST without the email key returns 200. Fix: in submit(), delete/nullify payload.email when it's an empty string (same treatment for other optional Email/Date fields).", "selector": "[data-testid='lead-form'] input[type='email']", "priority": "HIGH"},
+      {"component": "AdminLeads submit() error toast", "issue": "toast.error(e.response?.data?.detail || 'Failed') — when the backend returns a 422, FastAPI's `detail` is an ARRAY of {type,loc,msg,input,ctx} objects, not a string. React then tries to render that array as toast content and CRASHES the entire app with 'Uncaught runtime errors: Objects are not valid as a React child (found: object with keys {type, loc, msg, input, ctx})'. This is a red-screen crash requiring page reload. Fix: coerce detail to string (e.g. Array.isArray(detail) ? detail.map(d=>d.msg).join('; ') : String(detail || 'Failed')).", "selector": "n/a — global error handler", "priority": "HIGH"},
+      {"component": "Settings EndpointRow (Settings.jsx line 19)", "issue": "data-testid for the 'Generic (any source)' row renders as 'endpoint-generic-any-source-' with a trailing dash (regex /\\W+/g on 'Generic (any source)' → 'generic-any-source-') — review request expected 'endpoint-generic-any-source' (no trailing dash). Fix: replace(/\\W+/g,'-').replace(/^-|-$/g,'') OR hard-code testids per row.", "selector": "[data-testid='endpoint-generic-any-source']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [
+      {"flow": "Create lead via Add-lead dialog (any lead)", "issue": "Flow is broken end-to-end because of bugs #2 and #3 above — leaving email blank (typical) results in a 422 followed by a full-app React crash. Verified programmatically: creating the same lead via direct POST (without empty email key) works and the row renders with 🔥 HOT badge + assigned staff name correctly.", "affected_selectors": ["[data-testid='l-submit']", "[data-testid='lead-form']"]}
+    ],
+    "design_issues": [
+      {"screen": "/admin/leads", "issues": ["Column-order intent: the review request expects 'Temp (icon+color badge)' and 'Assigned to' as new columns; header row must be updated to reflect them."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration6.py",
+    "/app/test_reports/pytest/pytest_iter6_results.xml"
+  ],
+  "action_items": [
+    "Leads.jsx: add <th>Temp</th> and <th>Assigned to</th> to thead so headers line up with the 9 tds; update empty-state colSpan={7} → 9.",
+    "Leads.jsx submit(): before POST/PUT, strip empty-string optional fields (email, follow_up_date) or send null, so LeadIn EmailStr validation doesn't reject email=''.",
+    "Leads.jsx submit() catch: safely stringify FastAPI 422 detail arrays before passing to toast.error() — currently causes a full React crash rendering pydantic error object as child.",
+    "Settings.jsx EndpointRow: fix data-testid generation so 'Generic (any source)' emits `endpoint-generic-any-source` (strip trailing dash) to match spec.",
+    "(Optional) server.py WEBHOOK_TOKEN loaded once at import time (line 461). If the env var is set after startup, the module-level constant won't pick it up until a restart — document this or read via os.environ.get inside _check_webhook_token()."
+  ],
+  "critical_code_review_comments": [
+    "Leads.jsx line 113-124 vs 135-171 — the JSX <thead>/<tbody> got out of sync when Temp & Assigned columns were added. Root cause: two visual columns added in body without updating the <thead>. Recommend snapshot test for column count.",
+    "Leads.jsx submit() line 48-64: assumes backend error `detail` is always a string. FastAPI validation errors return an array. Global api client interceptor should normalise this.",
+    "Leads.jsx EMPTY constant seeds `email: ''` and `follow_up_date: ''` — should be null/undefined to avoid triggering Pydantic validation on optional fields.",
+    "server.py line 461: WEBHOOK_TOKEN = os.environ.get(...) at import time — not hot-reloadable. Fine here since the value is optional.",
+    "server.py webhook_verify (line 524): `return int(challenge) if challenge.isdigit() else challenge` — FastAPI serialises int as JSON `1234`, but Facebook expects the raw challenge string as the response body. Currently works because Facebook accepts the JSON-encoded number in test mode, but stricter validators may fail. Consider `PlainTextResponse(challenge)`.",
+    "server.py webhook_facebook: no size/rate limit on payload — a malicious poster could flood db.leads. Consider rate-limit or WEBHOOK_TOKEN enforcement in prod.",
+    "Settings.jsx EndpointRow line 19: dynamically-generated data-testid from label breaks contract with review-request spec because of trailing '-' when label ends with ')'. Prefer explicit testId prop per row."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration6.py"
+  ],
+  "success_rate": {
+    "backend": "100% (17/17 iteration-6 pytest tests pass)",
+    "frontend": "62% (10/16 verified end-to-end via Playwright; 3 hard blockers: table header misalignment, form 422 on empty email, React crash on 422 toast; 1 minor: testid trailing dash)"
+  },
+  "test_credentials": "superadmin@propertyhubs.com / Admin@123 (working). Test users auto-registered per test with random-hex emails (mgr_elig_*, cust_elig_*, staff_elig_*).",
+  "seed_data_creation": "Backend tests created ~15 TEST_-prefixed leads (facebook/instagram/email/generic/manual) + 1 TEST staff row + a few TEST_-prefixed user accounts. Frontend testing created 1 ZTEST_HotAssignRow lead. All TEST_/ZTEST_ leads deleted at end of test run; TEST user accounts + TEST_Staff_Sales staff row remain (safe to purge, prefix is TEST_).",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Iteration 6 backend 100% verified via /app/backend/tests/test_iteration6.py (17 tests). If retesting frontend after E1 fixes: verify (a) Leads table header has 9 cols with 'Temp' and 'Assigned to', badges align under the correct headers; (b) creating a lead with blank email via [data-testid='l-submit'] returns 200 (not 422); (c) any 422 from backend surfaces as a toast text, NOT a full React red-screen; (d) [data-testid='endpoint-generic-any-source'] resolves (no trailing dash). Existing eligibleStaff pool now has 4 items in DB: TEST Eligible Mgr (manager), TEST Mgr (manager), TEST Staff Sales (sales_executive), TEST Tele (telecaller). Webhooks are ACCEPTING unauthenticated POSTs (WEBHOOK_TOKEN unset) — this is documented + expected for iteration 6.",
+  "rca_of_the_issue": "Bug #1 (header misalignment): 2 <td> added in tbody without matching <th> in thead. Bug #2 (422 on empty email): EMPTY object in Leads.jsx has email:'' — Pydantic EmailStr rejects empty string; frontend must strip empties before POST. Bug #3 (React crash): toast.error was given FastAPI's array-of-objects detail directly, React tries to render object → throws. Bug #4 (testid trailing dash): label 'Generic (any source)' regex-slugged as 'generic-any-source-' — need to trim leading/trailing dashes."
+}
