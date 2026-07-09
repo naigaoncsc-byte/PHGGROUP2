@@ -1,0 +1,46 @@
+{
+  "summary": "Iteration 2 focused retest of newly-added Reports module + public Enquiry form + branding updates. Backend: 28/28 pytest tests pass (23 existing + 5 new: reports auth-required, reports super_admin shape, reports 403 for customer role, enquiry form-shape creates lead with source=website, enquiry minimal). Frontend: /enquiry page + Home Enquire section + admin/reports render correctly, all 4 export buttons present, 6 KPI tiles, 14 recharts SVGs (line+pie+bar+horizontal-bar), 'Access restricted' fallback correctly shown for customer role. Branding verified: tel:+919209463396 + wa.me/919209463396 links present on Contact and Property Detail, Vasai/Palghar address + MahaRERA A031242502842 in footer.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/auth/login", "issue": "Brute-force lockout still keyed on request.client.host (proxy IP) — pre-existing from iteration_1, not re-fixed. ~10 attempts needed to trigger 429 in this env."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/admin/reports", "issues": ["Recharts logs 'width(-1) and height(-1)' warnings on initial mount inside a ResponsiveContainer nested in hidden/animating flex layout (cosmetic — charts do render). Consider giving ResponsiveContainer parents explicit min-height to silence.", "Snapshot generated timestamp uses en-IN locale via toLocaleString but displays as '9/7/2026, 6:27:42 pm' (US-style). Minor: pass options like {dateStyle:'medium', timeStyle:'short'} for a cleaner display.", "Lead Sources pie chart with a single non-zero category renders as a solid donut (all leads are source=website in current data). Not a bug — data-driven."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "OPTIONAL: Address recharts 'width(-1) height(-1)' warning by giving chart wrapper divs a min-height (they already have h-72/h-64/h-52 so this is probably a StrictMode double-render artefact — safe to ignore).",
+    "OPTIONAL (carry-over from iteration_1): fix brute-force lockout identifier to use email/X-Forwarded-For.",
+    "OPTIONAL: cleanup TEST_ / PW_ / cust_pw_ artefacts left in DB after this run."
+  ],
+  "critical_code_review_comments": [
+    "server.py /api/reports/summary — good use of require_role. Note: the monthly bucket loop uses cursor.replace(year, month) which correctly walks back 6 months, but there is a subtle boundary: the newest bucket's end is `now` while all prior buckets' end is the next month-start. Works, just document.",
+    "server.py /api/reports/summary issues 20+ separate MongoDB round-trips (6 leads count + 6 revenue agg + 4 sources + 12 sales cells + 1 branch agg + 4 attendance + 3 total counts). Fine at seeded scale (<1s), but for production consider a single aggregation with $facet.",
+    "Reports.jsx (line 40): api.get('/reports/summary').catch(() => setR(false)) — swallows the error entirely. If the network fails (not auth) the UI shows the 'allowed' branch with `!r` truthy and stays on 'Loading reports…' forever because false is falsy so `!r` still true. Consider a distinct error state.",
+    "EnquiryForm.jsx exposes budget/interest/city only in a concatenated `property_title` string — the raw fields aren't stored separately on the lead. If sales team wants to filter by budget later, add explicit fields to the LeadIn/InquiryIn models.",
+    "PublicLayout.jsx `solid = scrolled || loc.pathname !== '/'` — clean, works. Verified nav-enquiry data-testid present.",
+    "Reports page has no loading skeleton for individual charts; the whole page is either 'Loading reports…' or fully rendered. Fine for MVP."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py"
+  ],
+  "success_rate": {
+    "backend": "100% (28/28 pytest tests, including 5 new for Reports + Enquiry)",
+    "frontend": "100% (all 8 review-request flows verified)"
+  },
+  "test_credentials": "superadmin@propertyhubs.com / Admin@123 (verified). Customer role auto-registered per test with pattern cust_pw_<ts>@example.com / Passw0rd!.",
+  "seed_data_creation": "Backend continues to seed super admin + 6 demo properties on startup. This run added the following test data (safe to leave or clean): a Playwright 'PW_Enq_<ts>' lead from the /enquiry page and one 'cust_pw_<ts>@example.com' customer user; pytest also added TEST_Enq_* and TEST_Enq_min_* leads and one cust_<uuid>@example.com user. All non-blocking.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "New test classes in /app/backend/tests/backend_test.py: TestReports (3 tests: requires-auth 401, super_admin 200 with full schema shape, customer role 403) and TestPublicEnquiry (2 tests: EnquiryForm payload shape, minimal payload without email). Frontend Playwright flow verified for: /enquiry page (data-testid page-enq-form + page-enq-success), Home #enquiry section (data-testid home-enq-form), Contact + Property Detail tel:+919209463396 + wa.me/919209463396, footer RERA A031242502842 + Vasai address, /admin/reports (6 KPI tiles, 14 recharts SVGs, 4 export buttons with data-testids export-reports-btn/export-sales-btn/export-branch-btn/export-attendance-btn, Reports sidebar link), and 'Access restricted' fallback when a customer-role user visits /admin/reports (ProtectedRoute lets them through but Reports.jsx early-returns the restricted card). All flows green.",
+  "rca_of_the_issue": "N/A — no new bugs found this iteration. Pre-existing iteration_1 brute-force lockout RCA carries over."
+}

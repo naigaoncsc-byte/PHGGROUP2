@@ -324,3 +324,89 @@ class TestDashboard:
     def test_dashboard_requires_auth(self):
         r = requests.get(f"{API}/dashboard/stats", timeout=10)
         assert r.status_code == 401
+
+
+
+# ---------- Reports (iteration 2) ----------
+class TestReports:
+    def test_reports_summary_requires_auth(self):
+        r = requests.get(f"{API}/reports/summary", timeout=10)
+        assert r.status_code == 401
+
+    def test_reports_summary_super_admin(self, admin_client):
+        r = admin_client.get(f"{API}/reports/summary", timeout=15)
+        assert r.status_code == 200, r.text
+        data = r.json()
+        for k in ["labels", "leads_series", "revenue_series", "sources",
+                  "sales", "branches", "attendance", "totals", "generated_at"]:
+            assert k in data, f"missing key: {k}"
+        # 6 months of buckets
+        assert isinstance(data["labels"], list) and len(data["labels"]) == 6
+        assert len(data["leads_series"]) == 6
+        assert len(data["revenue_series"]) == 6
+        # sources / sales structure
+        assert set(data["sources"].keys()) >= {"website", "manual", "facebook", "whatsapp"}
+        for lt in ["sale", "rent", "lease"]:
+            assert lt in data["sales"]
+            for st in ["available", "sold", "pending", "rented"]:
+                assert st in data["sales"][lt]
+        # attendance keys
+        for st in ["active", "onboarding", "on_leave", "terminated"]:
+            assert st in data["attendance"]
+        # totals
+        totals = data["totals"]
+        for k in ["total_leads", "converted", "conversion_rate",
+                  "revenue_6mo", "total_properties", "total_customers", "total_staff"]:
+            assert k in totals
+        assert isinstance(totals["total_properties"], int)
+        assert totals["total_properties"] >= 6
+
+    def test_reports_summary_forbidden_for_customer(self, anon_client):
+        # Register a customer role (unique email) and try to access reports
+        s = requests.Session()
+        s.headers.update({"Content-Type": "application/json"})
+        email = f"cust_{uuid.uuid4().hex[:8]}@example.com"
+        reg = s.post(f"{API}/auth/register", json={
+            "email": email, "password": "Passw0rd!", "name": "TEST Customer",
+            "role": "customer"
+        }, timeout=10)
+        assert reg.status_code == 200, reg.text
+        # Cookies should be set on the session
+        r = s.get(f"{API}/reports/summary", timeout=10)
+        assert r.status_code == 403, f"expected 403 for customer, got {r.status_code} {r.text}"
+
+
+# ---------- Public Enquiry payload shape (iteration 2) ----------
+class TestPublicEnquiry:
+    def test_enquiry_form_shape_creates_lead(self, admin_client):
+        # EnquiryForm posts: {name, phone, email, message, property_title}
+        unique = "TEST_Enq_" + uuid.uuid4().hex[:6]
+        payload = {
+            "name": unique,
+            "phone": "9998887772",
+            "email": "enq@example.com",
+            "message": "Please share options in Vasai",
+            "property_title": "Looking to buy · City: Vasai · Budget: 45L – 60L",
+        }
+        r = requests.post(f"{API}/inquiries", json=payload, timeout=10)
+        assert r.status_code == 200, r.text
+        assert r.json().get("ok") is True
+        # verify lead created with source=website and interest=property_title
+        leads = admin_client.get(f"{API}/leads", timeout=10).json()
+        found = [l for l in leads if l.get("name") == unique]
+        assert found, f"lead {unique} not created"
+        lead = found[0]
+        assert lead.get("source") == "website"
+        assert lead.get("interest") == payload["property_title"]
+        assert lead.get("stage") == "new"
+
+    def test_enquiry_minimal_no_email(self):
+        # email is optional
+        payload = {
+            "name": "TEST_Enq_min_" + uuid.uuid4().hex[:6],
+            "phone": "9998887773",
+            "property_title": "General enquiry",
+            "message": "",
+        }
+        r = requests.post(f"{API}/inquiries", json=payload, timeout=10)
+        assert r.status_code == 200, r.text

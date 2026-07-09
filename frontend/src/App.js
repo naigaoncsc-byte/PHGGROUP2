@@ -9,12 +9,14 @@ import PropertyList from "@/pages/public/PropertyList";
 import PropertyDetail from "@/pages/public/PropertyDetail";
 import About from "@/pages/public/About";
 import Contact from "@/pages/public/Contact";
+import EnquiryPage from "@/pages/public/Enquiry";
 import Login from "@/pages/admin/Login";
 import Dashboard from "@/pages/admin/Dashboard";
 import AdminProperties from "@/pages/admin/Properties";
 import Leads from "@/pages/admin/Leads";
 import Customers from "@/pages/admin/Customers";
 import Staff from "@/pages/admin/Staff";
+import AdminReports from "@/pages/admin/Reports";
 import Settings from "@/pages/admin/Settings";
 
 export default function App() {
@@ -30,6 +32,7 @@ export default function App() {
               <Route path="/commercial" element={<PropertyList defaultListing="lease" title="Commercial" subtitle="Grade-A offices, retail & warehousing." />} />
               <Route path="/property/:id" element={<PropertyDetail />} />
               <Route path="/about" element={<About />} />
+              <Route path="/enquiry" element={<EnquiryPage />} />
               <Route path="/contact" element={<Contact />} />
             </Route>
 
@@ -40,6 +43,7 @@ export default function App() {
               <Route path="leads" element={<Leads />} />
               <Route path="customers" element={<Customers />} />
               <Route path="staff" element={<Staff />} />
+              <Route path="reports" element={<AdminReports />} />
               <Route path="settings" element={<Settings />} />
             </Route>
           </Routes>

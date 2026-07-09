@@ -29,9 +29,9 @@ export default function Settings() {
         <div className="rounded-xl border border-border bg-card p-6">
           <div className="text-[10px] uppercase tracking-[0.24em] text-brand mb-3">Integrations</div>
           <ul className="text-sm space-y-2">
-            <li className="flex justify-between"><span>WhatsApp click-to-chat</span><span className="text-emerald-600 font-medium">Enabled</span></li>
+            <li className="flex justify-between"><span>WhatsApp click-to-chat</span><span className="text-emerald-600 font-medium">Enabled · +91 92094 63396</span></li>
             <li className="flex justify-between"><span>Google Maps embed</span><span className="text-emerald-600 font-medium">Enabled</span></li>
-            <li className="flex justify-between"><span>Email notifications</span><span className="text-muted-foreground">Add API key</span></li>
+            <li className="flex justify-between gap-4"><span>Email notifications</span><span className="text-muted-foreground text-right text-xs">Pending · alerts will go to<br/><span className="text-foreground">propertyhubs209@gmail.com</span></span></li>
             <li className="flex justify-between"><span>SMS (Twilio)</span><span className="text-muted-foreground">Not configured</span></li>
             <li className="flex justify-between"><span>Cloudinary image upload</span><span className="text-muted-foreground">Not configured</span></li>
           </ul>

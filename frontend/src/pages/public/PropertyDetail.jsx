@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { api, formatCurrency } from "@/lib/api";
+import { COMPANY, telLink, waLink } from "@/lib/company";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -114,8 +115,8 @@ export default function PropertyDetail() {
             <div className="font-display text-4xl text-brand mt-1">{formatCurrency(p.price)}</div>
 
             <div className="mt-5 flex gap-2">
-              <a href={`tel:+919999999999`} className="flex-1"><Button className="w-full bg-brand hover:bg-brand-600 text-white" data-testid="call-btn"><Phone size={14} className="mr-2" />Call</Button></a>
-              <a href={`https://wa.me/919999999999?text=${encodeURIComponent("Interested in: " + p.title)}`} target="_blank" rel="noreferrer" className="flex-1">
+              <a href={telLink()} className="flex-1"><Button className="w-full bg-brand hover:bg-brand-600 text-white" data-testid="call-btn"><Phone size={14} className="mr-2" />Call</Button></a>
+              <a href={waLink("Interested in: " + p.title)} target="_blank" rel="noreferrer" className="flex-1">
                 <Button className="w-full bg-[#25D366] hover:bg-[#1EBE58] text-white" data-testid="whatsapp-btn"><MessageCircle size={14} className="mr-2" />WhatsApp</Button>
               </a>
             </div>

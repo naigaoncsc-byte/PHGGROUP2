@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
+import { COMPANY, telLink, waLink } from "@/lib/company";
 import { Phone, Mail, MapPin, MessageCircle, CheckCircle2 } from "lucide-react";
 import { toast, Toaster } from "sonner";
 
@@ -34,10 +35,10 @@ export default function Contact() {
           <div className="text-[10px] uppercase tracking-[0.32em] text-brand mb-3">Reach us</div>
           <h2 className="font-display text-3xl">A conversation is always the first step.</h2>
           <div className="mt-8 space-y-5">
-            <div className="flex items-start gap-4"><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><Phone size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">Call</div><a href="tel:+919999999999" className="font-display text-xl">+91 99999 99999</a></div></div>
-            <div className="flex items-start gap-4"><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><MessageCircle size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">WhatsApp</div><a href="https://wa.me/919999999999" className="font-display text-xl" target="_blank" rel="noreferrer">Chat instantly</a></div></div>
-            <div className="flex items-start gap-4"><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><Mail size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">Email</div><a href="mailto:hello@propertyhubs.com" className="font-display text-xl">hello@propertyhubs.com</a></div></div>
-            <div className="flex items-start gap-4"><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><MapPin size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">Head Office</div><div className="text-base">Ground Floor, Trident Corporate Park,<br/>Bandra Kurla Complex, Mumbai 400051</div></div></div>
+            <div className="flex items-start gap-4"><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><Phone size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">Call</div><a href={telLink()} className="font-display text-xl">{COMPANY.phone}</a></div></div>
+            <div className="flex items-start gap-4"><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><MessageCircle size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">WhatsApp</div><a href={waLink()} className="font-display text-xl" target="_blank" rel="noreferrer">Chat instantly</a></div></div>
+            <div className="flex items-start gap-4"><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><Mail size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">Email</div><a href={`mailto:${COMPANY.email}`} className="font-display text-xl">{COMPANY.email}</a></div></div>
+            <div className="flex items-start gap-4"><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><MapPin size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">Head Office</div><div className="text-base">{COMPANY.address.line1},<br/>{COMPANY.address.line2},<br/>{COMPANY.address.line3}</div></div></div>
           </div>
         </div>
         <div className="rounded-xl border border-border bg-card p-8">

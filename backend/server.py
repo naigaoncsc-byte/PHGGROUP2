@@ -555,7 +555,6 @@ async def delete_staff(sid: str, user: dict = Depends(require_role("super_admin"
     return {"ok": True}
 
 
-# ---------- Dashboard ----------
 @api.get("/dashboard/stats")
 async def dashboard_stats(user: dict = Depends(get_current_user)):
     total_properties = await db.properties.count_documents({})
@@ -608,6 +607,102 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
 @api.get("/")
 async def root():
     return {"service": "Property Hubs Group", "status": "ok"}
+
+
+# ---------- Reports ----------
+def _month_start(dt: datetime) -> datetime:
+    return dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+@api.get("/reports/summary")
+async def reports_summary(user: dict = Depends(require_role("super_admin", "admin", "manager", "hr", "accountant"))):
+    now = datetime.now(timezone.utc)
+    # Build 6-month buckets
+    months = []
+    cursor = _month_start(now)
+    for _ in range(6):
+        months.append(cursor)
+        # step back one month
+        y, m = cursor.year, cursor.month - 1
+        if m == 0:
+            y, m = y - 1, 12
+        cursor = cursor.replace(year=y, month=m)
+    months = list(reversed(months))
+    labels = [d.strftime("%b %Y") for d in months]
+
+    # Leads per month
+    leads_series = []
+    for i, start in enumerate(months):
+        end = months[i + 1] if i + 1 < len(months) else now
+        count = await db.leads.count_documents({
+            "created_at": {"$gte": start.isoformat(), "$lt": end.isoformat()}
+        })
+        leads_series.append(count)
+
+    # Revenue per month (sum of sold property prices in that month)
+    revenue_series = []
+    for i, start in enumerate(months):
+        end = months[i + 1] if i + 1 < len(months) else now
+        agg = await db.properties.aggregate([
+            {"$match": {"status": "sold", "created_at": {"$gte": start.isoformat(), "$lt": end.isoformat()}}},
+            {"$group": {"_id": None, "total": {"$sum": "$price"}}}
+        ]).to_list(1)
+        revenue_series.append(float(agg[0]["total"]) if agg else 0.0)
+
+    # Lead source breakdown
+    sources = {}
+    for src in ["website", "manual", "facebook", "whatsapp"]:
+        sources[src] = await db.leads.count_documents({"source": src})
+
+    # Sales report: property listings by listing_type & status
+    sales = {}
+    for lt in ["sale", "rent", "lease"]:
+        sales[lt] = {
+            "available": await db.properties.count_documents({"listing_type": lt, "status": "available"}),
+            "sold": await db.properties.count_documents({"listing_type": lt, "status": "sold"}),
+            "pending": await db.properties.count_documents({"listing_type": lt, "status": "pending"}),
+            "rented": await db.properties.count_documents({"listing_type": lt, "status": "rented"}),
+        }
+
+    # Branch report: staff by branch
+    branch_pipeline = await db.staff.aggregate([
+        {"$group": {"_id": "$branch", "count": {"$sum": 1}}}
+    ]).to_list(100)
+    branches = [{"branch": b["_id"] or "Unassigned", "count": b["count"]} for b in branch_pipeline]
+
+    # Attendance report: staff by status
+    attendance = {}
+    for st in ["active", "onboarding", "on_leave", "terminated"]:
+        attendance[st] = await db.staff.count_documents({"status": st})
+
+    # Totals
+    conversion = 0
+    total_leads = await db.leads.count_documents({})
+    converted = await db.leads.count_documents({"stage": "converted"})
+    if total_leads:
+        conversion = round((converted / total_leads) * 100, 1)
+
+    revenue_total = sum(revenue_series)
+
+    return {
+        "generated_at": now.isoformat(),
+        "labels": labels,
+        "leads_series": leads_series,
+        "revenue_series": revenue_series,
+        "sources": sources,
+        "sales": sales,
+        "branches": branches,
+        "attendance": attendance,
+        "totals": {
+            "total_leads": total_leads,
+            "converted": converted,
+            "conversion_rate": conversion,
+            "revenue_6mo": revenue_total,
+            "total_properties": await db.properties.count_documents({}),
+            "total_customers": await db.customers.count_documents({}),
+            "total_staff": await db.staff.count_documents({}),
+        },
+    }
 
 
 # ---------- Register router and middleware ----------

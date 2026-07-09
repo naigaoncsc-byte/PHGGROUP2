@@ -1,6 +1,8 @@
 import { Link } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { api, formatCurrency } from "@/lib/api";
+import { waLink } from "@/lib/company";
+import EnquiryForm from "@/components/EnquiryForm";
 import { ArrowRight, MapPin, BedDouble, Bath, Square, Shield, Award, Handshake, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -114,6 +116,25 @@ export default function Home() {
         </div>
       </section>
 
+      {/* ENQUIRY */}
+      <section className="max-w-7xl mx-auto px-5 lg:px-10 py-24" id="enquiry">
+        <div className="grid lg:grid-cols-12 gap-10 items-start">
+          <div className="lg:col-span-5">
+            <div className="text-[10px] uppercase tracking-[0.32em] text-brand mb-4">Send an enquiry</div>
+            <h2 className="font-display text-4xl lg:text-5xl leading-tight">Speak with an advisor from our Vasai head office.</h2>
+            <p className="mt-6 text-muted-foreground leading-relaxed max-w-md">Share a few details and we'll curate a private shortlist for you — from residential apartments in Naigaon &amp; Vasai to commercial plots and investment opportunities.</p>
+            <ul className="mt-6 space-y-3 text-sm">
+              <li className="flex items-center gap-2"><span className="w-1.5 h-1.5 rounded-full bg-gold" /> Verified inventory only</li>
+              <li className="flex items-center gap-2"><span className="w-1.5 h-1.5 rounded-full bg-gold" /> Site visits at your convenience</li>
+              <li className="flex items-center gap-2"><span className="w-1.5 h-1.5 rounded-full bg-gold" /> End-to-end legal &amp; loan support</li>
+            </ul>
+          </div>
+          <div className="lg:col-span-7">
+            <EnquiryForm testIdPrefix="home-enq" title="Get a curated shortlist" subtitle="Free consultation. No obligation." />
+          </div>
+        </div>
+      </section>
+
       {/* CTA */}
       <section className="max-w-7xl mx-auto px-5 lg:px-10 py-24">
         <div className="brand-gradient grain rounded-2xl overflow-hidden relative">
@@ -126,7 +147,7 @@ export default function Home() {
               <p className="text-white/75 leading-relaxed">Get a valuation report, marketing plan and buyer shortlist within 48 hours — with zero listing fees.</p>
               <div className="mt-6 flex flex-wrap gap-3">
                 <Link to="/contact"><Button className="bg-gold text-brand-900 hover:bg-gold-light rounded-full px-6" data-testid="cta-list-property">Get valuation</Button></Link>
-                <a href="https://wa.me/919999999999" target="_blank" rel="noreferrer"><Button variant="outline" className="border-white/40 text-white bg-white/10 hover:bg-white/20 rounded-full px-6" data-testid="cta-whatsapp">Chat on WhatsApp</Button></a>
+                <a href={waLink()} target="_blank" rel="noreferrer"><Button variant="outline" className="border-white/40 text-white bg-white/10 hover:bg-white/20 rounded-full px-6" data-testid="cta-whatsapp">Chat on WhatsApp</Button></a>
               </div>
             </div>
           </div>
