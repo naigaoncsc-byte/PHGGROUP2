@@ -393,7 +393,7 @@ class TestPublicEnquiry:
         assert r.json().get("ok") is True
         # verify lead created with source=website and interest=property_title
         leads = admin_client.get(f"{API}/leads", timeout=10).json()
-        found = [l for l in leads if l.get("name") == unique]
+        found = [ld for ld in leads if ld.get("name") == unique]
         assert found, f"lead {unique} not created"
         lead = found[0]
         assert lead.get("source") == "website"
