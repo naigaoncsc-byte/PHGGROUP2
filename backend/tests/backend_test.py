@@ -785,3 +785,186 @@ class TestPermissions:
         }, timeout=10)
         r = s.post(f"{API}/permissions/reset", timeout=10)
         assert r.status_code == 403
+
+
+
+# ---------- Iteration 5: WhatsApp Templates ----------
+class TestWhatsAppTemplates:
+    """Iteration 5 — WhatsApp templates CRUD + seed + role gating."""
+
+    DEFAULT_NAMES = {
+        "Follow-up call reminder",
+        "Welcome — new enquiry",
+        "Site visit confirmation",
+        "New matching listing",
+        "Post-visit feedback",
+    }
+
+    def test_list_seeded_defaults(self, admin_client):
+        r = admin_client.get(f"{API}/whatsapp/templates", timeout=10)
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert isinstance(data, list)
+        # verify 5 seeded defaults present
+        names = {d["name"] for d in data}
+        missing = self.DEFAULT_NAMES - names
+        assert not missing, f"seeded templates missing: {missing}. Got: {names}"
+        # verify shape - each has id, name, category, message
+        for d in data:
+            assert "id" in d and isinstance(d["id"], str)
+            assert "name" in d and isinstance(d["name"], str)
+            assert "category" in d
+            assert "message" in d
+            assert "_id" not in d
+        # verify placeholders present in seeded messages
+        followup = next(d for d in data if d["name"] == "Follow-up call reminder")
+        assert "{name}" in followup["message"]
+        assert "{agent_name}" in followup["message"]
+        assert "{interest}" in followup["message"]
+        # verify categories
+        cats = {d["category"] for d in data if d["name"] in self.DEFAULT_NAMES}
+        assert cats == {"follow_up", "welcome", "site_visit", "offer", "feedback"}, f"got {cats}"
+
+    def test_list_requires_auth(self):
+        r = requests.get(f"{API}/whatsapp/templates", timeout=10)
+        assert r.status_code == 401
+
+    def test_create_template(self, admin_client):
+        payload = {
+            "name": "TEST_WA_" + uuid.uuid4().hex[:6],
+            "category": "custom",
+            "message": "Hi {name}, this is a test WhatsApp template for {interest}.",
+        }
+        r = admin_client.post(f"{API}/whatsapp/templates", json=payload, timeout=10)
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert data["name"] == payload["name"]
+        assert data["category"] == "custom"
+        assert data["message"] == payload["message"]
+        assert "id" in data and isinstance(data["id"], str)
+        assert "_id" not in data
+        pytest.saved_wa_tid = data["id"]
+
+        # verify GET after create
+        rl = admin_client.get(f"{API}/whatsapp/templates", timeout=10)
+        assert rl.status_code == 200
+        assert any(t["id"] == data["id"] and t["name"] == payload["name"] for t in rl.json())
+
+    def test_update_template(self, admin_client):
+        # create baseline
+        c = admin_client.post(f"{API}/whatsapp/templates", json={
+            "name": "TEST_WA_upd_" + uuid.uuid4().hex[:6],
+            "category": "custom",
+            "message": "Original message {name}",
+        }, timeout=10).json()
+        tid = c["id"]
+        upd = {
+            "name": c["name"] + "_UPDATED",
+            "category": "follow_up",
+            "message": "Updated message for {name} about {interest}",
+        }
+        r = admin_client.put(f"{API}/whatsapp/templates/{tid}", json=upd, timeout=10)
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert data["name"] == upd["name"]
+        assert data["category"] == "follow_up"
+        assert data["message"] == upd["message"]
+
+        # verify persistence via GET
+        rl = admin_client.get(f"{API}/whatsapp/templates", timeout=10).json()
+        found = [t for t in rl if t["id"] == tid][0]
+        assert found["name"] == upd["name"]
+        assert found["category"] == "follow_up"
+
+    def test_update_nonexistent_returns_404(self, admin_client):
+        # Use a fake but syntactically valid ObjectId
+        fake_id = "0" * 24
+        r = admin_client.put(f"{API}/whatsapp/templates/{fake_id}", json={
+            "name": "X", "category": "custom", "message": "y",
+        }, timeout=10)
+        assert r.status_code == 404
+
+    def test_delete_template_super_admin(self, admin_client):
+        c = admin_client.post(f"{API}/whatsapp/templates", json={
+            "name": "TEST_WA_del_" + uuid.uuid4().hex[:6],
+            "category": "custom",
+            "message": "delete me",
+        }, timeout=10).json()
+        tid = c["id"]
+        r = admin_client.delete(f"{API}/whatsapp/templates/{tid}", timeout=10)
+        assert r.status_code == 200
+        assert r.json().get("ok") is True
+        # verify gone
+        rl = admin_client.get(f"{API}/whatsapp/templates", timeout=10).json()
+        assert all(t["id"] != tid for t in rl)
+
+    def test_delete_nonexistent_returns_404(self, admin_client):
+        fake_id = "0" * 24
+        r = admin_client.delete(f"{API}/whatsapp/templates/{fake_id}", timeout=10)
+        assert r.status_code == 404
+
+    def test_customer_forbidden_from_create(self):
+        s = requests.Session()
+        s.headers.update({"Content-Type": "application/json"})
+        email = f"cust_wa_{uuid.uuid4().hex[:6]}@example.com"
+        reg = s.post(f"{API}/auth/register", json={
+            "email": email, "password": "Passw0rd!", "name": "TEST WA Cust", "role": "customer"
+        }, timeout=10)
+        assert reg.status_code == 200
+        r = s.post(f"{API}/whatsapp/templates", json={
+            "name": "TEST_WA_cust_" + uuid.uuid4().hex[:6],
+            "category": "custom",
+            "message": "should fail",
+        }, timeout=10)
+        assert r.status_code == 403, f"expected 403 for customer create, got {r.status_code} {r.text}"
+
+    def test_customer_forbidden_from_delete(self, admin_client):
+        # create a template as admin
+        c = admin_client.post(f"{API}/whatsapp/templates", json={
+            "name": "TEST_WA_delperm_" + uuid.uuid4().hex[:6],
+            "category": "custom",
+            "message": "x",
+        }, timeout=10).json()
+        tid = c["id"]
+        # try delete as customer
+        s = requests.Session()
+        s.headers.update({"Content-Type": "application/json"})
+        email = f"cust_wa_del_{uuid.uuid4().hex[:6]}@example.com"
+        s.post(f"{API}/auth/register", json={
+            "email": email, "password": "Passw0rd!", "name": "TEST", "role": "customer"
+        }, timeout=10)
+        r = s.delete(f"{API}/whatsapp/templates/{tid}", timeout=10)
+        assert r.status_code == 403
+        # cleanup
+        admin_client.delete(f"{API}/whatsapp/templates/{tid}", timeout=10)
+
+    def test_telecaller_can_create_but_not_delete(self, admin_client):
+        # Register a telecaller
+        s = requests.Session()
+        s.headers.update({"Content-Type": "application/json"})
+        email = f"tele_wa_{uuid.uuid4().hex[:6]}@example.com"
+        reg = s.post(f"{API}/auth/register", json={
+            "email": email, "password": "Passw0rd!", "name": "TEST Tele",
+            "role": "telecaller"
+        }, timeout=10)
+        assert reg.status_code == 200
+        # CREATE - allowed
+        r = s.post(f"{API}/whatsapp/templates", json={
+            "name": "TEST_WA_tele_" + uuid.uuid4().hex[:6],
+            "category": "custom",
+            "message": "telecaller can create {name}",
+        }, timeout=10)
+        assert r.status_code == 200, f"telecaller create failed: {r.status_code} {r.text}"
+        tid = r.json()["id"]
+        # UPDATE - allowed
+        ru = s.put(f"{API}/whatsapp/templates/{tid}", json={
+            "name": r.json()["name"] + "_upd",
+            "category": "custom",
+            "message": "updated by telecaller",
+        }, timeout=10)
+        assert ru.status_code == 200
+        # DELETE - forbidden
+        rd = s.delete(f"{API}/whatsapp/templates/{tid}", timeout=10)
+        assert rd.status_code == 403, f"telecaller delete should be 403, got {rd.status_code}"
+        # cleanup as admin
+        admin_client.delete(f"{API}/whatsapp/templates/{tid}", timeout=10)

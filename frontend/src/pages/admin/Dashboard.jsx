@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, formatCurrency } from "@/lib/api";
 import { Building2, Users, UserCircle2, TrendingUp, Briefcase, ArrowUpRight, CalendarClock, IndianRupee, BellRing, Phone } from "lucide-react";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell, CartesianGrid } from "recharts";
+import WhatsAppTemplateSender from "@/components/WhatsAppTemplateSender";
 
 export default function Dashboard() {
   const [s, setS] = useState(null);
@@ -71,7 +72,10 @@ export default function Dashboard() {
                       {isToday ? "Call today" : "Call tomorrow"} · {l.follow_up_date}
                     </div>
                   </div>
-                  <a href={`tel:${l.phone}`} className="shrink-0"><Phone size={16} className="text-brand mt-1" /></a>
+                  <div className="shrink-0 flex flex-col items-end gap-1">
+                    <a href={`tel:${l.phone}`} className="text-brand hover:text-brand-600" data-testid={`reminder-call-${l.id}`}><Phone size={16} /></a>
+                    <WhatsAppTemplateSender lead={l} size="sm" variant="ghost" label="" testId={`reminder-wa-${l.id}`} />
+                  </div>
                 </div>
               );
             })}

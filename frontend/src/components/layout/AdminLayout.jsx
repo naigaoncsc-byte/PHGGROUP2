@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Link } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { api } from "@/lib/api";
-import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, Settings, LogOut, ExternalLink, Bell } from "lucide-react";
+import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, Settings, LogOut, ExternalLink, Bell } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 const baseNav = [
@@ -13,6 +13,7 @@ const baseNav = [
   { to: "/admin/staff", label: "Staff", icon: Briefcase },
   { to: "/admin/reports", label: "Reports", icon: BarChart3 },
   { to: "/admin/legal", label: "Legal", icon: Scale },
+  { to: "/admin/whatsapp-templates", label: "WhatsApp", icon: MessageSquareText },
   { to: "/admin/settings", label: "Settings", icon: Settings },
 ];
 

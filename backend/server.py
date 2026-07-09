@@ -940,6 +940,125 @@ async def preview_agreement(
 
 
 
+
+# ---------- WhatsApp Templates ----------
+WA_CATEGORIES = ["follow_up", "welcome", "site_visit", "offer", "feedback", "custom"]
+
+DEFAULT_WA_TEMPLATES = [
+    {
+        "name": "Follow-up call reminder",
+        "category": "follow_up",
+        "message": (
+            "Hi {name}, this is {agent_name} from Property Hubs Group. "
+            "Just following up on our earlier conversation regarding {interest}. "
+            "Do you have a couple of minutes now to discuss? "
+            "If not, please suggest a convenient time.\n\n— Property Hubs Group"
+        ),
+    },
+    {
+        "name": "Welcome — new enquiry",
+        "category": "welcome",
+        "message": (
+            "Hello {name}, thank you for your enquiry with Property Hubs Group. "
+            "Our senior advisor will connect with you within one business hour "
+            "to understand your requirements around {interest}. Meanwhile, "
+            "you can browse our latest listings at propertyhubs.com.\n\n— Property Hubs Group"
+        ),
+    },
+    {
+        "name": "Site visit confirmation",
+        "category": "site_visit",
+        "message": (
+            "Hi {name}, your site visit is confirmed for {follow_up_date}. "
+            "Property: {interest}. Our advisor {agent_name} will meet you at the location. "
+            "Please carry a valid photo ID. For directions or any change, WhatsApp us back on this number.\n\n"
+            "— Property Hubs Group"
+        ),
+    },
+    {
+        "name": "New matching listing",
+        "category": "offer",
+        "message": (
+            "Hi {name}, a new property just came onto our shortlist that matches what you're looking for "
+            "({interest}). Budget: {budget}. Would you like the details and a visit slot this week?\n\n"
+            "— {agent_name}, Property Hubs Group"
+        ),
+    },
+    {
+        "name": "Post-visit feedback",
+        "category": "feedback",
+        "message": (
+            "Hi {name}, thank you for visiting the property today. "
+            "Could you share a quick word on what you liked and any concerns? "
+            "We'll shortlist the next options accordingly.\n\n— {agent_name}, Property Hubs Group"
+        ),
+    },
+]
+
+
+class WATemplateIn(BaseModel):
+    name: str
+    category: str = "custom"
+    message: str
+
+
+@api.get("/whatsapp/templates")
+async def list_wa_templates(user: dict = Depends(get_current_user)):
+    docs = await db.wa_templates.find({}).sort("created_at", 1).limit(200).to_list(200)
+    return [doc_to_out(d) for d in docs]
+
+
+@api.post("/whatsapp/templates")
+async def create_wa_template(
+    payload: WATemplateIn,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "team_leader", "sales_executive", "telecaller")),
+):
+    doc = payload.model_dump()
+    doc["created_at"] = now_iso()
+    doc["created_by"] = user["id"]
+    res = await db.wa_templates.insert_one(doc)
+    doc["id"] = str(res.inserted_id)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.put("/whatsapp/templates/{tid}")
+async def update_wa_template(
+    tid: str,
+    payload: WATemplateIn,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "team_leader", "sales_executive", "telecaller")),
+):
+    update = payload.model_dump()
+    update["updated_at"] = now_iso()
+    r = await db.wa_templates.update_one({"_id": ObjectId(tid)}, {"$set": update})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    doc = await db.wa_templates.find_one({"_id": ObjectId(tid)})
+    return doc_to_out(doc)
+
+
+@api.delete("/whatsapp/templates/{tid}")
+async def delete_wa_template(
+    tid: str,
+    user: dict = Depends(require_role("super_admin", "admin", "manager")),
+):
+    r = await db.wa_templates.delete_one({"_id": ObjectId(tid)})
+    if r.deleted_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+async def seed_wa_templates():
+    if await db.wa_templates.count_documents({}) > 0:
+        return
+    now = now_iso()
+    for t in DEFAULT_WA_TEMPLATES:
+        await db.wa_templates.insert_one({**t, "created_at": now, "seeded": True})
+    logger.info(f"Seeded {len(DEFAULT_WA_TEMPLATES)} WhatsApp templates")
+
+
+
+
 # ---------- Register router and middleware ----------
 
 app.include_router(api)
@@ -1010,6 +1129,7 @@ async def startup():
     await db.leads.create_index("stage")
     await seed_admin()
     await seed_demo_properties()
+    await seed_wa_templates()
 
 
 @app.on_event("shutdown")

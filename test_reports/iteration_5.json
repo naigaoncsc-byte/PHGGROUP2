@@ -1,0 +1,48 @@
+{
+  "summary": "Iteration 5 focused test of WhatsApp Templates module. Backend: 10/10 new pytest tests pass (TestWhatsAppTemplates) — list returns 5 seeded defaults with expected names/categories/placeholders, list requires auth (401), CRUD full flow, 404 on non-existent id, role gating verified: customer 403 on POST & DELETE, telecaller can POST/PUT but 403 on DELETE (only super_admin/admin/manager can delete). Existing 54 tests from iterations 1-4 not re-run per instruction. Frontend: All 12 review-request items verified end-to-end via Playwright — sidebar 'WhatsApp' item visible between Legal/Settings; /admin/whatsapp-templates loads with 5 seeded template cards + placeholder info banner; 'New template' dialog opens with data-testid template-form containing t-name, t-category, t-message, t-submit + placeholder insert chips; create → card appears; edit dialog pre-fills existing values → update persists; delete removes card; Dashboard shows 4 reminder-wa-{lead_id} buttons; clicking opens wa-popover with 8 templates (5 seeded + 3 test-created), selected template auto-fills placeholders — {name}→'Follow Up Test', {agent_name}→'Super Admin'; 'Open WhatsApp' generates https://wa.me/919111111111?text=… URL (10-digit phone → 91-prefixed correctly, len=12); Manage templates link navigates to /admin/whatsapp-templates; /admin/leads shows 19 lead-wa-{lead_id} buttons opening the same popover with template picker.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {
+        "screen": "/admin/whatsapp-templates + New/Edit dialog",
+        "issues": ["Radix DialogContent emits console warning: 'Missing Description or aria-describedby={undefined}' — pure accessibility warning, not a functional bug. Consider adding <DialogDescription> for a11y compliance."]
+      }
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_wa_results.xml"
+  ],
+  "action_items": [
+    "OPTIONAL a11y: add DialogDescription to WhatsAppTemplates.jsx new/edit dialog to silence Radix a11y warning.",
+    "OPTIONAL enhancement: backend WATemplateIn does not validate `category` against the known enum {follow_up, welcome, site_visit, offer, feedback, custom}. A user could POST category='foo' and the UI CATEGORY_LABEL map would fall back to raw value. Consider a Literal[...] type on WATemplateIn.category.",
+    "OPTIONAL: /api/whatsapp/templates DELETE + PUT accept `tid` and call ObjectId(tid) without try/except — a malformed id string (non-24-hex) will raise 500 InvalidId instead of 404. Wrap in try/except and return 404 on parse failure (same issue exists in some other endpoints — consistency improvement).",
+    "OPTIONAL: seed_wa_templates() only seeds when collection is empty. If a template is renamed or the DEFAULT_WA_TEMPLATES list expands in future, existing DBs won't get the new/updated defaults. Consider upserting by name."
+  ],
+  "critical_code_review_comments": [
+    "WhatsAppTemplateSender.jsx line 52-62: useEffect only re-fetches templates when `open` becomes true AND templates array is empty. If a template is added/edited via the Templates page, an already-open popover elsewhere in the app won't reflect it until the user closes+reopens the popover of a browser tab reload. Low impact but consider adding a refetch on open regardless of length, or a global cache invalidation.",
+    "WhatsAppTemplateSender.jsx normalisePhone: catch-all `return digits` at end will produce broken wa.me links for e.g. 12-digit numbers not starting with a country code. Consider explicit handling for common India/international formats and an early-return sanitisation error.",
+    "server.py PUT/DELETE /whatsapp/templates/{tid} — ObjectId(tid) not wrapped in try/except. Malformed id → 500 instead of 404. Same class of issue was previously noted for other endpoints.",
+    "WATemplateIn has no length/format validation on `name` (min_length) and `message` (min_length). Empty strings would be accepted at API layer (currently only frontend `required` catches it). Add pydantic Field(min_length=…) constraints.",
+    "WhatsAppTemplates.jsx line 90: delete button has no data-testid — makes cleanup and automated regression harder. Consider `data-testid={`del-tpl-${t.id}`}`.",
+    "Reminder popover on Dashboard uses variant='ghost' with label='' — icon-only button has no accessible label. Consider aria-label=\"Send WhatsApp\" for screen reader users."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py"
+  ],
+  "success_rate": {
+    "backend": "100% (10/10 new iteration-5 pytest tests pass)",
+    "frontend": "100% (12/12 review-request items verified via Playwright)"
+  },
+  "test_credentials": "superadmin@propertyhubs.com / Admin@123 (working). Test telecaller/customer accounts auto-registered per test (tele_wa_*, cust_wa_*, cust_wa_del_*).",
+  "seed_data_creation": "Backend tests created a few TEST_WA_* templates in db.wa_templates; test_create_template does not delete its template (test_delete_template_super_admin creates its own). Also created 3 test user accounts (customer+telecaller) with random-hex emails. Test data prefix TEST_ / cust_wa_ / tele_wa_ makes cleanup straightforward if needed. Frontend UI test created and deleted TEST_UI_Tpl_* template (cleaned up in same run).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Iteration 5 fully verified. New test class in /app/backend/tests/backend_test.py → TestWhatsAppTemplates (10 tests). Key selectors validated: sidebar link href='/admin/whatsapp-templates', page: template-card-{id}, add-template-btn, template-form, t-name, t-category, t-message, t-submit, edit-tpl-{id}. Popover: wa-popover, wa-template-{id}, wa-message, wa-send-btn. Trigger buttons: reminder-wa-{lead_id} (Dashboard, 4 present), lead-wa-{lead_id} (Leads table, 19 present). Phone normalisation verified in URL: 10-digit input '9111111111' → 'https://wa.me/919111111111?text=…'. Placeholder substitution verified: {name}→lead.name, {agent_name}→user.name. Note: the delete Trash2 button in template card lacks a data-testid — used the second child <button> selector. No blocking bugs. Optional a11y/validation follow-ups listed.",
+  "rca_of_the_issue": "N/A — no bugs found in iteration 5. All 13 review-request items work as designed (10 backend + 12 frontend flows, some overlap)."
+}
