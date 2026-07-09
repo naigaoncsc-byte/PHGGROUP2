@@ -8,6 +8,17 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast, Toaster } from "sonner";
 import { CheckCircle2, Send } from "lucide-react";
 
+const CALL_WHEN_LABELS = {
+  right_now: "Right now (within 15 mins)",
+  within_1_hour: "Within an hour",
+  today_morning: "Today morning (10 AM – 1 PM)",
+  today_afternoon: "Today afternoon (2 PM – 5 PM)",
+  today_evening: "Today evening (5 PM – 8 PM)",
+  tomorrow: "Tomorrow",
+  weekend: "This weekend",
+  anytime: "Anytime",
+};
+
 const EMPTY = { name: "", phone: "", email: "", interest: "buy", city: "", budget: "", call_when: "anytime", message: "" };
 
 export default function EnquiryForm({ title = "Send an enquiry", subtitle = "Tell us what you're looking for — an advisor will call within one business hour.", compact = false, testIdPrefix = "enq" }) {
@@ -22,6 +33,7 @@ export default function EnquiryForm({ title = "Send an enquiry", subtitle = "Tel
       if (f.interest) parts.push(`Looking to ${f.interest}`);
       if (f.city) parts.push(`City: ${f.city}`);
       if (f.budget) parts.push(`Budget: ${f.budget}`);
+      if (f.call_when) parts.push(`Call: ${CALL_WHEN_LABELS[f.call_when] || f.call_when}`);
       const property_title = parts.join(" · ") || "General enquiry";
       await api.post("/inquiries", {
         name: f.name,
