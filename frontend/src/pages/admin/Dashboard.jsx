@@ -33,7 +33,7 @@ export default function Dashboard() {
         <h1 className="font-display text-4xl leading-tight">Command dashboard</h1>
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-4">
         {cards.map((c) => (
           <div key={c.label} className={`rounded-xl border p-5 hover-lift ${c.highlight ? "border-gold bg-gold/5" : "border-border bg-card"}`} data-testid={c.testid}>
             <div className="flex items-start justify-between">

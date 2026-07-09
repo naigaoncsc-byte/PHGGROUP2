@@ -611,7 +611,7 @@ class TestLeadFollowUp:
 
         # GET via list — verify persisted
         leads = admin_client.get(f"{API}/leads", timeout=10).json()
-        found = [l for l in leads if l["id"] == lid][0]
+        found = [ld for ld in leads if ld["id"] == lid][0]
         assert found["follow_up_date"] == payload["follow_up_date"]
         pytest.saved_followup_lead_id = lid
 
@@ -651,10 +651,10 @@ class TestLeadFollowUp:
         # all should have follow_up_date within today..tomorrow window & not converted/lost
         today = _today_iso()
         tomorrow = _tomorrow_iso()
-        for l in data:
-            assert l["follow_up_date"] >= today and l["follow_up_date"] <= tomorrow
-            assert l["stage"] not in ("converted", "lost")
-            assert "_id" not in l
+        for ld in data:
+            assert ld["follow_up_date"] >= today and ld["follow_up_date"] <= tomorrow
+            assert ld["stage"] not in ("converted", "lost")
+            assert "_id" not in ld
 
     def test_reminders_excludes_converted_and_lost(self, admin_client):
         # create a converted lead with tomorrow date
@@ -667,7 +667,7 @@ class TestLeadFollowUp:
         }, timeout=10).json()
         r = admin_client.get(f"{API}/leads/reminders/upcoming?days=1", timeout=10)
         assert r.status_code == 200
-        assert all(l["id"] != conv["id"] for l in r.json()), "Converted lead should not appear in reminders"
+        assert all(ld["id"] != conv["id"] for ld in r.json()), "Converted lead should not appear in reminders"
 
     def test_reminders_requires_auth(self):
         r = requests.get(f"{API}/leads/reminders/upcoming?days=1", timeout=10)
