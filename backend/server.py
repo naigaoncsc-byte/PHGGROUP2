@@ -8,15 +8,18 @@ import os
 import logging
 import secrets
 from datetime import datetime, timezone, timedelta
-from typing import List, Optional, Annotated
+from typing import List, Optional, Annotated, Literal
 
 import bcrypt
 import jwt
 from bson import ObjectId
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, Query
+from fastapi.responses import StreamingResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr, BeforeValidator, ConfigDict
+
+from pdf_legal import generate_agreement_pdf
 
 # ---------- Config ----------
 MONGO_URL = os.environ["MONGO_URL"]
@@ -704,8 +707,145 @@ async def reports_summary(user: dict = Depends(require_role("super_admin", "admi
         },
     }
 
+# ---------- Legal (Sale / Rent / Leave & License Agreements) ----------
+COMPANY_INFO = {
+    "name": "Property Hubs Group",
+    "phone": "+91 92094 63396",
+    "email": "hello@propertyhubs.com",
+    "address": "Shop No. 06, Ramdev Park Building, Parera Nagar, Naigaon East, Vasai, Palghar, Maharashtra",
+    "rera": "MahaRERA A031242502842",
+}
+
+
+class AgreementIn(BaseModel):
+    agreement_type: Literal["sale", "rent", "leave_license"]
+    party_first_name: str
+    party_first_address: str
+    party_first_pan: Optional[str] = ""
+    party_second_name: str
+    party_second_address: str
+    party_second_pan: Optional[str] = ""
+    property_address: str
+    property_type: str = "flat"
+    property_area_sqft: float = 0
+    property_description: Optional[str] = ""
+    consideration: float
+    security_deposit: Optional[float] = 0
+    duration_months: Optional[int] = 11
+    possession_date: Optional[str] = ""
+    place: str = "Vasai"
+    agreement_date: str
+    witness_1: Optional[str] = ""
+    witness_2: Optional[str] = ""
+    custom_terms: Optional[str] = ""
+
+
+async def _next_agreement_no(a_type: str) -> str:
+    prefix = {"sale": "SA", "rent": "RA", "leave_license": "LL"}.get(a_type, "AG")
+    year = datetime.now(timezone.utc).year
+    count = await db.legal_agreements.count_documents({"agreement_type": a_type}) + 1
+    return f"PHG/{prefix}/{year}/{count:04d}"
+
+
+@api.post("/legal/agreements")
+async def create_agreement(
+    payload: AgreementIn,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+):
+    doc = payload.model_dump()
+    doc["agreement_no"] = await _next_agreement_no(payload.agreement_type)
+    doc["created_at"] = now_iso()
+    doc["created_by"] = user["id"]
+    doc["created_by_name"] = user.get("name", "")
+    res = await db.legal_agreements.insert_one(doc)
+    doc["id"] = str(res.inserted_id)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/legal/agreements")
+async def list_agreements(
+    agreement_type: Optional[str] = None,
+    search: Optional[str] = None,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant")),
+):
+    q = {}
+    if agreement_type:
+        q["agreement_type"] = agreement_type
+    if search:
+        q["$or"] = [
+            {"agreement_no": {"$regex": search, "$options": "i"}},
+            {"party_first_name": {"$regex": search, "$options": "i"}},
+            {"party_second_name": {"$regex": search, "$options": "i"}},
+            {"property_address": {"$regex": search, "$options": "i"}},
+        ]
+    docs = await db.legal_agreements.find(q).sort("created_at", -1).limit(500).to_list(500)
+    return [doc_to_out(d) for d in docs]
+
+
+@api.get("/legal/agreements/{aid}")
+async def get_agreement(
+    aid: str,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant")),
+):
+    try:
+        doc = await db.legal_agreements.find_one({"_id": ObjectId(aid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not doc:
+        raise HTTPException(404, "Not found")
+    return doc_to_out(doc)
+
+
+@api.delete("/legal/agreements/{aid}")
+async def delete_agreement(aid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    r = await db.legal_agreements.delete_one({"_id": ObjectId(aid)})
+    if r.deleted_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+@api.get("/legal/agreements/{aid}/pdf")
+async def download_agreement_pdf(
+    aid: str,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant")),
+):
+    try:
+        doc = await db.legal_agreements.find_one({"_id": ObjectId(aid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not doc:
+        raise HTTPException(404, "Not found")
+    doc["id"] = str(doc.pop("_id"))
+    pdf_bytes = generate_agreement_pdf(doc, COMPANY_INFO)
+    filename = f"{doc.get('agreement_no','agreement').replace('/', '_')}.pdf"
+    return StreamingResponse(
+        iter([pdf_bytes]),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@api.post("/legal/preview")
+async def preview_agreement(
+    payload: AgreementIn,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+):
+    doc = payload.model_dump()
+    doc["agreement_no"] = "PREVIEW"
+    pdf_bytes = generate_agreement_pdf(doc, COMPANY_INFO)
+    return StreamingResponse(
+        iter([pdf_bytes]),
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'inline; filename="preview.pdf"'},
+    )
+
+
+
+
 
 # ---------- Register router and middleware ----------
+
 app.include_router(api)
 
 app.add_middleware(

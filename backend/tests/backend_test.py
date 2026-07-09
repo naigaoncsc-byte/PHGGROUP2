@@ -410,3 +410,171 @@ class TestPublicEnquiry:
         }
         r = requests.post(f"{API}/inquiries", json=payload, timeout=10)
         assert r.status_code == 200, r.text
+
+
+# ---------- Legal Agreements (iteration 3) ----------
+def _sample_agreement(a_type="sale"):
+    return {
+        "agreement_type": a_type,
+        "party_first_name": "TEST_Party1 " + uuid.uuid4().hex[:5],
+        "party_first_address": "Flat 1, Test Bldg, Vasai",
+        "party_first_pan": "ABCDE1234F",
+        "party_second_name": "TEST_Party2 " + uuid.uuid4().hex[:5],
+        "party_second_address": "Flat 2, Test Bldg, Vasai",
+        "party_second_pan": "XYZDE9876Q",
+        "property_address": "Shop 06, Ramdev Park, Naigaon East",
+        "property_type": "flat",
+        "property_area_sqft": 900,
+        "property_description": "2 BHK east facing",
+        "consideration": 5500000 if a_type == "sale" else 25000,
+        "security_deposit": 0 if a_type == "sale" else 150000,
+        "duration_months": 11,
+        "possession_date": "01-Mar-2026",
+        "place": "Vasai",
+        "agreement_date": "2026-01-15",
+        "witness_1": "TEST_Witness1",
+        "witness_2": "TEST_Witness2",
+        "custom_terms": "Parking bay P-12 included.\nSociety transfer charges by seller.",
+    }
+
+
+class TestLegalAgreements:
+    def test_create_requires_auth(self):
+        r = requests.post(f"{API}/legal/agreements", json=_sample_agreement(), timeout=10)
+        assert r.status_code == 401
+
+    def test_create_sale_agreement(self, admin_client):
+        r = admin_client.post(f"{API}/legal/agreements", json=_sample_agreement("sale"), timeout=15)
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert "id" in data and "_id" not in data
+        assert data["agreement_type"] == "sale"
+        # agreement_no format PHG/SA/YYYY/NNNN
+        an = data["agreement_no"]
+        assert an.startswith("PHG/SA/"), f"got {an}"
+        parts = an.split("/")
+        assert len(parts) == 4
+        assert parts[2].isdigit() and len(parts[2]) == 4  # year
+        assert parts[3].isdigit() and len(parts[3]) == 4  # counter
+        # persist ID for later tests
+        pytest.saved_sale_id = data["id"]
+        pytest.saved_sale_no = an
+
+    def test_agreement_no_auto_increments_sale(self, admin_client):
+        # Get current highest sale count via list
+        r1 = admin_client.post(f"{API}/legal/agreements", json=_sample_agreement("sale"), timeout=15)
+        assert r1.status_code == 200
+        r2 = admin_client.post(f"{API}/legal/agreements", json=_sample_agreement("sale"), timeout=15)
+        assert r2.status_code == 200
+        n1 = int(r1.json()["agreement_no"].split("/")[-1])
+        n2 = int(r2.json()["agreement_no"].split("/")[-1])
+        assert n2 == n1 + 1, f"expected consecutive, got {n1} and {n2}"
+
+    def test_create_rent_and_ll_have_correct_prefix(self, admin_client):
+        r_rent = admin_client.post(f"{API}/legal/agreements", json=_sample_agreement("rent"), timeout=15)
+        assert r_rent.status_code == 200
+        assert r_rent.json()["agreement_no"].startswith("PHG/RA/")
+        r_ll = admin_client.post(f"{API}/legal/agreements", json=_sample_agreement("leave_license"), timeout=15)
+        assert r_ll.status_code == 200
+        assert r_ll.json()["agreement_no"].startswith("PHG/LL/")
+
+    def test_customer_forbidden_from_create(self):
+        s = requests.Session()
+        s.headers.update({"Content-Type": "application/json"})
+        email = f"cust_leg_{uuid.uuid4().hex[:6]}@example.com"
+        reg = s.post(f"{API}/auth/register", json={
+            "email": email, "password": "Passw0rd!", "name": "TEST Legal Customer",
+            "role": "customer"
+        }, timeout=10)
+        assert reg.status_code == 200
+        r = s.post(f"{API}/legal/agreements", json=_sample_agreement(), timeout=10)
+        assert r.status_code == 403
+
+    def test_list_agreements(self, admin_client):
+        r = admin_client.get(f"{API}/legal/agreements", timeout=10)
+        assert r.status_code == 200
+        data = r.json()
+        assert isinstance(data, list) and len(data) >= 1
+        assert all("_id" not in d and "id" in d for d in data)
+
+    def test_list_agreements_filter_by_type(self, admin_client):
+        r = admin_client.get(f"{API}/legal/agreements?agreement_type=sale", timeout=10)
+        assert r.status_code == 200
+        data = r.json()
+        for d in data:
+            assert d["agreement_type"] == "sale"
+
+    def test_list_agreements_search(self, admin_client):
+        # search by PHG/SA prefix returns >=1
+        r = admin_client.get(f"{API}/legal/agreements?search=PHG", timeout=10)
+        assert r.status_code == 200
+        assert len(r.json()) >= 1
+
+    def _extract_pdf_text(self, pdf_bytes: bytes) -> str:
+        from io import BytesIO
+        from pypdf import PdfReader
+        reader = PdfReader(BytesIO(pdf_bytes))
+        return "\n".join(page.extract_text() or "" for page in reader.pages)
+
+    def test_pdf_endpoint_returns_valid_pdf(self, admin_client):
+        aid = getattr(pytest, "saved_sale_id", None)
+        if not aid:
+            c = admin_client.post(f"{API}/legal/agreements", json=_sample_agreement("sale"), timeout=15).json()
+            aid = c["id"]
+        r = admin_client.get(f"{API}/legal/agreements/{aid}/pdf", timeout=30)
+        assert r.status_code == 200, r.text[:200]
+        # headers
+        assert r.headers.get("content-type", "").startswith("application/pdf")
+        cd = r.headers.get("content-disposition", "")
+        assert "attachment" in cd and ".pdf" in cd, f"got {cd}"
+        # magic bytes
+        assert r.content[:4] == b"%PDF", r.content[:20]
+        # Decode PDF and verify text content
+        text = self._extract_pdf_text(r.content)
+        assert "A031242502842" in text or "MahaRERA A031242502842" in text, \
+            f"RERA number not found in extracted PDF text; sample: {text[:400]}"
+        assert "AGREEMENT FOR SALE" in text.upper(), \
+            f"Sale title not found; sample: {text[:400]}"
+
+    def test_preview_pdf(self, admin_client):
+        r = admin_client.post(f"{API}/legal/preview", json=_sample_agreement("rent"), timeout=30)
+        assert r.status_code == 200, r.text[:200]
+        assert r.headers.get("content-type", "").startswith("application/pdf")
+        assert r.content[:4] == b"%PDF"
+        text = self._extract_pdf_text(r.content)
+        assert "A031242502842" in text
+        assert "PREVIEW" in text.upper()
+        assert "RENTAL AGREEMENT" in text.upper()
+
+    def test_delete_requires_admin(self, admin_client):
+        # First create an agreement
+        c = admin_client.post(f"{API}/legal/agreements", json=_sample_agreement("rent"), timeout=15).json()
+        aid = c["id"]
+
+        # Non-admin (manager) cannot delete — simulate via legal role login attempt
+        # Since we don't have manager creds pre-seeded, test with customer role => 403
+        s = requests.Session()
+        s.headers.update({"Content-Type": "application/json"})
+        email = f"cust_del_{uuid.uuid4().hex[:6]}@example.com"
+        s.post(f"{API}/auth/register", json={
+            "email": email, "password": "Passw0rd!", "name": "TEST Del", "role": "customer"
+        }, timeout=10)
+        rf = s.delete(f"{API}/legal/agreements/{aid}", timeout=10)
+        assert rf.status_code == 403
+
+        # Super admin can delete
+        rd = admin_client.delete(f"{API}/legal/agreements/{aid}", timeout=10)
+        assert rd.status_code == 200
+        # verify gone
+        rget = admin_client.get(f"{API}/legal/agreements/{aid}", timeout=10)
+        assert rget.status_code == 404
+
+    def test_get_agreement_detail(self, admin_client):
+        c = admin_client.post(f"{API}/legal/agreements", json=_sample_agreement("sale"), timeout=15).json()
+        aid = c["id"]
+        r = admin_client.get(f"{API}/legal/agreements/{aid}", timeout=10)
+        assert r.status_code == 200
+        d = r.json()
+        assert d["id"] == aid
+        assert d["agreement_no"].startswith("PHG/SA/")
+        assert "_id" not in d

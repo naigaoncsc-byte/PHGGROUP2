@@ -1,0 +1,55 @@
+{
+  "summary": "Iteration 3 focused test of Legal module (backend PDF + admin CRUD) + EnquiryForm 'call_when' field. Backend: 40/40 pytest tests pass (28 existing + 12 new for TestLegalAgreements — create/list/filter/search/PDF/preview/delete/get/no-auth/auth-role/auto-increment). PDF content decoded via pypdf: 'MahaRERA A031242502842' + 'AGREEMENT FOR SALE' / 'RENTAL AGREEMENT' / 'PREVIEW' verified present. Frontend: /admin/legal loads for super_admin with sidebar 'Legal' item (Scale icon between Reports and Settings), tabs (All/Sale/Rent/L&L), 'New agreement' dialog with 5 sections, Sale⇄Rent UI toggle works (Security Deposit + Duration only appear for Rent/L&L). 'Access restricted' card correctly shown to customer role. Enquiry 'When should we call you?' select field present on both /enquiry (data-testid page-enq-call-when) and Home (home-enq-call-when) with default 'Anytime, at your convenience'.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {
+        "component": "EnquiryForm.jsx (submit function)",
+        "issue": "call_when field is CAPTURED in state (f.call_when) but NEVER sent to the backend. The submit() at lines 21-25 only concatenates interest/city/budget into property_title; f.call_when is discarded. Review request explicitly requires: 'Submitting form includes call_when in property_title text (\\'Call: {value}\\')'. Verified via network capture — POST /api/inquiries body contains property_title='Looking to buy · City: Vasai · Budget: 50L' with NO 'Call:' segment.",
+        "selector": "[data-testid='page-enq-call-when'], [data-testid='home-enq-call-when']",
+        "priority": "HIGH"
+      }
+    ],
+    "integration_issues": [
+      {
+        "flow": "Public enquiry submission — call-when preference",
+        "issue": "Sales team receives leads without the preferred call window. Field is UI-only.",
+        "affected_selectors": ["[data-testid='page-enq-form']", "[data-testid='home-enq-form']"]
+      }
+    ],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "HIGH: Update /app/frontend/src/components/EnquiryForm.jsx submit() to append `Call: ${f.call_when}` to the `parts` array before joining into property_title. One-line change: `if (f.call_when) parts.push(`Call: ${f.call_when}`);` between lines 24 and 25.",
+    "OPTIONAL: Consider mapping the call_when raw value ('right_now', 'within_1_hour', ...) to the human-readable label ('Right now (within 15 mins)', ...) when writing to property_title, so the sales team sees an actionable phrase instead of a snake_case code.",
+    "OPTIONAL: Add explicit `call_when` field to LeadIn / InquiryIn model on the backend for structured filtering (currently everything is stuffed into interest/property_title)."
+  ],
+  "critical_code_review_comments": [
+    "pdf_legal.py generate_agreement_pdf is 180+ lines and mixes styles/layout — fine for MVP but consider extracting per-agreement-type render fns (sale/rent/ll) if more variants get added.",
+    "server.py _next_agreement_no uses count_documents+1 to generate the serial — this is NOT concurrency-safe. Two simultaneous POST /legal/agreements for the same type could both compute the same NNNN and produce duplicate agreement_no. Recommend using a MongoDB findOneAndUpdate on a counters collection with $inc, or a unique index on (agreement_type, year, counter). Non-blocking at current traffic; important before scale.",
+    "server.py /legal/agreements/{aid}/pdf and /legal/agreements/{aid} both catch broad Exception around ObjectId(aid) and turn it into 404. OK — but 'invalid id format' vs 'not found' could be 400 vs 404 for cleaner debugging.",
+    "Legal.jsx window.open(`${API}/legal/agreements/${a.id}/pdf`) relies on the httpOnly cookie being sent by the browser. Verified working. Just noting: no explicit auth handling if the cookie expires — user just gets a 401 PDF.",
+    "Legal.jsx form dialog has NO required field for property_address? Actually a-prop-addr has `required`. Fine. But party_first_address / party_second_address inputs (without testids) are also `required`, so form won't submit until filled — good.",
+    "EnquiryForm.jsx call_when option values ('right_now', 'within_1_hour', 'today_morning', 'today_afternoon', 'today_evening', 'tomorrow', 'weekend', 'anytime') are snake_case codes. Human-readable labels exist in SelectItem children only. If included in property_title as raw value, sales team sees 'Call: within_1_hour' — pass label instead (see action_items)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py"
+  ],
+  "success_rate": {
+    "backend": "100% (40/40 pytest tests — 12 new Legal tests all green)",
+    "frontend": "91% (10/11 review-request items verified. 1 failing: EnquiryForm doesn't post call_when in property_title)"
+  },
+  "test_credentials": "superadmin@propertyhubs.com / Admin@123 (verified). Customer role auto-registered per test with pattern cust_*<hex>@example.com / Passw0rd!.",
+  "seed_data_creation": "This run created ~11 TEST_ agreements in db.legal_agreements (PHG/SA/2026/0002–0010, PHG/RA/2026/0001–0002, PHG/LL/2026/0001–0002). Safe to leave — they are prefixed 'TEST_' in party names. Also a handful of cust_ui_<ts>@example.com and cust_leg_<hex>@example.com customer users.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "New test class TestLegalAgreements in /app/backend/tests/backend_test.py (12 tests) covers all /api/legal/* endpoints including PDF content verification via pypdf (added dep). Key selectors on /admin/legal: sidebar-legal, legal-type-tabs, new-agreement-btn, agreement-form, a-type/a-date/a-place/a-p1-name/a-p2-name/a-prop-addr/a-consideration, a-preview, a-submit, agreement-row-<id>, download-<id>. Enquiry call_when selectors: page-enq-call-when + home-enq-call-when with default value 'anytime'. The one remaining bug is a frontend-only miss: EnquiryForm.jsx line 21-25 needs to add `if (f.call_when) parts.push(`Call: ${f.call_when}`);`. Once fixed, no retest of backend needed.",
+  "rca_of_the_issue": "BUG: EnquiryForm 'call_when' not sent to backend. Root cause: /app/frontend/src/components/EnquiryForm.jsx submit handler was updated to include the new state field `call_when` in the EMPTY object and in the JSX Select (lines 11, 93-108), but the developer forgot to also mirror the field into the property_title concatenation at lines 21-25. State is set correctly on change; the value is just discarded on submit. Fix: 1-line addition — `if (f.call_when) parts.push(`Call: ${f.call_when}`);` between the budget push and the join. Reproduction: open /enquiry, fill required fields, pick 'Today, morning' from call-when, submit. Then GET /api/leads as admin — the new lead's `interest` field will show 'Looking to buy · City: X · Budget: Y' with no 'Call:' segment."
+}

@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast, Toaster } from "sonner";
 import { CheckCircle2, Send } from "lucide-react";
 
-const EMPTY = { name: "", phone: "", email: "", interest: "buy", city: "", budget: "", message: "" };
+const EMPTY = { name: "", phone: "", email: "", interest: "buy", city: "", budget: "", call_when: "anytime", message: "" };
 
 export default function EnquiryForm({ title = "Send an enquiry", subtitle = "Tell us what you're looking for — an advisor will call within one business hour.", compact = false, testIdPrefix = "enq" }) {
   const [f, setF] = useState(EMPTY);
@@ -89,6 +89,22 @@ export default function EnquiryForm({ title = "Send an enquiry", subtitle = "Tel
         <div>
           <Label className="text-xs">Budget (optional)</Label>
           <Input value={f.budget} onChange={(e) => setF({ ...f, budget: e.target.value })} data-testid={`${testIdPrefix}-budget`} placeholder="e.g. 45L – 60L" />
+        </div>
+        <div className="md:col-span-2">
+          <Label className="text-xs">When should we call you?</Label>
+          <Select value={f.call_when} onValueChange={(v) => setF({ ...f, call_when: v })}>
+            <SelectTrigger data-testid={`${testIdPrefix}-call-when`}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="right_now">Right now (within 15 mins)</SelectItem>
+              <SelectItem value="within_1_hour">Within an hour</SelectItem>
+              <SelectItem value="today_morning">Today, morning (10 AM – 1 PM)</SelectItem>
+              <SelectItem value="today_afternoon">Today, afternoon (2 PM – 5 PM)</SelectItem>
+              <SelectItem value="today_evening">Today, evening (5 PM – 8 PM)</SelectItem>
+              <SelectItem value="tomorrow">Tomorrow</SelectItem>
+              <SelectItem value="weekend">This weekend</SelectItem>
+              <SelectItem value="anytime">Anytime, at your convenience</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
         <div className="md:col-span-2">
           <Label className="text-xs">Message</Label>

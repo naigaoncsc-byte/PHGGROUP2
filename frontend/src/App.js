@@ -17,6 +17,7 @@ import Leads from "@/pages/admin/Leads";
 import Customers from "@/pages/admin/Customers";
 import Staff from "@/pages/admin/Staff";
 import AdminReports from "@/pages/admin/Reports";
+import AdminLegal from "@/pages/admin/Legal";
 import Settings from "@/pages/admin/Settings";
 
 export default function App() {
@@ -44,6 +45,7 @@ export default function App() {
               <Route path="customers" element={<Customers />} />
               <Route path="staff" element={<Staff />} />
               <Route path="reports" element={<AdminReports />} />
+              <Route path="legal" element={<AdminLegal />} />
               <Route path="settings" element={<Settings />} />
             </Route>
           </Routes>

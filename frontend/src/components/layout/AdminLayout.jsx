@@ -1,6 +1,6 @@
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
-import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Settings, LogOut, ExternalLink, Bell } from "lucide-react";
+import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, Settings, LogOut, ExternalLink, Bell } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 const nav = [
@@ -10,6 +10,7 @@ const nav = [
   { to: "/admin/customers", label: "Customers", icon: UserCircle2 },
   { to: "/admin/staff", label: "Staff", icon: Briefcase },
   { to: "/admin/reports", label: "Reports", icon: BarChart3 },
+  { to: "/admin/legal", label: "Legal", icon: Scale },
   { to: "/admin/settings", label: "Settings", icon: Settings },
 ];
 
