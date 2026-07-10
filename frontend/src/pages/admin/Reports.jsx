@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, formatCurrency } from "@/lib/api";
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, BarChart, Bar, PieChart, Pie, Cell, Legend } from "recharts";
-import { Download, TrendingUp, Users, IndianRupee, Building2, Briefcase, ShieldAlert } from "lucide-react";
+import { Download, TrendingUp, Users, IndianRupee, Building2, Briefcase, ShieldAlert, UserCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAuth } from "@/context/AuthContext";
 
 const COLORS = ["#0F4C81", "#D4AF37", "#0C3D68", "#A8871F", "#4C87BC", "#E5C866"];
@@ -35,10 +36,19 @@ export default function AdminReports() {
   const allowed = user && ["super_admin", "admin", "manager", "hr", "accountant"].includes(user.role);
   const [r, setR] = useState(null);
 
+  const [staffReport, setStaffReport] = useState(null);
+  const [roleFilter, setRoleFilter] = useState("all");
+
   useEffect(() => {
     if (!allowed) return;
     api.get("/reports/summary").then((x) => setR(x.data)).catch(() => setR(false));
   }, [allowed]);
+
+  useEffect(() => {
+    if (!allowed) return;
+    const params = roleFilter === "all" ? {} : { role: roleFilter };
+    api.get("/reports/staff", { params }).then((x) => setStaffReport(x.data)).catch(() => setStaffReport(null));
+  }, [allowed, roleFilter]);
 
   if (!allowed) return (
     <div className="rounded-xl border border-border bg-card p-10 text-center max-w-lg mx-auto">
@@ -230,6 +240,91 @@ export default function AdminReports() {
           </div>
         </div>
       </div>
+
+      {/* Staff-wise performance report */}
+      <div className="rounded-xl border border-border bg-card p-6" data-testid="staff-report-section">
+        <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
+          <div>
+            <div className="text-[10px] uppercase tracking-[0.24em] text-brand flex items-center gap-2"><UserCheck size={12} />Staff Report</div>
+            <div className="font-display text-xl">Per-person performance</div>
+            <p className="text-xs text-muted-foreground mt-1">Every staff member — Admin, Manager, Sales Executive, Telecaller — with lead volume, conversions, hot leads and pending follow-ups.</p>
+          </div>
+          <div className="flex gap-2">
+            <Select value={roleFilter} onValueChange={setRoleFilter}>
+              <SelectTrigger className="w-52" data-testid="staff-role-filter"><SelectValue placeholder="All roles" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All staff roles</SelectItem>
+                {(staffReport?.roles_available || []).filter((r) => r !== "customer").map((rr) => (
+                  <SelectItem key={rr} value={rr}>{rr.replace(/_/g, " ")}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button variant="outline" size="sm" onClick={() => {
+              if (!staffReport) return;
+              const rows = [["Name", "Role", "Branch", "Total Leads", "Hot", "Converted", "Lost", "Conversion %", "Follow-ups Due"]];
+              staffReport.rows.forEach((s) => rows.push([s.name, s.role, s.branch, s.total_leads, s.hot_leads, s.converted, s.lost, s.conversion_rate, s.followups_upcoming]));
+              exportCSV(rows, "staff-report.csv");
+            }} data-testid="export-staff-btn"><Download size={12} className="mr-1" />CSV</Button>
+          </div>
+        </div>
+
+        {!staffReport ? (
+          <div className="text-sm text-muted-foreground py-8 text-center">Loading staff data…</div>
+        ) : staffReport.rows.length === 0 ? (
+          <div className="text-sm text-muted-foreground py-8 text-center">No staff match this filter.</div>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+              <div className="rounded-lg border border-border p-3 bg-muted/30"><div className="text-[10px] uppercase tracking-widest text-muted-foreground">Staff</div><div className="font-display text-2xl">{staffReport.totals.staff}</div></div>
+              <div className="rounded-lg border border-border p-3 bg-muted/30"><div className="text-[10px] uppercase tracking-widest text-muted-foreground">Assigned leads</div><div className="font-display text-2xl">{staffReport.totals.active_leads}</div></div>
+              <div className="rounded-lg border border-border p-3 bg-muted/30"><div className="text-[10px] uppercase tracking-widest text-muted-foreground">Conversion rate</div><div className="font-display text-2xl">{staffReport.totals.overall_conversion}%</div></div>
+              <div className="rounded-lg border border-border p-3 bg-muted/30"><div className="text-[10px] uppercase tracking-widest text-muted-foreground">Unassigned</div><div className="font-display text-2xl text-amber-600">{staffReport.totals.unassigned_leads}</div></div>
+            </div>
+
+            <div className="overflow-x-auto -mx-6">
+              <table className="w-full text-sm">
+                <thead className="text-xs uppercase tracking-widest text-muted-foreground border-b border-border">
+                  <tr>
+                    <th className="text-left px-6 py-2">Name</th>
+                    <th className="text-left px-3 py-2">Role</th>
+                    <th className="text-left px-3 py-2">Branch</th>
+                    <th className="text-right px-3 py-2">Leads</th>
+                    <th className="text-right px-3 py-2">🔥 Hot</th>
+                    <th className="text-right px-3 py-2">Converted</th>
+                    <th className="text-right px-3 py-2">Lost</th>
+                    <th className="text-right px-3 py-2">Conv %</th>
+                    <th className="text-right px-6 py-2">Follow-ups</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {staffReport.rows.map((s) => (
+                    <tr key={s.id} className="border-b border-border/60 hover:bg-muted/30" data-testid={`staff-row-${s.id}`}>
+                      <td className="px-6 py-2 font-medium">{s.name}<div className="text-xs text-muted-foreground">{s.email}</div></td>
+                      <td className="px-3 py-2"><span className="text-xs uppercase tracking-widest bg-brand-50 text-brand px-2 py-0.5 rounded">{String(s.role || "").replace(/_/g, " ")}</span></td>
+                      <td className="px-3 py-2 text-muted-foreground">{s.branch || "—"}</td>
+                      <td className="px-3 py-2 text-right font-medium">{s.total_leads}</td>
+                      <td className="px-3 py-2 text-right">{s.hot_leads}</td>
+                      <td className="px-3 py-2 text-right text-emerald-700 font-medium">{s.converted}</td>
+                      <td className="px-3 py-2 text-right text-muted-foreground">{s.lost}</td>
+                      <td className="px-3 py-2 text-right">
+                        <span className={`text-xs font-semibold px-2 py-0.5 rounded ${
+                          s.conversion_rate >= 30 ? "bg-emerald-100 text-emerald-800" :
+                          s.conversion_rate >= 10 ? "bg-amber-100 text-amber-800" :
+                          "bg-muted text-muted-foreground"
+                        }`}>{s.conversion_rate}%</span>
+                      </td>
+                      <td className="px-6 py-2 text-right">
+                        {s.followups_upcoming > 0 ? <span className="text-xs bg-gold/20 text-gold-dark px-2 py-0.5 rounded font-medium">{s.followups_upcoming}</span> : <span className="text-muted-foreground">—</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </div>
+
     </div>
   );
 }

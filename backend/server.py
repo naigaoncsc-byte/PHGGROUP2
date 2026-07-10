@@ -1376,6 +1376,112 @@ async def reports_summary(user: dict = Depends(require_role("super_admin", "admi
         },
     }
 
+
+@api.get("/reports/staff")
+async def staff_reports(
+    role: Optional[str] = None,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "hr", "accountant")),
+):
+    """Per-staff performance across leads. Groups by assigned_to."""
+    # 1) Build a pool of staff (users + staff HR records) so we can show rows
+    #    even for staff who don't have any leads assigned yet.
+    #    Exclude 'customer' role by default — this is a staff performance report.
+    role_query = {"$in": [r for r in ROLES if r != "customer"]} if not role else role
+    pool = {}
+    for u in await db.users.find({"role": role_query}).to_list(1000):
+        pool[str(u["_id"])] = {
+            "id": str(u["_id"]),
+            "name": u.get("name") or u.get("email", "—"),
+            "email": u.get("email"),
+            "role": u.get("role"),
+            "branch": u.get("branch") or "",
+            "kind": "user",
+        }
+    for s in await db.staff.find({"role": role_query}).to_list(1000):
+        sid = str(s["_id"])
+        if any(p.get("email") == s.get("email") for p in pool.values()):
+            continue
+        pool[sid] = {
+            "id": sid,
+            "name": s.get("name", "—"),
+            "email": s.get("email"),
+            "role": s.get("role"),
+            "branch": s.get("branch") or "",
+            "kind": "staff",
+        }
+
+    # 2) Aggregate leads by assigned_to
+    stages = ["new", "contacted", "qualified", "site_visit", "negotiation", "converted", "lost"]
+    temps = ["cold", "warm", "hot"]
+
+    pipeline = [
+        {"$match": {"deleted_at": {"$exists": False}}},
+        {"$group": {
+            "_id": "$assigned_to",
+            "total": {"$sum": 1},
+            **{f"stage_{s}": {"$sum": {"$cond": [{"$eq": ["$stage", s]}, 1, 0]}} for s in stages},
+            **{f"temp_{t}": {"$sum": {"$cond": [{"$eq": ["$temperature", t]}, 1, 0]}} for t in temps},
+            "assigned_name_any": {"$first": "$assigned_to_name"},
+        }},
+    ]
+    agg = await db.leads.aggregate(pipeline).to_list(1000)
+    stats = {row["_id"]: row for row in agg if row["_id"]}
+
+    # 3) Also include "Unassigned" row if there are unassigned/empty-string assigned leads
+    unassigned_row = next(
+        (row for row in agg if not row["_id"]),
+        None,
+    )
+
+    today_iso_d = datetime.now(timezone.utc).date().isoformat()
+
+    rows = []
+    for uid, info in pool.items():
+        st = stats.get(uid, {})
+        total = st.get("total", 0)
+        converted = st.get("stage_converted", 0)
+        # follow-ups still due for this staff (today or future, active pipeline)
+        followups = await db.leads.count_documents({
+            "assigned_to": uid,
+            "follow_up_date": {"$gte": today_iso_d},
+            "stage": {"$nin": ["converted", "lost"]},
+            "deleted_at": {"$exists": False},
+        })
+        rows.append({
+            **info,
+            "total_leads": total,
+            "stages": {s: st.get(f"stage_{s}", 0) for s in stages},
+            "temps": {t: st.get(f"temp_{t}", 0) for t in temps},
+            "converted": converted,
+            "lost": st.get("stage_lost", 0),
+            "conversion_rate": round(converted / total * 100, 1) if total else 0.0,
+            "hot_leads": st.get("temp_hot", 0),
+            "followups_upcoming": followups,
+        })
+
+    # Sort by total leads desc
+    rows.sort(key=lambda r: r["total_leads"], reverse=True)
+
+    total_active = sum(r["total_leads"] for r in rows)
+    total_converted = sum(r["converted"] for r in rows)
+
+    return {
+        "generated_at": now_iso(),
+        "role_filter": role,
+        "roles_available": ROLES,
+        "totals": {
+            "staff": len(rows),
+            "active_leads": total_active,
+            "converted": total_converted,
+            "overall_conversion": round(total_converted / total_active * 100, 1) if total_active else 0.0,
+            "unassigned_leads": unassigned_row.get("total", 0) if unassigned_row else 0,
+        },
+        "rows": rows,
+    }
+
+
+
+
 # ---------- Legal (Sale / Rent / Leave & License Agreements) ----------
 COMPANY_INFO = {
     "name": "Property Hubs Group",
