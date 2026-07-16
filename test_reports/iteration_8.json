@@ -1,0 +1,32 @@
+{
+  "summary": "Verified Super Admin credential change fix. Login.jsx correctly prefills admin@propertyhubs.com/password123 in both inputs and demo hint box (no traces of old superadmin@propertyhubs.com/Admin@123). Login with defaults succeeds, all 13 admin pages load cleanly without 'Something went wrong'. Invalid credentials show 'Invalid credentials' toast without crashing the page. Backend regression: OLD creds -> 401, NEW creds -> 200 with httpOnly access_token cookie set and /api/auth/me working.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Command dashboard (/admin) & Reports", "issues": ["Recharts console warning: 'The width(-1) and height(-1) of chart should be greater than 0' — Property Mix pie/portfolio chart container has invalid dimensions on initial render. Not user-visible but pollutes console. Suggest setting minWidth/minHeight or aspect on ResponsiveContainer."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration9_credentials.py",
+    "/app/test_reports/pytest/pytest_iter9_results.xml"
+  ],
+  "action_items": [
+    "Optional: fix Recharts ResponsiveContainer width/height warning on /admin dashboard (non-blocking)."
+  ],
+  "critical_code_review_comments": [
+    "Login.jsx now correctly reads only from constants; consider replacing hardcoded demo credentials in JSX with env-injected values (REACT_APP_DEMO_EMAIL) so the same drift doesn't happen again next time credentials change.",
+    "Demo credentials being visible in production markup is intentional for the demo build but should be gated by a build-time flag before real production deploy."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration9_credentials.py (new)"
+  ],
+  "success_rate": {"backend": "100% (5/5)", "frontend": "100% (5/5)"},
+  "test_credentials": "admin@propertyhubs.com / password123 (super_admin) — from /app/memory/test_credentials.md",
+  "seed_data_creation": "None. Reused existing seeded super admin.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Iteration 9 focused on the /admin/login credential-display bug. Login page prefill + demo hint verified correct. Regression pytest at backend/tests/test_iteration9_credentials.py covers old-vs-new creds, cookie set, /auth/me. All 13 admin pages load clean. Only observation: Recharts warns about (-1,-1) dimensions on dashboard portfolio chart — cosmetic console warning only.",
+  "rca of the issue": "RCA: Login.jsx lines 12-13 and 70-71 hardcoded old demo credentials (superadmin@propertyhubs.com/Admin@123). When user opened /admin/login and clicked Sign in, the prefilled values didn't match the DB-seeded admin (admin@propertyhubs.com/password123, from backend/.env), so backend returned 401 which surfaced as an error toast — user perceived as 'something went wrong'. Reproduction: (before fix) open /admin/login → click Sign in without editing → 401 toast. Mitigation applied (by main agent) & verified: prefill values and demo hint block now use admin@propertyhubs.com/password123 (matches env-seeded admin). Backend seed_admin() is idempotent and read from env correctly. To prevent recurrence, inject demo creds via env (REACT_APP_DEMO_EMAIL/PASSWORD) instead of hardcoding."
+}

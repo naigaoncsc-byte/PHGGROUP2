@@ -141,7 +141,7 @@ export default function AdminUsers() {
                 <td className="px-4 py-3"><span className={`text-xs uppercase tracking-widest border px-2 py-0.5 rounded ${ROLE_BADGE[u.role] || "bg-muted text-muted-foreground border-border"}`}>{ROLE_LABEL(u.role)}</span></td>
                 <td className="px-4 py-3">{u.branch || "—"}</td>
                 <td className="px-4 py-3"><span className={`text-xs uppercase tracking-widest px-2 py-0.5 rounded ${u.active !== false ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}>{u.active !== false ? "active" : "disabled"}</span></td>
-                <td className="px-4 py-3 text-xs text-muted-foreground">{u.created_by_name || (u.email === "superadmin@propertyhubs.com" ? "seed" : "—")}</td>
+                <td className="px-4 py-3 text-xs text-muted-foreground">{u.created_by_name || (u.email === "admin@propertyhubs.com" ? "seed" : "—")}</td>
                 <td className="px-4 py-3 text-right">
                   <Button variant="ghost" size="sm" onClick={() => startEdit(u)} disabled={!canModify(u)} data-testid={`edit-user-${u.id}`}><Pencil size={14} /></Button>
                   <Button variant="ghost" size="sm" onClick={() => del(u)} disabled={!canModify(u)} data-testid={`del-user-${u.id}`}><Trash2 size={14} className="text-destructive" /></Button>

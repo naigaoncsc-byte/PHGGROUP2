@@ -9,8 +9,8 @@ import { toast, Toaster } from "sonner";
 
 export default function AdminLogin() {
   const { login, user } = useAuth();
-  const [email, setEmail] = useState("superadmin@propertyhubs.com");
-  const [password, setPassword] = useState("Admin@123");
+  const [email, setEmail] = useState("admin@propertyhubs.com");
+  const [password, setPassword] = useState("password123");
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
 
@@ -67,8 +67,8 @@ export default function AdminLogin() {
 
           <div className="mt-8 rounded-lg border border-border bg-card p-4 text-xs text-muted-foreground">
             <div className="uppercase tracking-widest text-brand mb-1">Demo access</div>
-            <div>Email: <span className="text-foreground">superadmin@propertyhubs.com</span></div>
-            <div>Password: <span className="text-foreground">Admin@123</span></div>
+            <div>Email: <span className="text-foreground">admin@propertyhubs.com</span></div>
+            <div>Password: <span className="text-foreground">password123</span></div>
           </div>
 
           <Link to="/" className="mt-6 inline-block text-sm text-muted-foreground hover:text-brand" data-testid="back-to-site">← Back to public website</Link>
