@@ -4,7 +4,7 @@ import { useAuth } from "@/context/AuthContext";
 import { api } from "@/lib/api";
 import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, Bell, CalendarDays, Menu } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 
 const baseNav = [
   { to: "/admin", label: "Dashboard", icon: LayoutDashboard, end: true },
@@ -116,6 +116,8 @@ export default function AdminLayout() {
                   </Button>
                 </SheetTrigger>
                 <SheetContent side="left" className="p-0 w-72 bg-[#06213E] text-white/85 border-0 flex flex-col" data-testid="mobile-sidebar">
+                  <SheetTitle className="sr-only">Navigation menu</SheetTitle>
+                  <SheetDescription className="sr-only">Access all admin sections including Dashboard, Leads, Staff, Reports and Settings.</SheetDescription>
                   {sidebarInner}
                 </SheetContent>
               </Sheet>
