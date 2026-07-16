@@ -2,13 +2,14 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Link } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { api } from "@/lib/api";
-import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, Bell } from "lucide-react";
+import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, Bell, CalendarDays } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 const baseNav = [
   { to: "/admin", label: "Dashboard", icon: LayoutDashboard, end: true },
   { to: "/admin/properties", label: "Properties", icon: Building2 },
   { to: "/admin/leads", label: "Leads", icon: Users },
+  { to: "/admin/calendar", label: "Calendar", icon: CalendarDays },
   { to: "/admin/customers", label: "Customers", icon: UserCircle2 },
   { to: "/admin/staff", label: "Staff", icon: Briefcase },
   { to: "/admin/reports", label: "Reports", icon: BarChart3 },

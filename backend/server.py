@@ -15,6 +15,7 @@ import jwt
 from bson import ObjectId
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, Query
 from fastapi.responses import StreamingResponse
+import io
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr, BeforeValidator, ConfigDict
@@ -939,7 +940,6 @@ async def delete_customer(cid: str, user: dict = Depends(require_role("super_adm
 
 
 # ---------- Customer Import (Excel / CSV / Google Sheet) ----------
-import io
 import csv
 import re
 import httpx
@@ -1380,15 +1380,28 @@ async def reports_summary(user: dict = Depends(require_role("super_admin", "admi
 @api.get("/reports/staff")
 async def staff_reports(
     role: Optional[str] = None,
+    branch: Optional[str] = None,
+    start_date: Optional[str] = None,  # ISO date YYYY-MM-DD
+    end_date: Optional[str] = None,    # ISO date YYYY-MM-DD (inclusive)
     user: dict = Depends(require_role("super_admin", "admin", "manager", "hr", "accountant")),
 ):
-    """Per-staff performance across leads. Groups by assigned_to."""
+    """Per-staff performance across leads. Groups by assigned_to.
+
+    Filters:
+      role       — restrict to a single role
+      branch     — restrict to a single branch
+      start_date — only leads created_at >= start_date
+      end_date   — only leads created_at <= end_date (inclusive)
+    """
     # 1) Build a pool of staff (users + staff HR records) so we can show rows
     #    even for staff who don't have any leads assigned yet.
     #    Exclude 'customer' role by default — this is a staff performance report.
     role_query = {"$in": [r for r in ROLES if r != "customer"]} if not role else role
+    user_q = {"role": role_query}
+    if branch:
+        user_q["branch"] = branch
     pool = {}
-    for u in await db.users.find({"role": role_query}).to_list(1000):
+    for u in await db.users.find(user_q).to_list(1000):
         pool[str(u["_id"])] = {
             "id": str(u["_id"]),
             "name": u.get("name") or u.get("email", "—"),
@@ -1397,7 +1410,7 @@ async def staff_reports(
             "branch": u.get("branch") or "",
             "kind": "user",
         }
-    for s in await db.staff.find({"role": role_query}).to_list(1000):
+    for s in await db.staff.find(user_q).to_list(1000):
         sid = str(s["_id"])
         if any(p.get("email") == s.get("email") for p in pool.values()):
             continue
@@ -1410,12 +1423,22 @@ async def staff_reports(
             "kind": "staff",
         }
 
-    # 2) Aggregate leads by assigned_to
+    # 2) Build a match filter for the leads aggregation
     stages = ["new", "contacted", "qualified", "site_visit", "negotiation", "converted", "lost"]
     temps = ["cold", "warm", "hot"]
 
+    lead_match = {"deleted_at": {"$exists": False}}
+    if start_date or end_date:
+        rng = {}
+        if start_date:
+            rng["$gte"] = start_date  # ISO date compares lexicographically OK
+        if end_date:
+            # inclusive: use next day boundary
+            rng["$lte"] = end_date + "T23:59:59.999Z"
+        lead_match["created_at"] = rng
+
     pipeline = [
-        {"$match": {"deleted_at": {"$exists": False}}},
+        {"$match": lead_match},
         {"$group": {
             "_id": "$assigned_to",
             "total": {"$sum": 1},
@@ -1427,13 +1450,22 @@ async def staff_reports(
     agg = await db.leads.aggregate(pipeline).to_list(1000)
     stats = {row["_id"]: row for row in agg if row["_id"]}
 
-    # 3) Also include "Unassigned" row if there are unassigned/empty-string assigned leads
     unassigned_row = next(
         (row for row in agg if not row["_id"]),
         None,
     )
 
     today_iso_d = datetime.now(timezone.utc).date().isoformat()
+
+    # Distinct branches for the filter dropdown (users + staff)
+    branches_set = set()
+    for u in await db.users.find({"branch": {"$nin": [None, ""]}}, {"branch": 1}).to_list(1000):
+        if u.get("branch"):
+            branches_set.add(u["branch"])
+    for s in await db.staff.find({"branch": {"$nin": [None, ""]}}, {"branch": 1}).to_list(1000):
+        if s.get("branch"):
+            branches_set.add(s["branch"])
+    branches_available = sorted(branches_set)
 
     rows = []
     for uid, info in pool.items():
@@ -1447,6 +1479,11 @@ async def staff_reports(
             "stage": {"$nin": ["converted", "lost"]},
             "deleted_at": {"$exists": False},
         })
+        # site visits (an activity metric)
+        site_visits = st.get("stage_site_visit", 0)
+        # revenue from converted-property-related leads — approximate using property price
+        # For a simple metric we compute average performance:
+        active_pipeline = total - converted - st.get("stage_lost", 0)
         rows.append({
             **info,
             "total_leads": total,
@@ -1456,10 +1493,11 @@ async def staff_reports(
             "lost": st.get("stage_lost", 0),
             "conversion_rate": round(converted / total * 100, 1) if total else 0.0,
             "hot_leads": st.get("temp_hot", 0),
+            "site_visits": site_visits,
+            "active_pipeline": active_pipeline,
             "followups_upcoming": followups,
         })
 
-    # Sort by total leads desc
     rows.sort(key=lambda r: r["total_leads"], reverse=True)
 
     total_active = sum(r["total_leads"] for r in rows)
@@ -1468,7 +1506,11 @@ async def staff_reports(
     return {
         "generated_at": now_iso(),
         "role_filter": role,
+        "branch_filter": branch,
+        "start_date": start_date,
+        "end_date": end_date,
         "roles_available": ROLES,
+        "branches_available": branches_available,
         "totals": {
             "staff": len(rows),
             "active_leads": total_active,
@@ -1477,6 +1519,158 @@ async def staff_reports(
             "unassigned_leads": unassigned_row.get("total", 0) if unassigned_row else 0,
         },
         "rows": rows,
+    }
+
+
+@api.get("/reports/staff/export")
+async def staff_reports_export(
+    role: Optional[str] = None,
+    branch: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "hr", "accountant")),
+):
+    """Excel (.xlsx) export of the staff performance report."""
+    data = await staff_reports(
+        role=role, branch=branch, start_date=start_date, end_date=end_date, user=user
+    )
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Staff Report"
+
+    # Header block
+    title_font = Font(name="Calibri", size=16, bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", fgColor="0F4C81")
+    center = Alignment(horizontal="center", vertical="center")
+
+    ws["A1"] = "Property Hubs Group — Staff Performance Report"
+    ws["A1"].font = title_font
+    ws["A1"].fill = header_fill
+    ws["A1"].alignment = center
+    ws.merge_cells("A1:K1")
+    ws.row_dimensions[1].height = 28
+
+    ws["A2"] = f"Generated: {data['generated_at']}"
+    ws["A3"] = (
+        f"Filters — Role: {role or 'All'} | Branch: {branch or 'All'} | "
+        f"From: {start_date or '—'} | To: {end_date or '—'}"
+    )
+    ws.merge_cells("A2:K2")
+    ws.merge_cells("A3:K3")
+
+    # Summary
+    ws["A5"] = "Total staff"
+    ws["B5"] = data["totals"]["staff"]
+    ws["C5"] = "Assigned leads"
+    ws["D5"] = data["totals"]["active_leads"]
+    ws["E5"] = "Converted"
+    ws["F5"] = data["totals"]["converted"]
+    ws["G5"] = "Overall conversion %"
+    ws["H5"] = data["totals"]["overall_conversion"]
+    ws["I5"] = "Unassigned"
+    ws["J5"] = data["totals"]["unassigned_leads"]
+    for c in ["A5", "C5", "E5", "G5", "I5"]:
+        ws[c].font = Font(bold=True, color="0F4C81")
+
+    # Table header
+    headers = ["Name", "Email", "Role", "Branch", "Leads", "Hot", "Site Visits",
+               "Active Pipeline", "Converted", "Lost", "Conv %", "Follow-ups Due"]
+    header_row = 7
+    for idx, h in enumerate(headers, start=1):
+        cell = ws.cell(row=header_row, column=idx, value=h)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = header_fill
+        cell.alignment = center
+
+    # Body
+    for r_idx, row in enumerate(data["rows"], start=header_row + 1):
+        ws.cell(row=r_idx, column=1, value=row.get("name"))
+        ws.cell(row=r_idx, column=2, value=row.get("email"))
+        ws.cell(row=r_idx, column=3, value=(row.get("role") or "").replace("_", " "))
+        ws.cell(row=r_idx, column=4, value=row.get("branch") or "—")
+        ws.cell(row=r_idx, column=5, value=row.get("total_leads"))
+        ws.cell(row=r_idx, column=6, value=row.get("hot_leads"))
+        ws.cell(row=r_idx, column=7, value=row.get("site_visits"))
+        ws.cell(row=r_idx, column=8, value=row.get("active_pipeline"))
+        ws.cell(row=r_idx, column=9, value=row.get("converted"))
+        ws.cell(row=r_idx, column=10, value=row.get("lost"))
+        ws.cell(row=r_idx, column=11, value=row.get("conversion_rate"))
+        ws.cell(row=r_idx, column=12, value=row.get("followups_upcoming"))
+
+    # Column widths
+    widths = [24, 30, 16, 18, 8, 8, 12, 16, 12, 8, 10, 16]
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[chr(64 + i)].width = w
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    fname = f"staff-report-{datetime.now(timezone.utc).date().isoformat()}.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@api.get("/calendar/followups")
+async def calendar_followups(
+    start: Optional[str] = None,  # ISO date YYYY-MM-DD
+    end: Optional[str] = None,    # ISO date YYYY-MM-DD (inclusive)
+    assigned_to: Optional[str] = None,
+    user: dict = Depends(get_current_user),
+):
+    """Return follow-ups (from leads) within [start, end] inclusive, grouped by date.
+
+    Sales executives are automatically scoped to their own leads.
+    """
+    q = {"deleted_at": {"$exists": False}, "follow_up_date": {"$exists": True, "$ne": ""}}
+    if start or end:
+        rng = {}
+        if start:
+            rng["$gte"] = start
+        if end:
+            rng["$lte"] = end
+        q["follow_up_date"] = {**q["follow_up_date"], **rng}
+    if user["role"] == "sales_executive":
+        q["assigned_to"] = user["id"]
+    elif assigned_to:
+        q["assigned_to"] = assigned_to
+
+    docs = await db.leads.find(q).sort("follow_up_date", 1).limit(1000).to_list(1000)
+    today = datetime.now(timezone.utc).date().isoformat()
+    events = []
+    for d in docs:
+        events.append({
+            "id": str(d["_id"]),
+            "date": d.get("follow_up_date"),
+            "name": d.get("name"),
+            "phone": d.get("phone"),
+            "email": d.get("email"),
+            "stage": d.get("stage"),
+            "temperature": d.get("temperature", "warm"),
+            "interest": d.get("interest"),
+            "assigned_to": d.get("assigned_to"),
+            "assigned_to_name": d.get("assigned_to_name"),
+            "is_overdue": bool(d.get("follow_up_date") and d.get("follow_up_date") < today
+                               and d.get("stage") not in ("converted", "lost")),
+        })
+
+    # Group by date
+    by_date = {}
+    for e in events:
+        by_date.setdefault(e["date"], []).append(e)
+
+    return {
+        "start": start,
+        "end": end,
+        "today": today,
+        "events": events,
+        "by_date": by_date,
+        "total": len(events),
     }
 
 

@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { api, formatCurrency } from "@/lib/api";
+import { api, formatCurrency, BACKEND_URL } from "@/lib/api";
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, BarChart, Bar, PieChart, Pie, Cell, Legend } from "recharts";
-import { Download, TrendingUp, Users, IndianRupee, Building2, Briefcase, ShieldAlert, UserCheck } from "lucide-react";
+import { Download, TrendingUp, Users, IndianRupee, Building2, Briefcase, ShieldAlert, UserCheck, FileSpreadsheet } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import DateRangePicker from "@/components/DateRangePicker";
 import { useAuth } from "@/context/AuthContext";
 
 const COLORS = ["#0F4C81", "#D4AF37", "#0C3D68", "#A8871F", "#4C87BC", "#E5C866"];
@@ -38,6 +39,8 @@ export default function AdminReports() {
 
   const [staffReport, setStaffReport] = useState(null);
   const [roleFilter, setRoleFilter] = useState("all");
+  const [branchFilter, setBranchFilter] = useState("all");
+  const [dateRange, setDateRange] = useState({ start: "", end: "" });
 
   useEffect(() => {
     if (!allowed) return;
@@ -46,9 +49,23 @@ export default function AdminReports() {
 
   useEffect(() => {
     if (!allowed) return;
-    const params = roleFilter === "all" ? {} : { role: roleFilter };
+    const params = {};
+    if (roleFilter !== "all") params.role = roleFilter;
+    if (branchFilter !== "all") params.branch = branchFilter;
+    if (dateRange.start) params.start_date = dateRange.start;
+    if (dateRange.end) params.end_date = dateRange.end;
     api.get("/reports/staff", { params }).then((x) => setStaffReport(x.data)).catch(() => setStaffReport(null));
-  }, [allowed, roleFilter]);
+  }, [allowed, roleFilter, branchFilter, dateRange.start, dateRange.end]);
+
+  const exportStaffExcel = () => {
+    const params = new URLSearchParams();
+    if (roleFilter !== "all") params.set("role", roleFilter);
+    if (branchFilter !== "all") params.set("branch", branchFilter);
+    if (dateRange.start) params.set("start_date", dateRange.start);
+    if (dateRange.end) params.set("end_date", dateRange.end);
+    // Cookie-based auth; open in same tab to let browser send cookies
+    window.open(`${BACKEND_URL}/api/reports/staff/export?${params.toString()}`, "_blank");
+  };
 
   if (!allowed) return (
     <div className="rounded-xl border border-border bg-card p-10 text-center max-w-lg mx-auto">
@@ -247,11 +264,21 @@ export default function AdminReports() {
           <div>
             <div className="text-[10px] uppercase tracking-[0.24em] text-brand flex items-center gap-2"><UserCheck size={12} />Staff Report</div>
             <div className="font-display text-xl">Per-person performance</div>
-            <p className="text-xs text-muted-foreground mt-1">Every staff member — Admin, Manager, Sales Executive, Telecaller — with lead volume, conversions, hot leads and pending follow-ups.</p>
+            <p className="text-xs text-muted-foreground mt-1">Every staff member — Admin, Manager, Sales Executive, Telecaller — with lead volume, site visits, conversions and pending follow-ups. Filter by date, branch and role.</p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex gap-2 flex-wrap">
+            <DateRangePicker value={dateRange} onChange={setDateRange} testid="staff-date-range" />
+            <Select value={branchFilter} onValueChange={setBranchFilter}>
+              <SelectTrigger className="w-44" data-testid="staff-branch-filter"><SelectValue placeholder="All branches" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All branches</SelectItem>
+                {(staffReport?.branches_available || []).map((b) => (
+                  <SelectItem key={b} value={b}>{b}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <Select value={roleFilter} onValueChange={setRoleFilter}>
-              <SelectTrigger className="w-52" data-testid="staff-role-filter"><SelectValue placeholder="All roles" /></SelectTrigger>
+              <SelectTrigger className="w-44" data-testid="staff-role-filter"><SelectValue placeholder="All roles" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All staff roles</SelectItem>
                 {(staffReport?.roles_available || []).filter((r) => r !== "customer").map((rr) => (
@@ -261,10 +288,13 @@ export default function AdminReports() {
             </Select>
             <Button variant="outline" size="sm" onClick={() => {
               if (!staffReport) return;
-              const rows = [["Name", "Role", "Branch", "Total Leads", "Hot", "Converted", "Lost", "Conversion %", "Follow-ups Due"]];
-              staffReport.rows.forEach((s) => rows.push([s.name, s.role, s.branch, s.total_leads, s.hot_leads, s.converted, s.lost, s.conversion_rate, s.followups_upcoming]));
+              const rows = [["Name", "Email", "Role", "Branch", "Leads", "Hot", "Site Visits", "Active Pipeline", "Converted", "Lost", "Conversion %", "Follow-ups Due"]];
+              staffReport.rows.forEach((s) => rows.push([s.name, s.email || "", s.role, s.branch, s.total_leads, s.hot_leads, s.site_visits, s.active_pipeline, s.converted, s.lost, s.conversion_rate, s.followups_upcoming]));
               exportCSV(rows, "staff-report.csv");
-            }} data-testid="export-staff-btn"><Download size={12} className="mr-1" />CSV</Button>
+            }} data-testid="export-staff-csv-btn"><Download size={12} className="mr-1" />CSV</Button>
+            <Button variant="outline" size="sm" onClick={exportStaffExcel} data-testid="export-staff-excel-btn" className="border-emerald-500/40 text-emerald-700 hover:bg-emerald-50">
+              <FileSpreadsheet size={12} className="mr-1" />Excel
+            </Button>
           </div>
         </div>
 
@@ -290,6 +320,8 @@ export default function AdminReports() {
                     <th className="text-left px-3 py-2">Branch</th>
                     <th className="text-right px-3 py-2">Leads</th>
                     <th className="text-right px-3 py-2">🔥 Hot</th>
+                    <th className="text-right px-3 py-2">Site Visits</th>
+                    <th className="text-right px-3 py-2">Active</th>
                     <th className="text-right px-3 py-2">Converted</th>
                     <th className="text-right px-3 py-2">Lost</th>
                     <th className="text-right px-3 py-2">Conv %</th>
@@ -304,6 +336,8 @@ export default function AdminReports() {
                       <td className="px-3 py-2 text-muted-foreground">{s.branch || "—"}</td>
                       <td className="px-3 py-2 text-right font-medium">{s.total_leads}</td>
                       <td className="px-3 py-2 text-right">{s.hot_leads}</td>
+                      <td className="px-3 py-2 text-right">{s.site_visits}</td>
+                      <td className="px-3 py-2 text-right text-brand">{s.active_pipeline}</td>
                       <td className="px-3 py-2 text-right text-emerald-700 font-medium">{s.converted}</td>
                       <td className="px-3 py-2 text-right text-muted-foreground">{s.lost}</td>
                       <td className="px-3 py-2 text-right">

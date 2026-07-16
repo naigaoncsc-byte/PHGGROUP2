@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Plus, Pencil, Trash2, User } from "lucide-react";
 import { toast, Toaster } from "sonner";
+import DatePicker from "@/components/DatePicker";
 
 const EMPTY = { name: "", email: "", phone: "", source: "manual", interest: "", stage: "new", temperature: "warm", notes: "", follow_up_date: "", assigned_to: "", assigned_to_name: "" };
 const STAGES = ["new", "contacted", "qualified", "site_visit", "negotiation", "converted", "lost"];
@@ -224,7 +225,12 @@ export default function AdminLeads() {
             <div><Label>Interest / Property</Label><Input value={form.interest} onChange={(e) => setForm({ ...form, interest: e.target.value })} /></div>
             <div>
               <Label>Follow-up date <span className="text-muted-foreground text-xs">(a reminder is highlighted 1 day before)</span></Label>
-              <Input type="date" value={form.follow_up_date || ""} onChange={(e) => setForm({ ...form, follow_up_date: e.target.value })} data-testid="l-followup" />
+              <DatePicker
+                value={form.follow_up_date || ""}
+                onChange={(v) => setForm({ ...form, follow_up_date: v })}
+                placeholder="Pick a follow-up date"
+                testid="l-followup"
+              />
             </div>
             <div><Label>Notes</Label><Textarea rows={3} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></div>
             <DialogFooter><Button type="submit" disabled={busy} className="bg-brand text-white hover:bg-brand-600" data-testid="l-submit">{busy ? "Saving…" : editing ? "Update" : "Create"}</Button></DialogFooter>

@@ -17,6 +17,7 @@ import Leads from "@/pages/admin/Leads";
 import Customers from "@/pages/admin/Customers";
 import Staff from "@/pages/admin/Staff";
 import AdminReports from "@/pages/admin/Reports";
+import AdminCalendar from "@/pages/admin/Calendar";
 import AdminLegal from "@/pages/admin/Legal";
 import AdminPermissions from "@/pages/admin/Permissions";
 import WhatsAppTemplates from "@/pages/admin/WhatsAppTemplates";
@@ -49,6 +50,7 @@ export default function App() {
               <Route path="customers" element={<Customers />} />
               <Route path="staff" element={<Staff />} />
               <Route path="reports" element={<AdminReports />} />
+              <Route path="calendar" element={<AdminCalendar />} />
               <Route path="legal" element={<AdminLegal />} />
               <Route path="permissions" element={<AdminPermissions />} />
               <Route path="whatsapp-templates" element={<WhatsAppTemplates />} />
