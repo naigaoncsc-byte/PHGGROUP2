@@ -99,9 +99,15 @@ export default function Dashboard() {
                     <span className={`text-[10px] px-2 py-0.5 rounded font-semibold ${badge.cls}`}>{badge.label}</span>
                     <span className="text-[10px] text-muted-foreground">Renew: {r.renewal_date}</span>
                     {r.party_second_mobile && (
-                      <a href={`tel:${r.party_second_mobile}`} className="text-brand hover:text-brand-600" data-testid={`renewal-call-${r.id}`} onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={(e) => { e.preventDefault(); e.stopPropagation(); window.location.href = `tel:${r.party_second_mobile}`; }}
+                        className="text-brand hover:text-brand-600"
+                        data-testid={`renewal-call-${r.id}`}
+                        aria-label="Call tenant"
+                      >
                         <Phone size={14} />
-                      </a>
+                      </button>
                     )}
                   </div>
                 </Link>

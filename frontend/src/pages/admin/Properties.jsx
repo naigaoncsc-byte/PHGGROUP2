@@ -45,9 +45,9 @@ export default function AdminProperties() {
     e.preventDefault();
     // Validate mobile numbers (optional but if present must be 10 digits)
     const own = validatePhone(form.owner_mobile, { required: false });
-    if (!own.ok) { toast.error(`Owner mobile: ${own.error}`); return; }
+    if (!own.ok) { setTimeout(() => toast.error(`Owner mobile: ${own.error}`), 0); return; }
     const src = validatePhone(form.sourcing_manager_mobile, { required: false });
-    if (!src.ok) { toast.error(`Sourcing manager mobile: ${src.error}`); return; }
+    if (!src.ok) { setTimeout(() => toast.error(`Sourcing manager mobile: ${src.error}`), 0); return; }
     setBusy(true);
     try {
       const payload = {
