@@ -1,0 +1,35 @@
+{
+  "summary": "Iteration 11 — Sourcing/Ownership on Property + Call History for Leads/Customers. Backend: 9/9 pytest pass (property sourcing fields persisted; call-log CRUD + list-newest-first + 404 for missing entity + 403 for cross-user delete + owner/super_admin can delete). Frontend: Property Add dialog shows the 'Sourcing & Ownership' panel with all four testids (p-owner-name/p-owner-mobile/p-sourcing-name/p-sourcing-mobile). Submitting owner-mobile='12345' (5 digits) BLOCKS submission (dialog stays open, inline red 'Give correct number — must be exactly 10 digits' error shown under the field). Valid 10-digit and empty mobiles both save. Call History dialog opens from lead-calls-<id> and cust-calls-<id>, header 'Call History — <name>', add-form works, timeline shows call-log-<id> entries with correct outcome badge colours (Converted → gold — verified 'bg-gold/20 text-gold-dark border-gold/40'; Interested → emerald in visible snapshot), delete works (creator deletes their own log; verified logs went 1→0 after cl-delete-<id>).",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "AdminProperties.jsx submit()", "issue": "Toast for short mobile is NOT visible in the runtime — the inline PhoneInput error ('Give correct number — must be exactly 10 digits') covers the same UX, but the review request specifically asked for a toast message. Likely cause: PhoneInput sanitizes to 5 digits and `validatePhone('12345',{required:false})` correctly returns ok=false, so `toast.error(`Owner mobile: ${own.error}`)` should fire. Toast may be suppressed by very fast re-render or the sonner Toaster mount order (Properties page mounts <Toaster /> inside the component). Not blocking — submission is still correctly blocked and the user sees the inline error.", "selector": "[data-testid=\"p-owner-mobile\"]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Various admin pages", "issues": ["Console warning: 'In HTML, <a> cannot be a descendant of <a>' — this is coming from Dashboard 'renewals-panel' where a <Link> wraps a `<a href=\"tel:...\">` (renewal-call-<id>). Non-blocking but produces a hydration warning on every /admin load.", "Dev overlay shows 'ResizeObserver loop completed with undelivered notifications' when Radix Select opens inside CallHistoryDialog — well-known Create React App/react-error-overlay false positive with Radix portals, not a functional bug (does not appear in production build)."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration11_sourcing_calllogs.py",
+    "/app/test_reports/pytest/iteration11.xml"
+  ],
+  "action_items": [
+    "(Minor) Investigate why toast.error is not surfacing on Properties short-mobile submit even though `validatePhone` returns ok=false — the inline error works, but the requested toast doesn't. Repro: open Add property, enter 5-digit owner_mobile, submit → dialog stays open, inline red text shown, but no sonner toast. Add a console.log inside submit() to confirm code-path reaches toast.error line.",
+    "(Minor a11y) Fix nested <a> in Dashboard renewals panel: renewal-call-<id> is an <a href='tel:...'> inside a <Link to='/admin/legal'> — this is invalid HTML. Wrap the phone in a <span onClick={e=>{e.stopPropagation(); window.location='tel:'+num;}}> or place it outside the outer Link."
+  ],
+  "critical_code_review_comments": [
+    "server.py PropertyIn (line 174-177) correctly declares owner_name/owner_mobile/sourcing_manager_name/sourcing_manager_mobile as Optional[str] with '' defaults — GET returns '' for legacy records (verified via pytest).",
+    "server.py /api/call-logs endpoints (947-1006) are well-structured: entity existence check via ObjectId + collection lookup (404 if missing), sort by call_date -1, permission gate on DELETE uses `doc.created_by != user.id AND user.role not in (super_admin, admin, manager) → 403` — matches review request exactly.",
+    "CallHistoryDialog.jsx correctly maps outcome→css: converted uses `bg-gold/20 text-gold-dark border-gold/40` (verified in the DOM); form resets on open; polls list after each add/delete. Uses `data-testid=call-log-form` on the <form> which slightly conflicts with prefix-match `[data-testid^=\"call-log-\"]` used to enumerate log items — consider renaming form testid to `cl-form` for cleaner testability.",
+    "Properties.jsx validatePhone is called with `required:false` on both mobile fields (correct — empty mobiles allowed). If the toast is silently dropped, wrap toast.error in a microtask (setTimeout(()=>toast.error(...),0)) — sometimes state batching + immediate return blocks the sonner render."
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration11_sourcing_calllogs.py (new)"],
+  "success_rate": { "backend": "100% (9/9)", "frontend": "~95% — one minor toast-suppression issue on Property short-mobile; all other flows OK" },
+  "test_credentials": "admin@propertyhubs.com / password123 (from /app/memory/test_credentials.md). Two sales_executive users are created & auto-deleted by the pytest cleanup (TEST_it11_a_* / TEST_it11_b_*).",
+  "seed_data_creation": "All test data (TEST-prefixed properties, leads, customers, call logs, users) is cleaned up automatically by pytest fixture teardown; residual UI-created rows were manually deleted via curl at the end of the run.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend endpoints /api/call-logs (GET/POST/DELETE) all work and enforce 404-on-missing-entity + 403-on-cross-user-delete. Property GET returns four sourcing fields with '' defaults. Frontend testids to use: p-owner-name/p-owner-mobile/p-sourcing-name/p-sourcing-mobile on Properties Add/Edit; lead-calls-<id>/cust-calls-<id> to open dialog; inside dialog: cl-date/cl-duration/cl-outcome/cl-notes/cl-submit/call-log-<id>/cl-delete-<id>. Log items match /^call-log-[a-f0-9]{24}$/; the <form> uses data-testid=call-log-form so filter accordingly.",
+  "rca of the issue": "One minor UX gap: Properties short-mobile submission shows inline red error but no sonner toast (review request expected a toast). Not blocking — submission is still prevented and the error is clearly visible on-screen next to the field. Root cause is likely a sonner render race or the toast being immediately replaced by the next render — recommendation is to add setTimeout(()=>toast.error(...),0) or move validation earlier in the handler."
+}

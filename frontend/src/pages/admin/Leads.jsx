@@ -7,10 +7,11 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Plus, Pencil, Trash2, User } from "lucide-react";
+import { Plus, Pencil, Trash2, User, PhoneCall } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import DatePicker from "@/components/DatePicker";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
+import CallHistoryDialog from "@/components/CallHistoryDialog";
 
 const EMPTY = { name: "", email: "", phone: "", source: "manual", interest: "", stage: "new", temperature: "warm", notes: "", follow_up_date: "", assigned_to: "", assigned_to_name: "" };
 const STAGES = ["new", "contacted", "qualified", "site_visit", "negotiation", "converted", "lost"];
@@ -33,6 +34,7 @@ export default function AdminLeads() {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
+  const [callHistoryLead, setCallHistoryLead] = useState(null);
 
   const load = async () => {
     const params = {};
@@ -173,6 +175,7 @@ export default function AdminLeads() {
                   ) : <span className="text-muted-foreground">—</span>}
                 </td>
                 <td className="px-4 py-3 text-right">
+                  <Button variant="ghost" size="sm" onClick={() => setCallHistoryLead(l)} data-testid={`lead-calls-${l.id}`} title="Call history"><PhoneCall size={14} className="text-brand" /></Button>
                   <WhatsAppTemplateSender lead={l} testId={`lead-wa-${l.id}`} label="" size="sm" />
                   <Button variant="ghost" size="sm" onClick={() => startEdit(l)}><Pencil size={14} /></Button>
                   <Button variant="ghost" size="sm" onClick={() => del(l)}><Trash2 size={14} className="text-destructive" /></Button>
@@ -241,6 +244,14 @@ export default function AdminLeads() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <CallHistoryDialog
+        open={!!callHistoryLead}
+        onOpenChange={(v) => { if (!v) setCallHistoryLead(null); }}
+        entityType="lead"
+        entityId={callHistoryLead?.id}
+        entityName={callHistoryLead?.name}
+      />
     </div>
   );
 }

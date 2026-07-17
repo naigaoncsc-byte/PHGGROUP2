@@ -170,6 +170,11 @@ class PropertyIn(BaseModel):
     floor_plans: List[str] = []
     status: str = "available"  # available/sold/rented/pending
     featured: bool = False
+    # Sourcing / ownership contact
+    owner_name: Optional[str] = ""
+    owner_mobile: Optional[str] = ""
+    sourcing_manager_name: Optional[str] = ""
+    sourcing_manager_mobile: Optional[str] = ""
 
 
 class PropertyOut(PropertyIn):
@@ -936,6 +941,68 @@ async def delete_customer(cid: str, user: dict = Depends(require_role("super_adm
     r = await db.customers.delete_one({"_id": ObjectId(cid)})
     if r.deleted_count == 0:
         raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+# ---------- Call History (for Leads and Customers) ----------
+class CallLogIn(BaseModel):
+    entity_type: Literal["lead", "customer"]
+    entity_id: str
+    call_date: str  # ISO date (YYYY-MM-DD) or ISO datetime
+    notes: str      # what the customer/lead said
+    duration_minutes: Optional[int] = 0
+    outcome: Optional[Literal["interested", "not_interested", "follow_up", "no_answer", "converted", "other"]] = "other"
+
+
+async def _entity_exists(entity_type: str, entity_id: str) -> bool:
+    try:
+        oid = ObjectId(entity_id)
+    except Exception:
+        return False
+    coll = db.leads if entity_type == "lead" else db.customers
+    doc = await coll.find_one({"_id": oid}, {"_id": 1})
+    return bool(doc)
+
+
+@api.get("/call-logs")
+async def list_call_logs(
+    entity_type: Literal["lead", "customer"],
+    entity_id: str,
+    user: dict = Depends(get_current_user),
+):
+    """Return call history for a given lead or customer, newest first."""
+    q = {"entity_type": entity_type, "entity_id": entity_id}
+    docs = await db.call_logs.find(q).sort("call_date", -1).limit(500).to_list(500)
+    return [doc_to_out(d) for d in docs]
+
+
+@api.post("/call-logs")
+async def create_call_log(payload: CallLogIn, user: dict = Depends(get_current_user)):
+    if not await _entity_exists(payload.entity_type, payload.entity_id):
+        raise HTTPException(404, f"{payload.entity_type.capitalize()} not found")
+    doc = payload.model_dump()
+    doc["created_at"] = now_iso()
+    doc["created_by"] = user["id"]
+    doc["created_by_name"] = user.get("name", "")
+    res = await db.call_logs.insert_one(doc)
+    doc["id"] = str(res.inserted_id)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.delete("/call-logs/{log_id}")
+async def delete_call_log(log_id: str, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(log_id)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    # Owner (creator) OR admin/super_admin/manager can delete
+    doc = await db.call_logs.find_one({"_id": oid})
+    if not doc:
+        raise HTTPException(404, "Not found")
+    if doc.get("created_by") != user["id"] and user["role"] not in ("super_admin", "admin", "manager"):
+        raise HTTPException(403, "Cannot delete another user's call log")
+    await db.call_logs.delete_one({"_id": oid})
     return {"ok": True}
 
 

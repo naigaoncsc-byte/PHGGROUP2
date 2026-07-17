@@ -9,11 +9,13 @@ import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
 import { Plus, Pencil, Trash2, Search, Star } from "lucide-react";
 import { toast, Toaster } from "sonner";
+import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 
 const EMPTY = {
   title: "", description: "", property_type: "flat", listing_type: "sale",
   price: 0, area_sqft: 0, bedrooms: 0, bathrooms: 0, address: "", city: "", state: "", pincode: "",
   amenities: [], nearby: [], images: [], videos: [], floor_plans: [], status: "available", featured: false,
+  owner_name: "", owner_mobile: "", sourcing_manager_name: "", sourcing_manager_mobile: "",
 };
 
 export default function AdminProperties() {
@@ -40,7 +42,13 @@ export default function AdminProperties() {
   };
 
   const submit = async (e) => {
-    e.preventDefault(); setBusy(true);
+    e.preventDefault();
+    // Validate mobile numbers (optional but if present must be 10 digits)
+    const own = validatePhone(form.owner_mobile, { required: false });
+    if (!own.ok) { toast.error(`Owner mobile: ${own.error}`); return; }
+    const src = validatePhone(form.sourcing_manager_mobile, { required: false });
+    if (!src.ok) { toast.error(`Sourcing manager mobile: ${src.error}`); return; }
+    setBusy(true);
     try {
       const payload = {
         ...form,
@@ -158,6 +166,28 @@ export default function AdminProperties() {
                 </Select>
               </div>
               <div className="flex items-center gap-3 pt-6"><Switch checked={!!form.featured} onCheckedChange={(v) => setForm({ ...form, featured: v })} data-testid="p-featured" /><Label>Featured</Label></div>
+
+              <div className="md:col-span-2 rounded-lg border border-border bg-muted/30 p-4 mt-1">
+                <div className="text-xs uppercase tracking-widest text-brand mb-3">Sourcing &amp; Ownership</div>
+                <div className="grid md:grid-cols-2 gap-3">
+                  <div>
+                    <Label>Owner name</Label>
+                    <Input value={form.owner_name} onChange={(e) => setForm({ ...form, owner_name: e.target.value })} data-testid="p-owner-name" placeholder="Property owner full name" />
+                  </div>
+                  <div>
+                    <Label>Owner mobile <span className="text-muted-foreground text-xs">(10 digits)</span></Label>
+                    <PhoneInput required={false} value={form.owner_mobile} onChange={(v) => setForm({ ...form, owner_mobile: v })} data-testid="p-owner-mobile" />
+                  </div>
+                  <div>
+                    <Label>Sourcing manager</Label>
+                    <Input value={form.sourcing_manager_name} onChange={(e) => setForm({ ...form, sourcing_manager_name: e.target.value })} data-testid="p-sourcing-name" placeholder="Internal source / broker name" />
+                  </div>
+                  <div>
+                    <Label>Sourcing manager mobile <span className="text-muted-foreground text-xs">(10 digits)</span></Label>
+                    <PhoneInput required={false} value={form.sourcing_manager_mobile} onChange={(v) => setForm({ ...form, sourcing_manager_mobile: v })} data-testid="p-sourcing-mobile" />
+                  </div>
+                </div>
+              </div>
               <div className="md:col-span-2"><Label>Image URLs (comma separated)</Label><Textarea rows={2} value={Array.isArray(form.images) ? form.images.join(", ") : form.images} onChange={(e) => setForm({ ...form, images: e.target.value })} data-testid="p-images" /></div>
               <div className="md:col-span-2"><Label>Amenities (comma separated)</Label><Input value={Array.isArray(form.amenities) ? form.amenities.join(", ") : form.amenities} onChange={(e) => setForm({ ...form, amenities: e.target.value })} /></div>
               <div className="md:col-span-2"><Label>Nearby (comma separated)</Label><Input value={Array.isArray(form.nearby) ? form.nearby.join(", ") : form.nearby} onChange={(e) => setForm({ ...form, nearby: e.target.value })} /></div>

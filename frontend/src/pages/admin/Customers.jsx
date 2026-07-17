@@ -6,10 +6,11 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Plus, Pencil, Trash2, Upload } from "lucide-react";
+import { Plus, Pencil, Trash2, Upload, PhoneCall } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import CustomerImportDialog from "@/components/CustomerImportDialog";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
+import CallHistoryDialog from "@/components/CallHistoryDialog";
 
 const EMPTY = { name: "", email: "", phone: "", customer_type: "buyer", address: "", city: "", notes: "" };
 const TYPES = ["buyer", "seller", "tenant", "investor", "owner"];
@@ -22,6 +23,7 @@ export default function AdminCustomers() {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
+  const [callHistoryCustomer, setCallHistoryCustomer] = useState(null);
 
   const load = async () => {
     const params = {};
@@ -83,6 +85,7 @@ export default function AdminCustomers() {
                 <td className="px-4 py-3"><span className="text-xs uppercase tracking-widest bg-brand-50 text-brand px-2 py-0.5 rounded">{c.customer_type}</span></td>
                 <td className="px-4 py-3">{c.city}</td>
                 <td className="px-4 py-3 text-right">
+                  <Button variant="ghost" size="sm" onClick={() => setCallHistoryCustomer(c)} data-testid={`cust-calls-${c.id}`} title="Call history"><PhoneCall size={14} className="text-brand" /></Button>
                   <Button variant="ghost" size="sm" onClick={() => { setEditing(c); setForm({ ...EMPTY, ...c }); setOpen(true); }}><Pencil size={14} /></Button>
                   <Button variant="ghost" size="sm" onClick={() => del(c)}><Trash2 size={14} className="text-destructive" /></Button>
                 </td>
@@ -117,6 +120,14 @@ export default function AdminCustomers() {
       </Dialog>
 
       <CustomerImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={() => load()} />
+
+      <CallHistoryDialog
+        open={!!callHistoryCustomer}
+        onOpenChange={(v) => { if (!v) setCallHistoryCustomer(null); }}
+        entityType="customer"
+        entityId={callHistoryCustomer?.id}
+        entityName={callHistoryCustomer?.name}
+      />
     </div>
   );
 }
