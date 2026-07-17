@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Plus, Pencil, Trash2, User } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import DatePicker from "@/components/DatePicker";
+import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 
 const EMPTY = { name: "", email: "", phone: "", source: "manual", interest: "", stage: "new", temperature: "warm", notes: "", follow_up_date: "", assigned_to: "", assigned_to_name: "" };
 const STAGES = ["new", "contacted", "qualified", "site_visit", "negotiation", "converted", "lost"];
@@ -47,7 +48,10 @@ export default function AdminLeads() {
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [stage, source, temperature]);
 
   const submit = async (e) => {
-    e.preventDefault(); setBusy(true);
+    e.preventDefault();
+    const chk = validatePhone(form.phone, { required: true });
+    if (!chk.ok) { toast.error(chk.error); return; }
+    setBusy(true);
     try {
       const payload = { ...form };
       if (!payload.email) delete payload.email;
@@ -186,7 +190,7 @@ export default function AdminLeads() {
           <form onSubmit={submit} className="space-y-3" data-testid="lead-form">
             <div><Label>Name</Label><Input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} data-testid="l-name" /></div>
             <div className="grid grid-cols-2 gap-3">
-              <div><Label>Phone</Label><Input required value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} data-testid="l-phone" /></div>
+              <div><Label>Phone</Label><PhoneInput required value={form.phone} onChange={(v) => setForm({ ...form, phone: v })} data-testid="l-phone" /></div>
               <div><Label>Email</Label><Input type="email" value={form.email || ""} onChange={(e) => setForm({ ...form, email: e.target.value })} /></div>
             </div>
             <div className="grid grid-cols-2 gap-3">

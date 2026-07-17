@@ -1256,6 +1256,13 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
         "stage": {"$nin": ["converted", "lost"]},
     })
 
+    # Rent / Leave-License agreements expiring in the next 30 days
+    horizon_30 = (date.today() + timedelta(days=30)).isoformat()
+    upcoming_renewals = await db.legal_agreements.count_documents({
+        "agreement_type": {"$in": ["rent", "leave_license"]},
+        "renewal_date": {"$ne": "", "$exists": True, "$lte": horizon_30},
+    })
+
     # Recent leads
     recent = await db.leads.find({}).sort("created_at", -1).limit(8).to_list(8)
     recent_leads = [doc_to_out(d) for d in recent]
@@ -1270,6 +1277,7 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
         "converted_leads": converted,
         "monthly_revenue": revenue,
         "followups_upcoming": followups_upcoming,
+        "upcoming_renewals": upcoming_renewals,
         "pipeline": pipeline,
         "property_types": types,
         "recent_leads": recent_leads,
@@ -1691,9 +1699,11 @@ class AgreementIn(BaseModel):
     party_first_name: str
     party_first_address: str
     party_first_pan: Optional[str] = ""
+    party_first_mobile: Optional[str] = ""
     party_second_name: str
     party_second_address: str
     party_second_pan: Optional[str] = ""
+    party_second_mobile: Optional[str] = ""
     property_address: str
     property_type: str = "flat"
     property_area_sqft: float = 0
@@ -1702,6 +1712,7 @@ class AgreementIn(BaseModel):
     security_deposit: Optional[float] = 0
     duration_months: Optional[int] = 11
     possession_date: Optional[str] = ""
+    renewal_date: Optional[str] = ""  # ISO date YYYY-MM-DD; used for rent / leave & license reminders
     place: str = "Vasai"
     agreement_date: str
     witness_1: Optional[str] = ""
@@ -1750,6 +1761,40 @@ async def list_agreements(
         ]
     docs = await db.legal_agreements.find(q).sort("created_at", -1).limit(500).to_list(500)
     return [doc_to_out(d) for d in docs]
+
+
+@api.get("/legal/agreements/upcoming-renewals")
+async def upcoming_renewals(
+    days: int = 30,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant")),
+):
+    """Rent + Leave & License agreements whose renewal_date falls within the
+    next `days` days (inclusive of today). Used by the dashboard reminder tile.
+    Overdue renewals (renewal_date already past) are also returned and flagged.
+    """
+    today = datetime.now(timezone.utc).date()
+    horizon = (today + timedelta(days=days)).isoformat()
+    q = {
+        "agreement_type": {"$in": ["rent", "leave_license"]},
+        "renewal_date": {"$ne": "", "$exists": True, "$lte": horizon},
+    }
+    docs = await db.legal_agreements.find(q).sort("renewal_date", 1).limit(500).to_list(500)
+    today_s = today.isoformat()
+    out = []
+    for d in docs:
+        rd = d.get("renewal_date") or ""
+        if not rd:
+            continue
+        try:
+            days_left = (datetime.strptime(rd, "%Y-%m-%d").date() - today).days
+        except Exception:
+            days_left = None
+        out.append({
+            **doc_to_out(d),
+            "days_left": days_left,
+            "is_overdue": bool(rd < today_s),
+        })
+    return {"count": len(out), "days_horizon": days, "items": out}
 
 
 @api.get("/legal/agreements/{aid}")

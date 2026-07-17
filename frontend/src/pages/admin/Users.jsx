@@ -9,6 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Plus, Pencil, Trash2, ShieldAlert, User as UserIcon, ShieldCheck } from "lucide-react";
 import { toast, Toaster } from "sonner";
+import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 
 const EMPTY = { name: "", email: "", phone: "", branch: "", role: "manager", password: "", active: true };
 
@@ -62,7 +63,10 @@ export default function AdminUsers() {
   };
 
   const submit = async (e) => {
-    e.preventDefault(); setBusy(true);
+    e.preventDefault();
+    const chk = validatePhone(form.phone, { required: false });
+    if (!chk.ok) { toast.error(chk.error); return; }
+    setBusy(true);
     try {
       if (editing) {
         const payload = { name: form.name, phone: form.phone, branch: form.branch, role: form.role, active: form.active };
@@ -159,7 +163,7 @@ export default function AdminUsers() {
             <div className="grid grid-cols-2 gap-3">
               <div><Label>Full name</Label><Input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} data-testid="u-name" /></div>
               <div><Label>Email</Label><Input type="email" required disabled={!!editing} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} data-testid="u-email" /></div>
-              <div><Label>Phone</Label><Input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></div>
+              <div><Label>Phone</Label><PhoneInput required={false} value={form.phone} onChange={(v) => setForm({ ...form, phone: v })} data-testid="u-phone" /></div>
               <div><Label>Branch</Label><Input value={form.branch} onChange={(e) => setForm({ ...form, branch: e.target.value })} placeholder="e.g. Vasai HQ" /></div>
               <div><Label>Role</Label>
                 <Select value={form.role} onValueChange={(v) => setForm({ ...form, role: v })}>

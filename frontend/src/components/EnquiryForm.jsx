@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast, Toaster } from "sonner";
 import { CheckCircle2, Send } from "lucide-react";
+import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 
 const CALL_WHEN_LABELS = {
   right_now: "Right now (within 15 mins)",
@@ -27,7 +28,10 @@ export default function EnquiryForm({ title = "Send an enquiry", subtitle = "Tel
   const [done, setDone] = useState(false);
 
   const submit = async (e) => {
-    e.preventDefault(); setBusy(true);
+    e.preventDefault();
+    const chk = validatePhone(f.phone, { required: true });
+    if (!chk.ok) { toast.error(chk.error); return; }
+    setBusy(true);
     try {
       const parts = [];
       if (f.interest) parts.push(`Looking to ${f.interest}`);
@@ -75,7 +79,7 @@ export default function EnquiryForm({ title = "Send an enquiry", subtitle = "Tel
         </div>
         <div>
           <Label className="text-xs">Phone / WhatsApp</Label>
-          <Input required value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} data-testid={`${testIdPrefix}-phone`} />
+          <PhoneInput required value={f.phone} onChange={(v) => setF({ ...f, phone: v })} data-testid={`${testIdPrefix}-phone`} />
         </div>
         <div>
           <Label className="text-xs">Email</Label>

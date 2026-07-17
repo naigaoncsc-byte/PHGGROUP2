@@ -11,15 +11,17 @@ import { Plus, Download, Eye, Trash2, ShieldAlert, ScrollText, FileSignature } f
 import { toast, Toaster } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { API } from "@/lib/api";
+import PhoneInput, { validatePhone } from "@/components/PhoneInput";
+import DatePicker from "@/components/DatePicker";
 
 const TODAY = new Date().toISOString().slice(0, 10);
 
 const EMPTY = {
   agreement_type: "sale",
-  party_first_name: "", party_first_address: "", party_first_pan: "",
-  party_second_name: "", party_second_address: "", party_second_pan: "",
+  party_first_name: "", party_first_address: "", party_first_pan: "", party_first_mobile: "",
+  party_second_name: "", party_second_address: "", party_second_pan: "", party_second_mobile: "",
   property_address: "", property_type: "flat", property_area_sqft: 0, property_description: "",
-  consideration: 0, security_deposit: 0, duration_months: 11, possession_date: "",
+  consideration: 0, security_deposit: 0, duration_months: 11, possession_date: "", renewal_date: "",
   place: "Vasai, Palghar", agreement_date: TODAY, witness_1: "", witness_2: "", custom_terms: "",
 };
 
@@ -49,7 +51,13 @@ export default function AdminLegal() {
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [typeFilter, allowedView]);
 
   const submit = async (e) => {
-    e.preventDefault(); setBusy(true);
+    e.preventDefault();
+    // Validate mobile numbers (optional, but if present must be 10 digits)
+    const p1 = validatePhone(form.party_first_mobile, { required: false });
+    if (!p1.ok) { toast.error(`Party 1 mobile: ${p1.error}`); return; }
+    const p2 = validatePhone(form.party_second_mobile, { required: false });
+    if (!p2.ok) { toast.error(`Party 2 mobile: ${p2.error}`); return; }
+    setBusy(true);
     try {
       const payload = {
         ...form,
@@ -190,10 +198,11 @@ export default function AdminLegal() {
             </div>
 
             <div className="rounded-lg border border-border p-4 bg-muted/30">
-              <div className="text-xs uppercase tracking-widest text-brand mb-3">Party 1 · {form.agreement_type === "sale" ? "Seller" : "Licensor / Landlord"}</div>
+              <div className="text-xs uppercase tracking-widest text-brand mb-3">Party 1 · {form.agreement_type === "sale" ? "Seller" : "Licensor / Landlord (Owner)"}</div>
               <div className="grid md:grid-cols-2 gap-3">
                 <div><Label>Full name</Label><Input required value={form.party_first_name} onChange={(e) => setForm({ ...form, party_first_name: e.target.value })} data-testid="a-p1-name" /></div>
-                <div><Label>PAN (optional)</Label><Input value={form.party_first_pan} onChange={(e) => setForm({ ...form, party_first_pan: e.target.value })} /></div>
+                <div><Label>Mobile <span className="text-muted-foreground text-xs">(10 digits)</span></Label><PhoneInput required={false} value={form.party_first_mobile} onChange={(v) => setForm({ ...form, party_first_mobile: v })} data-testid="a-p1-mobile" /></div>
+                <div><Label>PAN (optional)</Label><Input value={form.party_first_pan} onChange={(e) => setForm({ ...form, party_first_pan: e.target.value })} data-testid="a-p1-pan" /></div>
                 <div className="md:col-span-2"><Label>Address</Label><Textarea rows={2} required value={form.party_first_address} onChange={(e) => setForm({ ...form, party_first_address: e.target.value })} /></div>
               </div>
             </div>
@@ -202,7 +211,8 @@ export default function AdminLegal() {
               <div className="text-xs uppercase tracking-widest text-brand mb-3">Party 2 · {form.agreement_type === "sale" ? "Purchaser" : "Licensee / Tenant"}</div>
               <div className="grid md:grid-cols-2 gap-3">
                 <div><Label>Full name</Label><Input required value={form.party_second_name} onChange={(e) => setForm({ ...form, party_second_name: e.target.value })} data-testid="a-p2-name" /></div>
-                <div><Label>PAN (optional)</Label><Input value={form.party_second_pan} onChange={(e) => setForm({ ...form, party_second_pan: e.target.value })} /></div>
+                <div><Label>Mobile <span className="text-muted-foreground text-xs">(10 digits)</span></Label><PhoneInput required={false} value={form.party_second_mobile} onChange={(v) => setForm({ ...form, party_second_mobile: v })} data-testid="a-p2-mobile" /></div>
+                <div><Label>PAN (optional)</Label><Input value={form.party_second_pan} onChange={(e) => setForm({ ...form, party_second_pan: e.target.value })} data-testid="a-p2-pan" /></div>
                 <div className="md:col-span-2"><Label>Address</Label><Textarea rows={2} required value={form.party_second_address} onChange={(e) => setForm({ ...form, party_second_address: e.target.value })} /></div>
               </div>
             </div>
@@ -229,6 +239,18 @@ export default function AdminLegal() {
                 {isRent && <div><Label>Security Deposit (₹)</Label><Input type="number" value={form.security_deposit} onChange={(e) => setForm({ ...form, security_deposit: e.target.value })} /></div>}
                 {isRent && <div><Label>Duration (months)</Label><Input type="number" value={form.duration_months} onChange={(e) => setForm({ ...form, duration_months: e.target.value })} /></div>}
                 <div><Label>{isRent ? "Possession start" : "Possession date"}</Label><Input value={form.possession_date} onChange={(e) => setForm({ ...form, possession_date: e.target.value })} placeholder="e.g. 01-Mar-2026" /></div>
+                {isRent && (
+                  <div className="md:col-span-2">
+                    <Label>Renewal / Expiry date <span className="text-muted-foreground text-xs">(dashboard reminder 1 month before)</span></Label>
+                    <DatePicker
+                      value={form.renewal_date}
+                      onChange={(v) => setForm({ ...form, renewal_date: v })}
+                      placeholder="Pick renewal date"
+                      testid="a-renewal"
+                      disablePast
+                    />
+                  </div>
+                )}
               </div>
             </div>
 

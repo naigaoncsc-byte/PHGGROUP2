@@ -1,0 +1,35 @@
+{
+  "summary": "Iteration 10 — validated PhoneInput enforcement, Legal renewal picker (Rent/L&L only), agreement mobile fields, upcoming-renewals endpoint, dashboard renewals KPI + panel. Backend: 14/14 pytest pass. Frontend: all 6 forms (Leads l-phone, Customers c-phone, Staff s-phone, Users u-phone, Legal a-p1-mobile/a-p2-mobile, EnquiryForm page-enq-phone) hard-clip at 10 digits, reject letters entirely, and Leads shows 'Give correct number' error on <10-digit submit. Legal renewal picker (a-renewal-trigger) correctly appears for Rent + Leave & License and hides for Sale. Dashboard shows stat-renewals=4 KPI (gold highlight) and renewals-panel with cards for overdue (red 'Expired 5d ago'), 7-day (red '7d left'), and amber '20d left' badges — matches the badge threshold logic. Backend endpoint /api/legal/agreements/upcoming-renewals returns correct shape with agreement_no, party_first_mobile, party_second_mobile, renewal_date, days_left, is_overdue; sale agreements never appear; overdue rows correctly show is_overdue=true and negative days_left. /api/dashboard/stats includes upcoming_renewals.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "All shadcn dialogs (New lead / New agreement / etc.)", "issues": ["Radix warning repeats: 'Missing Description or aria-describedby={undefined} for DialogContent'. Non-blocking a11y issue carried over from prior iterations."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration10_phone_renewal.py",
+    "/app/test_reports/pytest/iteration10.xml"
+  ],
+  "action_items": [
+    "(Minor a11y, non-blocking) Add VisuallyHidden DialogTitle/DialogDescription to shadcn Dialogs across Leads/Legal/Customers/Staff/Users to silence the Radix Description warning.",
+    "(Doc) Review request called the enquiry testid 'enq-phone' but the public /enquiry page passes testIdPrefix='page-enq' so effective testid is 'page-enq-phone'. Property Detail inline uses default 'enq'. Consider standardising or documenting."
+  ],
+  "critical_code_review_comments": [
+    "PhoneInput.jsx correctly sanitizes with /\\D+/g then slice(0,10) on every change — prevents both letter injection and >10-digit overflow (verified: typing 20-char string with 15 digits + letters produces exactly 10 digits, typing pure letters produces empty string).",
+    "Legal.jsx line 113 uses `const isRent = form.agreement_type !== 'sale'` — good gating: only Rent + Leave & License show the renewal picker (a-renewal-trigger). Sale correctly hides it (verified via UI toggle).",
+    "server.py /api/legal/agreements/upcoming-renewals is correctly placed BEFORE /legal/agreements/{aid} route so path resolution doesn't collide — good ordering. Query correctly filters by agreement_type in [rent, leave_license] and renewal_date <= horizon. Overdue rows (renewal_date < today) are included and flagged with is_overdue=true and negative days_left.",
+    "Positive: dashboard KPI stat-renewals renders gold ring when count>0 and disappears via conditional render when count=0 (verified via count=4 state); renewal cards show correct badge colours: red for overdue, red for <=7 days, amber for <=30 days."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration10_phone_renewal.py (new)"
+  ],
+  "success_rate": {"backend": "100% (14/14)", "frontend": "100% (all 6 phone-input forms + legal renewal picker + dashboard panel verified)"},
+  "test_credentials": "admin@propertyhubs.com / password123 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Test-agreements were created & cleaned up by the pytest cleanup step. Pre-existing seed agreements (PHG/RA/2026/0003,0004,0005 and PHG/LL/2026/0003) remain — these were created during backend agent's manual curl verification and are actively used by the dashboard panel to demonstrate the reminder flow.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend endpoints /api/legal/agreements/upcoming-renewals?days=N and /api/dashboard/stats.upcoming_renewals both work. PhoneInput is applied consistently across Leads/Customers/Staff/Users/EnquiryForm/Legal (p1+p2). Legal renewal picker testid is a-renewal-trigger and appears only when agreement_type !== 'sale'. Public /enquiry uses testIdPrefix='page-enq' so testid is page-enq-phone; Property Detail inline uses default prefix 'enq' → enq-phone. Sale agreements never appear in upcoming-renewals response.",
+  "rca of the issue": "No new bugs found. All requested features work as designed. Backend verified via 14-test pytest suite; frontend verified via Playwright on Dashboard, Leads, Customers, Staff, Users, Legal, and public /enquiry."
+}

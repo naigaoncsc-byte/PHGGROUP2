@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Plus, Pencil, Trash2, ShieldAlert } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import { useAuth } from "@/context/AuthContext";
+import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 
 const EMPTY = { name: "", email: "", phone: "", role: "sales_executive", designation: "", department: "", branch: "", salary: 0, status: "active" };
 const ROLES = ["super_admin", "admin", "manager", "team_leader", "sales_executive", "telecaller", "reception", "hr", "accountant", "legal", "document_executive"];
@@ -29,7 +30,10 @@ export default function AdminStaff() {
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [canAccess]);
 
   const submit = async (e) => {
-    e.preventDefault(); setBusy(true);
+    e.preventDefault();
+    const chk = validatePhone(form.phone, { required: true });
+    if (!chk.ok) { toast.error(chk.error); return; }
+    setBusy(true);
     try {
       const payload = { ...form, salary: Number(form.salary) || 0 };
       if (editing) await api.put(`/staff/${editing.id}`, payload);
@@ -99,7 +103,7 @@ export default function AdminStaff() {
             <div className="grid grid-cols-2 gap-3">
               <div><Label>Name</Label><Input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} data-testid="s-name" /></div>
               <div><Label>Email</Label><Input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} data-testid="s-email" /></div>
-              <div><Label>Phone</Label><Input required value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} data-testid="s-phone" /></div>
+              <div><Label>Phone</Label><PhoneInput required value={form.phone} onChange={(v) => setForm({ ...form, phone: v })} data-testid="s-phone" /></div>
               <div><Label>Role</Label>
                 <Select value={form.role} onValueChange={(v) => setForm({ ...form, role: v })}><SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>{ROLES.map(r => <SelectItem key={r} value={r}>{r.replace("_", " ")}</SelectItem>)}</SelectContent>

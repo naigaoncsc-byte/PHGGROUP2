@@ -1,15 +1,20 @@
 import { useEffect, useState } from "react";
 import { api, formatCurrency } from "@/lib/api";
-import { Building2, Users, UserCircle2, TrendingUp, Briefcase, ArrowUpRight, CalendarClock, IndianRupee, BellRing, Phone } from "lucide-react";
+import { Building2, Users, UserCircle2, TrendingUp, Briefcase, ArrowUpRight, CalendarClock, IndianRupee, BellRing, Phone, FileClock, ScrollText } from "lucide-react";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell, CartesianGrid } from "recharts";
 import WhatsAppTemplateSender from "@/components/WhatsAppTemplateSender";
+import { Link } from "react-router-dom";
 
 export default function Dashboard() {
   const [s, setS] = useState(null);
   const [reminders, setReminders] = useState([]);
+  const [renewals, setRenewals] = useState([]);
   useEffect(() => {
     api.get("/dashboard/stats").then((r) => setS(r.data));
     api.get("/leads/reminders/upcoming", { params: { days: 1 } }).then((r) => setReminders(r.data)).catch(() => setReminders([]));
+    api.get("/legal/agreements/upcoming-renewals", { params: { days: 30 } })
+      .then((r) => setRenewals(r.data?.items || []))
+      .catch(() => setRenewals([]));
   }, []);
   if (!s) return <div className="text-muted-foreground">Loading dashboard…</div>;
 
@@ -17,6 +22,7 @@ export default function Dashboard() {
     { icon: Building2, label: "Total Properties", value: s.total_properties, sub: `${s.active_listings} active`, testid: "stat-properties" },
     { icon: Users, label: "Total Leads", value: s.total_leads, sub: `${s.today_leads} today`, testid: "stat-leads" },
     { icon: BellRing, label: "Follow-ups Due", value: s.followups_upcoming ?? reminders.length, sub: "next 24 hours", testid: "stat-followups", highlight: (s.followups_upcoming ?? reminders.length) > 0 },
+    { icon: FileClock, label: "Renewals Due", value: s.upcoming_renewals ?? renewals.length, sub: "next 30 days", testid: "stat-renewals", highlight: (s.upcoming_renewals ?? renewals.length) > 0 },
     { icon: UserCircle2, label: "Customers", value: s.total_customers, sub: "buyers, tenants, investors", testid: "stat-customers" },
     { icon: Briefcase, label: "Staff", value: s.total_staff, sub: "on payroll", testid: "stat-staff" },
     { icon: TrendingUp, label: "Converted Leads", value: s.converted_leads, sub: "lifetime", testid: "stat-conv" },
@@ -47,6 +53,63 @@ export default function Dashboard() {
           </div>
         ))}
       </div>
+
+      {renewals.length > 0 && (
+        <div className="rounded-xl border-2 border-brand bg-brand-50/40 p-6" data-testid="renewals-panel">
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-lg bg-brand text-white grid place-items-center"><FileClock size={18} /></div>
+              <div>
+                <div className="text-[10px] uppercase tracking-[0.24em] text-brand">Agreement Renewals · next 30 days</div>
+                <div className="font-display text-xl">Rent / Leave &amp; License expiring soon</div>
+              </div>
+            </div>
+            <span className="text-xs uppercase tracking-widest bg-brand text-white px-3 py-1 rounded-full font-semibold" data-testid="renewals-count">{renewals.length} pending</span>
+          </div>
+          <div className="grid md:grid-cols-2 gap-3">
+            {renewals.map((r) => {
+              const typeLabel = r.agreement_type === "rent" ? "Rent" : "Leave & License";
+              const days = r.days_left;
+              const badge = r.is_overdue
+                ? { label: `Expired ${Math.abs(days)}d ago`, cls: "bg-red-100 text-red-700 border border-red-200" }
+                : days <= 7
+                  ? { label: `${days}d left`, cls: "bg-red-100 text-red-700 border border-red-200" }
+                  : days <= 30
+                    ? { label: `${days}d left`, cls: "bg-amber-100 text-amber-800 border border-amber-200" }
+                    : { label: `${days}d left`, cls: "bg-emerald-100 text-emerald-800 border border-emerald-200" };
+              return (
+                <Link
+                  to="/admin/legal"
+                  key={r.id}
+                  className="rounded-lg bg-card border border-border p-4 flex items-start justify-between gap-3 hover:border-brand transition"
+                  data-testid={`renewal-${r.id}`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <ScrollText size={13} className="text-brand shrink-0" />
+                      <div className="font-medium truncate">{r.agreement_no}</div>
+                      <span className="text-[10px] uppercase tracking-widest bg-brand-50 text-brand px-1.5 py-0.5 rounded shrink-0">{typeLabel}</span>
+                    </div>
+                    <div className="text-xs text-muted-foreground truncate mt-1">
+                      {r.party_first_name} ↔ {r.party_second_name}
+                    </div>
+                    <div className="text-xs text-muted-foreground truncate mt-0.5">{r.property_address}</div>
+                  </div>
+                  <div className="shrink-0 flex flex-col items-end gap-1">
+                    <span className={`text-[10px] px-2 py-0.5 rounded font-semibold ${badge.cls}`}>{badge.label}</span>
+                    <span className="text-[10px] text-muted-foreground">Renew: {r.renewal_date}</span>
+                    {r.party_second_mobile && (
+                      <a href={`tel:${r.party_second_mobile}`} className="text-brand hover:text-brand-600" data-testid={`renewal-call-${r.id}`} onClick={(e) => e.stopPropagation()}>
+                        <Phone size={14} />
+                      </a>
+                    )}
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {reminders.length > 0 && (
         <div className="rounded-xl border-2 border-gold bg-gold/5 p-6" data-testid="reminders-panel">

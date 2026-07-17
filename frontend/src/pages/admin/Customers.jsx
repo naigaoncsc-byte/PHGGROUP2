@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Plus, Pencil, Trash2, Upload } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import CustomerImportDialog from "@/components/CustomerImportDialog";
+import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 
 const EMPTY = { name: "", email: "", phone: "", customer_type: "buyer", address: "", city: "", notes: "" };
 const TYPES = ["buyer", "seller", "tenant", "investor", "owner"];
@@ -31,7 +32,10 @@ export default function AdminCustomers() {
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [type]);
 
   const submit = async (e) => {
-    e.preventDefault(); setBusy(true);
+    e.preventDefault();
+    const chk = validatePhone(form.phone, { required: true });
+    if (!chk.ok) { toast.error(chk.error); return; }
+    setBusy(true);
     try {
       if (editing) await api.put(`/customers/${editing.id}`, form);
       else await api.post("/customers", form);
@@ -94,7 +98,7 @@ export default function AdminCustomers() {
           <form onSubmit={submit} className="space-y-3" data-testid="customer-form">
             <div><Label>Name</Label><Input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} data-testid="c-name" /></div>
             <div className="grid grid-cols-2 gap-3">
-              <div><Label>Phone</Label><Input required value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} data-testid="c-phone" /></div>
+              <div><Label>Phone</Label><PhoneInput required value={form.phone} onChange={(v) => setForm({ ...form, phone: v })} data-testid="c-phone" /></div>
               <div><Label>Email</Label><Input type="email" value={form.email || ""} onChange={(e) => setForm({ ...form, email: e.target.value })} /></div>
             </div>
             <div className="grid grid-cols-2 gap-3">
