@@ -27,6 +27,12 @@ MONGO_URL = os.environ["MONGO_URL"]
 DB_NAME = os.environ["DB_NAME"]
 JWT_SECRET = os.environ["JWT_SECRET"]
 FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000")
+# CORS_ORIGINS: comma-separated list from env. Use "*" (default) to allow all origins.
+_raw_cors = os.environ.get("CORS_ORIGINS", "*").strip()
+if _raw_cors == "*" or not _raw_cors:
+    CORS_ORIGINS = ["*"]
+else:
+    CORS_ORIGINS = [o.strip() for o in _raw_cors.split(",") if o.strip()]
 JWT_ALGO = "HS256"
 
 client = AsyncIOMotorClient(MONGO_URL)
@@ -2056,13 +2062,23 @@ async def seed_wa_templates():
 
 app.include_router(api)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[FRONTEND_URL, "http://localhost:3000"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# CORS — reflect origin when wildcard requested (required when using credentials/httpOnly cookies)
+if CORS_ORIGINS == ["*"]:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=".*",
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+else:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
 # ---------- Seed & Startup ----------
