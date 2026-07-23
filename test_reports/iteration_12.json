@@ -1,0 +1,35 @@
+{
+  "summary": "Iteration 12 — Verified security fix for P1 (demo credentials removed from public /admin/login) and full regression across 13 admin pages + Call History. All 7 pytest tests pass. Playwright confirms empty inputs on load, absent demo-creds-box, no forbidden secret strings in rendered DOM or JS bundles, 'Invalid credentials' toast on wrong password, and successful login → /admin. Old credentials (password123, superadmin/Admin@123) correctly rejected with 401. httpOnly access_token cookie set on login. /api/auth/me returns role=super_admin.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration12_security.py",
+    "/app/test_reports/pytest/iteration12.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py has os.environ.get('ADMIN_EMAIL', 'superadmin@propertyhubs.com') fallback — safe because .env is set, but hard-coded fallback still contains an internal default email. Consider raising if unset in production.",
+    "server.py file size ~2131 lines — recommend splitting into routers/modules (auth, properties, leads, staff etc.) for maintainability.",
+    "Login.jsx correctly gates demo block behind REACT_APP_SHOW_DEMO_CREDS === 'true' and defaults inputs to empty strings — clean fix."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration12_security.py (new)"
+  ],
+  "success_rate": {
+    "backend": "100% (7/7 pytest)",
+    "frontend": "100% (login security, 13 admin pages, call history for leads & customers)"
+  },
+  "test_credentials": "admin@propertyhubs.com / PhG@2026#Launch!7Q (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "None. Used existing seeded admin + existing leads/customers.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Iteration 12 P1 security fix verified. /admin/login is clean of demo creds in HTML, JS bundle and rendered DOM. Inputs empty by default. Demo hint box is gated behind REACT_APP_SHOW_DEMO_CREDS=true (currently unset — do NOT add it). New strong admin password: PhG@2026#Launch!7Q. Old creds (password123, Admin@123) rejected 401. All 13 admin pages load without 'Something went wrong'. Call history flow (lead-calls-<id>, cust-calls-<id>) opens dialog correctly with 0 console errors. Backend server.py seed_admin() correctly updates existing admin hash on password change (see line 2084-2086).",
+  "rca of the issue": "N/A — this iteration validates a fix, not a bug. Original issue was demo credentials being pre-filled in Login.jsx state and rendered in a 'Demo Access' hint box, exposing them in DOM on the public login route. Fix: (a) email/password useState initialized to '' , (b) demo box wrapped in conditional gated by REACT_APP_SHOW_DEMO_CREDS env flag, (c) ADMIN_PASSWORD rotated to 16-char strong password in backend/.env, (d) seed_admin idempotently updates existing user's password_hash when env pw differs."
+}

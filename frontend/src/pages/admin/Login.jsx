@@ -9,8 +9,9 @@ import { toast, Toaster } from "sonner";
 
 export default function AdminLogin() {
   const { login, user } = useAuth();
-  const [email, setEmail] = useState("admin@propertyhubs.com");
-  const [password, setPassword] = useState("password123");
+  const showDemo = process.env.REACT_APP_SHOW_DEMO_CREDS === "true";
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
 
@@ -43,7 +44,7 @@ export default function AdminLogin() {
             <div className="font-display text-5xl leading-[0.95] max-w-md">The operating system of the modern real estate firm.</div>
             <p className="mt-6 text-white/70 max-w-md">Manage properties, leads, customers, staff and finance — from a single console designed for scale.</p>
           </div>
-          <div className="text-xs text-white/60 max-w-md">Demo credentials pre-filled. Use them to explore the ERP without setting up your own account.</div>
+          <div className="text-xs text-white/60 max-w-md">Sign in with the credentials issued by your Super Admin. If you don&apos;t have access yet, please contact your workspace administrator.</div>
         </div>
       </div>
 
@@ -56,20 +57,22 @@ export default function AdminLogin() {
           <form onSubmit={submit} className="mt-8 space-y-4" data-testid="login-form">
             <div>
               <Label>Email address</Label>
-              <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} data-testid="login-email" />
+              <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@propertyhubs.com" autoComplete="email" data-testid="login-email" />
             </div>
             <div>
               <Label>Password</Label>
-              <Input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} data-testid="login-password" />
+              <Input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" autoComplete="current-password" data-testid="login-password" />
             </div>
             <Button type="submit" disabled={busy} className="w-full bg-brand text-white hover:bg-brand-600 h-11" data-testid="login-submit">{busy ? "Signing in…" : "Sign in to workspace"}</Button>
           </form>
 
-          <div className="mt-8 rounded-lg border border-border bg-card p-4 text-xs text-muted-foreground">
-            <div className="uppercase tracking-widest text-brand mb-1">Demo access</div>
-            <div>Email: <span className="text-foreground">admin@propertyhubs.com</span></div>
-            <div>Password: <span className="text-foreground">password123</span></div>
-          </div>
+          {showDemo && (
+            <div className="mt-8 rounded-lg border border-border bg-card p-4 text-xs text-muted-foreground" data-testid="demo-creds-box">
+              <div className="uppercase tracking-widest text-brand mb-1">Demo access</div>
+              <div>Email: <span className="text-foreground">admin@propertyhubs.com</span></div>
+              <div>Password: <span className="text-foreground">(see admin — hidden in production)</span></div>
+            </div>
+          )}
 
           <Link to="/" className="mt-6 inline-block text-sm text-muted-foreground hover:text-brand" data-testid="back-to-site">← Back to public website</Link>
         </div>
