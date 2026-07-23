@@ -4,6 +4,7 @@ import { API } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Copy, Facebook, Instagram, Mail, Webhook, Check } from "lucide-react";
 import { toast, Toaster } from "sonner";
+import ChangePasswordCard from "@/components/ChangePasswordCard";
 
 function EndpointRow({ label, path, icon: Icon, hint, testKey }) {
   const url = `${API}${path}`;
@@ -53,6 +54,8 @@ export default function Settings() {
             <div className="flex justify-between"><span className="text-muted-foreground">Branch</span><span className="font-medium">{user?.branch || "—"}</span></div>
           </div>
         </div>
+
+        <ChangePasswordCard />
 
         <div className="rounded-xl border border-border bg-card p-6">
           <div className="text-[10px] uppercase tracking-[0.24em] text-brand mb-3">Branding</div>

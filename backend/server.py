@@ -324,6 +324,31 @@ async def me(user: dict = Depends(get_current_user)):
     return user
 
 
+class ChangePasswordIn(BaseModel):
+    current_password: str
+    new_password: str
+
+
+@api.post("/auth/change-password")
+async def change_password(payload: ChangePasswordIn, user: dict = Depends(get_current_user)):
+    """Any authenticated user can change their own password."""
+    if len(payload.new_password) < 8:
+        raise HTTPException(400, "New password must be at least 8 characters")
+    if payload.new_password == payload.current_password:
+        raise HTTPException(400, "New password must be different from current password")
+    db_user = await db.users.find_one({"_id": ObjectId(user["id"])})
+    if not db_user:
+        raise HTTPException(404, "User not found")
+    if not verify_password(payload.current_password, db_user["password_hash"]):
+        raise HTTPException(401, "Current password is incorrect")
+    await db.users.update_one(
+        {"_id": db_user["_id"]},
+        {"$set": {"password_hash": hash_password(payload.new_password)}},
+    )
+    logger.info(f"Password changed for user: {db_user['email']}")
+    return {"ok": True, "message": "Password changed successfully"}
+
+
 @api.post("/auth/refresh")
 async def refresh(request: Request, response: Response):
     token = request.cookies.get("refresh_token")

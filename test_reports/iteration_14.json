@@ -1,0 +1,36 @@
+{
+  "summary": "Iteration 14 — Full backend + frontend testing of the new self-service Change Password feature (POST /api/auth/change-password + ChangePasswordCard on /admin/settings). Backend pytest suite (8/8 PASS): (a) requires auth → 401 without cookie; (b) wrong current_password → 401 'Current password is incorrect'; (c) new_password<8 → 400 'must be at least 8 characters'; (d) new==current → 400 'must be different'; (e) valid rotation → 200 {ok:true, message:'Password changed successfully'}, subsequent login with NEW works (200), OLD rejected (401); (f) sales_executive user created via /auth/register can change own password; (g) admin password change does NOT affect other users; (h) final safety-net test confirms canonical admin password intact. Frontend Playwright E2E (all PASS): Settings page renders change-password-card with all data-testids (pwd-current/new/confirm + 3 eye toggles + pwd-submit); submit disabled until valid; eye toggle switches input type=password↔text; mismatch shows inline 'Passwords don't match' + keeps submit disabled; short pw shows 'Too short' badge + disabled submit; wrong current pw → toast 'Current password is incorrect'; valid change → toast 'Password updated. Please use the new password next time you sign in.'; logout → login with NEW password succeeds; logout → login with OLD password fails with 'Invalid credentials' toast and stays on /admin/login. CRITICAL: super_admin password reverted to canonical 'PhG@2026#Launch!7Q' after all tests — verified via direct API call (200) and old insecure default 'superadmin@propertyhubs.com/Admin@123' still returns 401.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration14_change_password.py",
+    "/app/test_reports/pytest/iteration14.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py L332-349 change_password endpoint is correct and secure: validates length (min 8), rejects same-as-current, uses verify_password() before update, hashes with hash_password(), scopes update strictly to the authenticated user's _id (no risk of cross-user password mutation), logs to logger only (no password material). Order of checks (length → equality → verify) means a caller can distinguish between 'too short' (400) and 'wrong current' (401) before knowing the current password — acceptable for a self-service change flow.",
+    "ChangePasswordCard.jsx client-side validation mirrors backend (min 8, new != current, new == confirm). Strength meter uses 5 heuristics (length, mixed case, digit, symbol). Sensitive fields properly use type=password with autoComplete='current-password'/'new-password' for browser password manager integration. Eye toggle is a <button type='button'> so it does NOT submit the form — good.",
+    "Consider: (a) enforcing stronger backend policy (e.g., min 12 chars + require symbol/digit) since this app is production real-estate CRM with financial data; (b) invalidating existing refresh tokens after password change (currently the just-set access_token cookie remains valid — expected for the caller, but sessions on OTHER devices continue until token expiry); (c) rate-limiting change-password to prevent an attacker with a session token from brute-forcing 'current_password'.",
+    "Settings.jsx grid uses md:grid-cols-2 — Profile / ChangePassword / Branding will layout as 2×2 with Branding wrapping under Profile on md+ screens. Visual is acceptable per screenshot; no fix required."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration14_change_password.py (new — 8 tests)"
+  ],
+  "success_rate": {
+    "backend": "100% (8/8 pytest passing)",
+    "frontend": "100% (all E2E steps + all UI validation states pass; toasts render correct copy)"
+  },
+  "test_credentials": "admin@propertyhubs.com / PhG@2026#Launch!7Q (from /app/memory/test_credentials.md) — VERIFIED RESTORED at end of tests",
+  "seed_data_creation": "Created 1 TEST_ prefixed sales_executive user via /auth/register (email TEST_sales_<uuid>@propertyhubs.com) for the non-admin change-password test. Safe to leave; may be swept in a future cleanup.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Feature is production-ready. Backend endpoint at server.py L332-349. Frontend card at /app/frontend/src/components/ChangePasswordCard.jsx rendered inside /app/frontend/src/pages/admin/Settings.jsx between Profile and Branding cards. All data-testids exist: change-password-card, pwd-current, pwd-new, pwd-confirm, pwd-current-toggle, pwd-new-toggle, pwd-confirm-toggle, pwd-submit. If future testing needs to change the admin password again, ALWAYS revert it at end of test to 'PhG@2026#Launch!7Q' — the seed_admin function runs on server startup only and does NOT overwrite an existing admin's password. Backend pytest can be re-run any time via: REACT_APP_BACKEND_URL=<url> pytest backend/tests/test_iteration14_change_password.py -v -o addopts=''.",
+  "rca of the issue": "N/A — this iteration validates a new feature (self-service password change) rather than fixing a bug. Original context: user reported the production login /admin/login was not working because the previously-baked-in default fallback credentials (superadmin@propertyhubs.com / Admin@123) had been rotated during hardening. Fix: main agent shipped a self-service change-password endpoint + UI so authenticated users can rotate their own passwords in-app. Verified: (1) canonical hardened admin credentials work (admin@propertyhubs.com / PhG@2026#Launch!7Q → 200); (2) old insecure defaults rejected (superadmin@propertyhubs.com / Admin@123 → 401); (3) new endpoint + UI work end-to-end across all validation, success, and failure paths."
+}
