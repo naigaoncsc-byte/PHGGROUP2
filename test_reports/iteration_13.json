@@ -1,0 +1,38 @@
+{
+  "summary": "Iteration 13 — Verified CORS deployment fix and full regression. New pytest suite (22/22 PASS) covers: (1) preflight OPTIONS on /api/auth/login and /api/dashboard/stats with arbitrary Origin (https://propertyhubsgroup.com) returns 200 with Access-Control-Allow-Origin reflecting the origin, Access-Control-Allow-Credentials:true, Allow-Methods and Allow-Headers set correctly — cookies now work cross-origin as required for deployment; (2) POST /api/auth/login sets httpOnly + Secure + SameSite=none access_token cookie with new strong password; wrong pw → 401; old pws (password123, Admin@123, superadmin) rejected; (3) dashboard/stats, leads (list+create), properties (list+create with owner_name/mobile+sourcing_manager_*), customers, call-logs (post+get+delete), reports/staff, reports/staff (filter), reports/staff/export (xlsx download 200 with spreadsheet content-type), calendar/followups, legal/agreements POST (rent w/ renewal_date), legal/agreements/upcoming-renewals. Playwright frontend smoke: /admin/login has ZERO leaked secrets in DOM, empty inputs, demo-creds-box absent; login with new admin creds succeeds → /admin dashboard shows all KPI tiles including Renewals Due (=3), Agreement Renewals panel lists 3 pending items, sidebar has all 13 nav links (Dashboard/Properties/Leads/Calendar/Customers/Staff/Reports/Legal/WhatsApp/Users/Permissions/Recycle Bin/Settings). NO REGRESSION FOUND. Deployment blocker resolved.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Dashboard", "issues": ["Recharts warning 'width(-1) and height(-1) of chart should be greater than 0' in console (Lead Pipeline / Portfolio Mix charts flicker during initial render). Non-blocking, informational only. Consider setting explicit min-height or aspect on ResponsiveContainer."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration13_cors_regression.py",
+    "/app/test_reports/pytest/iteration13.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "CORS fix at server.py L2065-2081 is correct: when CORS_ORIGINS='*' the middleware uses allow_origin_regex='.*' with allow_credentials=True — Starlette will echo the request Origin instead of literal '*', enabling httpOnly cookie flows cross-origin. Explicit list branch preserved.",
+    "Note: allow_origin_regex='.*' effectively allows any origin to send credentialed requests. For production, recommend narrowing CORS_ORIGINS env to an explicit comma-separated list of trusted origins (e.g., 'https://propertyhubsgroup.com,https://<prod-domain>'). Wildcard is fine for preview but is a security consideration for prod.",
+    "server.py is still 2147 lines — carrying forward earlier recommendation to split into routers.",
+    "Recharts ResponsiveContainer warnings in dashboard — cosmetic but noisy; add minWidth=0 minHeight=0 to silence."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration13_cors_regression.py (new, 22 tests)"
+  ],
+  "success_rate": {
+    "backend": "100% (22/22 pytest passing)",
+    "frontend": "100% (login security clean, dashboard + KPIs + nav all render, no console errors)"
+  },
+  "test_credentials": "admin@propertyhubs.com / PhG@2026#Launch!7Q (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Test data created via API (prefixed TEST_CORS): 1 lead, 1 property (with sourcing manager), 1 call-log (immediately deleted in test), 1 rent agreement. All safe to leave.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Iteration 13 verified CORS deployment fix. Server now uses allow_origin_regex='.*' + allow_credentials=True when CORS_ORIGINS='*', which correctly reflects the request Origin in Access-Control-Allow-Origin header (required for withCredentials fetches). Preflight OPTIONS to /api/auth/login from https://propertyhubsgroup.com returns 200 with all needed CORS headers. Login regression: httpOnly access_token cookie SameSite=none Secure set. All existing endpoints (dashboard, leads, properties, customers, call-logs, reports, calendar, legal) work. Frontend login → dashboard flow works with 3 Renewals Due and Agreement Renewals list panel. Ready for deployment. If CORS_ORIGINS is narrowed to explicit list before prod, re-run TestCORSFix class in test_iteration13_cors_regression.py.",
+  "rca of the issue": "N/A — this iteration validates the CORS deployment fix, not a bug. Original blocker (from deployment agent): CORS was hardcoded to [FRONTEND_URL, 'http://localhost:3000'] which rejected requests from real production/preview domains. Fix at server.py L29-35 & L2065-2081: (a) parse CORS_ORIGINS env var (comma-separated), (b) when '*' → use allow_origin_regex='.*' with allow_credentials=True so cookies work while echoing the request Origin (browsers reject '*' + credentials combo), (c) when explicit list → use allow_origins=list with allow_credentials=True. Verified via requests.options() with arbitrary Origin header — server responds with matching Access-Control-Allow-Origin and Allow-Credentials:true."
+}
