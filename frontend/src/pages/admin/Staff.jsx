@@ -63,8 +63,8 @@ export default function AdminStaff() {
         <Button onClick={() => { setEditing(null); setForm(EMPTY); setOpen(true); }} className="bg-brand text-white hover:bg-brand-600" data-testid="add-staff-btn"><Plus size={14} className="mr-1" />Add staff</Button>
       </div>
 
-      <div className="rounded-xl border border-border bg-card overflow-hidden">
-        <table className="w-full text-sm">
+      <div className="rounded-xl border border-border bg-card overflow-x-auto">
+        <table className="w-full text-sm min-w-[720px]">
           <thead className="bg-muted/50 text-xs uppercase tracking-widest text-muted-foreground">
             <tr>
               <th className="text-left px-4 py-3">Name</th>

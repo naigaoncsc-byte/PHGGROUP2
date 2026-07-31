@@ -84,7 +84,7 @@ export default function WhatsAppTemplateSender({ lead, size = "sm", variant = "o
           <MessageCircle size={14} className="mr-1.5" />{label}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-[420px] p-0 overflow-hidden" data-testid="wa-popover">
+      <PopoverContent align="end" className="w-[calc(100vw-2rem)] sm:w-[420px] p-0 overflow-hidden" data-testid="wa-popover">
         <div className="p-4 border-b border-border bg-muted/30">
           <div className="text-[10px] uppercase tracking-[0.24em] text-[#128C7E] flex items-center gap-1"><Sparkles size={11} /> Templates</div>
           <div className="text-sm font-medium mt-0.5 truncate">Send to {lead?.name || "lead"} · {lead?.phone || "—"}</div>

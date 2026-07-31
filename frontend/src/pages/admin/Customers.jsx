@@ -55,9 +55,9 @@ export default function AdminCustomers() {
       <Toaster position="top-right" richColors />
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div><div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1">CRM</div><h1 className="font-display text-4xl leading-tight">Customers</h1></div>
-        <div className="flex gap-2">
+        <div className="flex gap-2 flex-wrap">
           <Select value={type} onValueChange={setType}>
-            <SelectTrigger className="w-48" data-testid="cust-type-filter"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="w-40 sm:w-48" data-testid="cust-type-filter"><SelectValue /></SelectTrigger>
             <SelectContent><SelectItem value="all">All types</SelectItem>{TYPES.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
           </Select>
           <Button variant="outline" onClick={() => setImportOpen(true)} data-testid="import-customers-btn"><Upload size={14} className="mr-1" />Import</Button>
@@ -65,8 +65,8 @@ export default function AdminCustomers() {
         </div>
       </div>
 
-      <div className="rounded-xl border border-border bg-card overflow-hidden">
-        <table className="w-full text-sm">
+      <div className="rounded-xl border border-border bg-card overflow-x-auto">
+        <table className="w-full text-sm min-w-[720px]">
           <thead className="bg-muted/50 text-xs uppercase tracking-widest text-muted-foreground">
             <tr>
               <th className="text-left px-4 py-3">Name</th>

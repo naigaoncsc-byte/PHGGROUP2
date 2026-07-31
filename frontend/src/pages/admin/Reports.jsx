@@ -311,8 +311,8 @@ export default function AdminReports() {
               <div className="rounded-lg border border-border p-3 bg-muted/30"><div className="text-[10px] uppercase tracking-widest text-muted-foreground">Unassigned</div><div className="font-display text-2xl text-amber-600">{staffReport.totals.unassigned_leads}</div></div>
             </div>
 
-            <div className="overflow-x-auto -mx-6">
-              <table className="w-full text-sm">
+            <div className="overflow-x-auto -mx-4 md:-mx-6">
+              <table className="w-full text-sm min-w-[900px]">
                 <thead className="text-xs uppercase tracking-widest text-muted-foreground border-b border-border">
                   <tr>
                     <th className="text-left px-6 py-2">Name</th>

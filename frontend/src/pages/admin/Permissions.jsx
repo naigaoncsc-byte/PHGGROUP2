@@ -106,7 +106,8 @@ export default function AdminPermissions() {
               </div>
               <div className="text-xs text-muted-foreground">{r.cells.length} modules · {data.actions.length} actions each</div>
             </div>
-            <table className="w-full text-sm">
+            <div className="overflow-x-auto">
+            <table className="w-full text-sm min-w-[760px]">
               <thead className="text-xs uppercase tracking-widest text-muted-foreground">
                 <tr>
                   <th className="text-left px-6 py-2 w-40">Module</th>
@@ -136,6 +137,7 @@ export default function AdminPermissions() {
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         ))}
       </div>

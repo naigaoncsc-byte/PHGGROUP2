@@ -104,7 +104,7 @@ export default function AdminLayout() {
         {sidebarInner}
       </aside>
 
-      <div className="flex-1 md:ml-64 lg:ml-72 flex flex-col">
+      <div className="flex-1 min-w-0 md:ml-64 lg:ml-72 flex flex-col">
         <header className="sticky top-0 z-30 glass border-b border-border">
           <div className="px-4 md:px-6 lg:px-10 h-16 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -143,7 +143,7 @@ export default function AdminLayout() {
             </div>
           </div>
         </header>
-        <main className="p-4 md:p-6 lg:p-10 flex-1">
+        <main className="p-4 md:p-6 lg:p-10 flex-1 min-w-0">
           <Outlet />
         </main>
       </div>

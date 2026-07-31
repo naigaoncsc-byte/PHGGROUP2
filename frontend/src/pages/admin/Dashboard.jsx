@@ -55,7 +55,7 @@ export default function Dashboard() {
       </div>
 
       {renewals.length > 0 && (
-        <div className="rounded-xl border-2 border-brand bg-brand-50/40 p-6" data-testid="renewals-panel">
+        <div className="rounded-xl border-2 border-brand bg-brand-50/40 p-4 md:p-6 overflow-hidden" data-testid="renewals-panel">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-lg bg-brand text-white grid place-items-center"><FileClock size={18} /></div>
@@ -66,7 +66,7 @@ export default function Dashboard() {
             </div>
             <span className="text-xs uppercase tracking-widest bg-brand text-white px-3 py-1 rounded-full font-semibold" data-testid="renewals-count">{renewals.length} pending</span>
           </div>
-          <div className="grid md:grid-cols-2 gap-3">
+          <div className="grid md:grid-cols-2 gap-3 min-w-0">
             {renewals.map((r) => {
               const typeLabel = r.agreement_type === "rent" ? "Rent" : "Leave & License";
               const days = r.days_left;
@@ -118,7 +118,7 @@ export default function Dashboard() {
       )}
 
       {reminders.length > 0 && (
-        <div className="rounded-xl border-2 border-gold bg-gold/5 p-6" data-testid="reminders-panel">
+        <div className="rounded-xl border-2 border-gold bg-gold/5 p-4 md:p-6 overflow-hidden" data-testid="reminders-panel">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-lg bg-gold text-brand-900 grid place-items-center animate-pulse"><BellRing size={18} /></div>
@@ -129,7 +129,7 @@ export default function Dashboard() {
             </div>
             <span className="text-xs uppercase tracking-widest bg-gold text-brand-900 px-3 py-1 rounded-full font-semibold">{reminders.length} pending</span>
           </div>
-          <div className="grid md:grid-cols-2 gap-3">
+          <div className="grid md:grid-cols-2 gap-3 min-w-0">
             {reminders.map((l) => {
               const isToday = l.follow_up_date === new Date().toISOString().slice(0, 10);
               return (
@@ -201,7 +201,8 @@ export default function Dashboard() {
         {s.recent_leads?.length === 0 ? (
           <div className="p-10 text-center text-muted-foreground">No leads yet — inquiries from your public website will show up here.</div>
         ) : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[680px]">
             <thead className="bg-muted/50 text-xs uppercase tracking-widest text-muted-foreground">
               <tr>
                 <th className="text-left px-6 py-3">Name</th>
@@ -223,6 +224,7 @@ export default function Dashboard() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
     </div>

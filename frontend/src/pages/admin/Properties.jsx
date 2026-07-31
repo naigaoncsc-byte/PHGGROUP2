@@ -85,18 +85,18 @@ export default function AdminProperties() {
           <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1">Inventory</div>
           <h1 className="font-display text-4xl leading-tight">Properties</h1>
         </div>
-        <div className="flex gap-2">
-          <div className="relative">
+        <div className="flex gap-2 flex-wrap">
+          <div className="relative flex-1 min-w-[180px]">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" size={14} />
-            <Input placeholder="Search properties" value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => e.key === "Enter" && load()} className="pl-9 w-64" data-testid="properties-search" />
+            <Input placeholder="Search properties" value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => e.key === "Enter" && load()} className="pl-9 w-full sm:w-64" data-testid="properties-search" />
           </div>
           <Button onClick={load} variant="outline" data-testid="properties-refresh">Search</Button>
           <Button onClick={startNew} className="bg-brand text-white hover:bg-brand-600" data-testid="add-property-btn"><Plus size={14} className="mr-1" />Add property</Button>
         </div>
       </div>
 
-      <div className="rounded-xl border border-border bg-card overflow-hidden">
-        <table className="w-full text-sm">
+      <div className="rounded-xl border border-border bg-card overflow-x-auto">
+        <table className="w-full text-sm min-w-[760px]">
           <thead className="bg-muted/50 text-xs uppercase tracking-widest text-muted-foreground">
             <tr>
               <th className="text-left px-4 py-3">Property</th>
