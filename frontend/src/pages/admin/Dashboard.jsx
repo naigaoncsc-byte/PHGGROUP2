@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, formatCurrency } from "@/lib/api";
-import { Building2, Users, UserCircle2, TrendingUp, Briefcase, ArrowUpRight, CalendarClock, IndianRupee, BellRing, Phone, FileClock, ScrollText } from "lucide-react";
+import { Building2, Users, UserCircle2, TrendingUp, Briefcase, ArrowUpRight, CalendarClock, IndianRupee, BellRing, Phone, FileClock, ScrollText, ListChecks, Video, MapPin, ArrowRight } from "lucide-react";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell, CartesianGrid } from "recharts";
 import WhatsAppTemplateSender from "@/components/WhatsAppTemplateSender";
 import { Link } from "react-router-dom";
@@ -9,12 +9,16 @@ export default function Dashboard() {
   const [s, setS] = useState(null);
   const [reminders, setReminders] = useState([]);
   const [renewals, setRenewals] = useState([]);
+  const [tasks, setTasks] = useState([]);
+  const [meetings, setMeetings] = useState([]);
   useEffect(() => {
     api.get("/dashboard/stats").then((r) => setS(r.data));
     api.get("/leads/reminders/upcoming", { params: { days: 1 } }).then((r) => setReminders(r.data)).catch(() => setReminders([]));
     api.get("/legal/agreements/upcoming-renewals", { params: { days: 30 } })
       .then((r) => setRenewals(r.data?.items || []))
       .catch(() => setRenewals([]));
+    api.get("/tasks", { params: { status: "open" } }).then((r) => setTasks((r.data || []).slice(0, 5))).catch(() => setTasks([]));
+    api.get("/schedules").then((r) => setMeetings((r.data?.meetings || []).slice(0, 5))).catch(() => setMeetings([]));
   }, []);
   if (!s) return <div className="text-muted-foreground">Loading dashboard…</div>;
 
@@ -151,6 +155,69 @@ export default function Dashboard() {
           </div>
         </div>
       )}
+
+      <div className="grid lg:grid-cols-2 gap-6" data-testid="dashboard-productivity">
+        <div className="rounded-xl border border-border bg-card p-4 md:p-6" data-testid="widget-my-tasks">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-brand text-white grid place-items-center"><ListChecks size={16} /></div>
+              <div>
+                <div className="text-[10px] uppercase tracking-[0.24em] text-brand">Productivity</div>
+                <div className="font-display text-lg">Open tasks</div>
+              </div>
+            </div>
+            <Link to="/admin/tasks" className="text-xs text-brand hover:text-brand-600 flex items-center gap-1 font-semibold" data-testid="tasks-view-all">View all <ArrowRight size={12} /></Link>
+          </div>
+          {tasks.length === 0 ? (
+            <div className="py-8 text-center text-sm text-muted-foreground">No open tasks. Enjoy the calm.</div>
+          ) : (
+            <ul className="space-y-2">
+              {tasks.map((t) => (
+                <li key={t.id} className={`flex items-start gap-2 p-2 rounded-md hover:bg-muted/40 ${t.is_overdue ? "bg-red-50/50" : ""}`} data-testid={`widget-task-${t.id}`}>
+                  <div className={`w-1.5 h-1.5 mt-2 rounded-full shrink-0 ${t.priority === "high" ? "bg-red-500" : t.priority === "medium" ? "bg-amber-500" : "bg-sky-500"}`} />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-medium truncate">{t.title}</div>
+                    <div className="text-[10px] text-muted-foreground flex items-center gap-2 mt-0.5">
+                      {t.due_date && <span className="flex items-center gap-0.5"><CalendarClock size={10} />{t.due_date}</span>}
+                      {t.is_overdue && <span className="text-red-600 font-semibold uppercase tracking-widest">Overdue</span>}
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4 md:p-6" data-testid="widget-meetings">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-gold text-brand-900 grid place-items-center"><Video size={16} /></div>
+              <div>
+                <div className="text-[10px] uppercase tracking-[0.24em] text-gold-dark">Schedule</div>
+                <div className="font-display text-lg">Upcoming meetings</div>
+              </div>
+            </div>
+            <Link to="/admin/meetings" className="text-xs text-brand hover:text-brand-600 flex items-center gap-1 font-semibold" data-testid="meetings-view-all">View all <ArrowRight size={12} /></Link>
+          </div>
+          {meetings.length === 0 ? (
+            <div className="py-8 text-center text-sm text-muted-foreground">No meetings scheduled yet.</div>
+          ) : (
+            <ul className="space-y-2">
+              {meetings.map((m) => (
+                <li key={m.id} className="flex items-start gap-2 p-2 rounded-md hover:bg-muted/40" data-testid={`widget-meeting-${m.id}`}>
+                  <div className="w-1.5 h-1.5 mt-2 rounded-full bg-gold shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-medium truncate">{m.title}</div>
+                    <div className="text-[10px] text-muted-foreground flex items-center gap-2 mt-0.5">
+                      <span className="flex items-center gap-0.5"><CalendarClock size={10} />{m.date}{m.time && ` · ${m.time}`}</span>
+                      {m.location && <span className="flex items-center gap-0.5 truncate"><MapPin size={10} />{m.location}</span>}
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
 
       <div className="grid lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 rounded-xl border border-border bg-card p-6" data-testid="chart-pipeline">

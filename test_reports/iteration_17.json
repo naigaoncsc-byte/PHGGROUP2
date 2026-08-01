@@ -1,0 +1,42 @@
+{
+  "summary": "Iteration 17 — Productivity Suite (Tasks, Todos, Meetings, Notes + Dashboard widgets). Backend: 6/6 pytest cases PASSED covering full CRUD, filters, per-user privacy (todos & notes isolated between admin and manager), toggle endpoints, /api/productivity/summary and /api/schedules shape. Frontend: 26 UI assertions PASSED end-to-end across two Playwright runs — Tasks (create/toggle/filter Open/Done/edit/delete), Todos (create/toggle/delete), Meetings (create with shadcn DatePicker/filter Scheduled/Completed/edit-to-completed/delete), Notes (create with blue colour + 2 tags via Enter + pin, tag chips visible, Pinned section present, debounced search, edit change colour/remove tag, unpin, delete), Dashboard widgets widget-my-tasks and widget-meetings both render with 'View all' links pointing to /admin/tasks and /admin/meetings, all 4 sidebar links (sidebar-tasks/to-do/meetings/notes) present in desktop AND mobile hamburger sheet drawer.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {
+        "component": "webpack-dev-server error overlay (dev-only)",
+        "issue": "The benign 'ResizeObserver loop completed with undelivered notifications' warning (fired by Radix UI Select/DatePicker on some renders) triggers the webpack-dev-server client overlay iframe (#webpack-dev-server-client-overlay). While present, this iframe intercepts pointer events and blocks ALL button/link clicks on the page (edit/delete/sidebar navigation etc.). Reproduced consistently on /admin/tasks after opening the status filter Select. Tests had to programmatically remove the overlay iframe between clicks to progress.",
+        "selector": "iframe#webpack-dev-server-client-overlay",
+        "priority": "HIGH"
+      }
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Meetings dialog", "issues": ["Uses shadcn DatePicker while Tasks dialog uses native input type=date — inconsistent UX. Recommend standardising on the shadcn DatePicker across Tasks/Meetings/Leads for consistency."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration17_productivity.py",
+    "/app/test_reports/pytest/iter17.xml"
+  ],
+  "action_items": [
+    "Suppress the benign ResizeObserver warning so the webpack-dev-server error overlay does not intercept pointer events. Two options: (a) in /app/frontend/src/index.js add a top-level window.addEventListener('error', e => { if (e.message?.includes('ResizeObserver loop')) e.stopImmediatePropagation(); }, true); OR (b) set CRA env DISABLE_ESLINT_PLUGIN / FAST_REFRESH tweaks; OR (c) install the 'resize-observer-polyfill' with error debouncing. This is currently breaking real user flows in the preview URL — clicks on edit/delete/sidebar links intermittently fail because the WDS overlay iframe steals pointer events.",
+    "Consider replacing native input[type=date] in Tasks.jsx with the shared shadcn DatePicker (used in Meetings) for a consistent picker experience."
+  ],
+  "critical_code_review_comments": [
+    "server.py is now ~2783 lines — strongly recommend splitting Productivity Suite (tasks/todos/meetings/notes + summary+schedules) into a dedicated /app/backend/routers/productivity.py module.",
+    "GET /api/tasks: overdue detection uses date-lexicographic compare of ISO strings which works, but the query also lacks an index on due_date/assigned_to — will slow down as data grows. Add compound indexes on (assigned_to, due_date) and (status).",
+    "GET /api/notes: search regex without $text index — will be slow at scale; consider a text index on {title,body} or an Atlas Search alias.",
+    "Todos have no update endpoint (only create/toggle/delete). If future UX allows editing text, add PUT /api/todos/{id} guarded by user_id.",
+    "PUT /api/tasks/{tid} always sets completed_at when status=done but never clears it when moving back to open — stale timestamp remains. Same for /notes 'pinned' toggles inside PUT (not a bug but inconsistent with toggle_task's separate PATCH endpoint).",
+    "Frontend AdminLayout builds sidebar testid via `label.toLowerCase()` — 'To-Do' → 'sidebar-to-do'. This is fragile against label renames; use an explicit `testid` field on each nav item."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (6/6)", "frontend": "100% (26/26 UI assertions across 2 runs, once overlay was dismissed)"},
+  "test_credentials": "Super Admin: admin@propertyhubs.com / PhG@2026#Launch!7Q ; Manager: TEST_mgr_iter16@propertyhubs.com / TestPass@2026#",
+  "seed_data_creation": "None new. Reused TEST_mgr_iter16 manager account from iter16 for privacy tests. All UI-created records (UI17_task_*, UI17_todo, UI17_mtg*, UI17_note) were deleted at the end of each flow.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "The WDS overlay issue affects only the dev preview. After main agent adds the ResizeObserver error suppressor, re-run Playwright without the overlay-removal helper to confirm real users are unblocked. Backend productivity suite is fully green and stable; you can extend by testing role-scoped visibility for sales_executive/telecaller (they should only see their own tasks/meetings via assigned_to/participants filters at lines 1077-1080 and 1228-1229 of server.py) — this iteration only exercised super_admin (sees all) and manager (also sees all, since manager is NOT in the restricted-role tuple).",
+  "rca of the issue": "Root cause of clicks intermittently failing on the preview URL: Radix Select / shadcn Calendar occasionally fire 'ResizeObserver loop completed with undelivered notifications' (benign browser rate-limit warning). CRA/webpack-dev-server surfaces every window 'error' event via its client overlay iframe (#webpack-dev-server-client-overlay), which is rendered as a fixed full-viewport iframe with pointer-events enabled and thus swallows all subsequent clicks. Mitigation: stopImmediatePropagation() on 'error' events whose message contains 'ResizeObserver loop' — this is a well-known React/Radix pattern (see https://github.com/facebook/create-react-app/issues/11996). Fix belongs in /app/frontend/src/index.js so the overlay never mounts for this benign warning."
+}

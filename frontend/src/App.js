@@ -23,6 +23,10 @@ import AdminPermissions from "@/pages/admin/Permissions";
 import WhatsAppTemplates from "@/pages/admin/WhatsAppTemplates";
 import AdminUsers from "@/pages/admin/Users";
 import AdminTrash from "@/pages/admin/Trash";
+import AdminTasks from "@/pages/admin/Tasks";
+import AdminTodos from "@/pages/admin/Todos";
+import AdminMeetings from "@/pages/admin/Meetings";
+import AdminNotes from "@/pages/admin/Notes";
 import Settings from "@/pages/admin/Settings";
 
 export default function App() {
@@ -51,6 +55,10 @@ export default function App() {
               <Route path="staff" element={<Staff />} />
               <Route path="reports" element={<AdminReports />} />
               <Route path="calendar" element={<AdminCalendar />} />
+              <Route path="tasks" element={<AdminTasks />} />
+              <Route path="todos" element={<AdminTodos />} />
+              <Route path="meetings" element={<AdminMeetings />} />
+              <Route path="notes" element={<AdminNotes />} />
               <Route path="legal" element={<AdminLegal />} />
               <Route path="permissions" element={<AdminPermissions />} />
               <Route path="whatsapp-templates" element={<WhatsAppTemplates />} />
