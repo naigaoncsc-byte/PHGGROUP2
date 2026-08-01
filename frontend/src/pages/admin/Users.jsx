@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Plus, Pencil, Trash2, ShieldAlert, User as UserIcon, ShieldCheck } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
+import UserPermissionsDialog from "@/components/UserPermissionsDialog";
 
 const EMPTY = { name: "", email: "", phone: "", branch: "", role: "manager", password: "", active: true };
 
@@ -34,6 +35,7 @@ export default function AdminUsers() {
   const [allowedRoles, setAllowedRoles] = useState([]);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
+  const [permUser, setPermUser] = useState(null); // {id, name} for permissions dialog
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
 
@@ -147,6 +149,9 @@ export default function AdminUsers() {
                 <td className="px-4 py-3"><span className={`text-xs uppercase tracking-widest px-2 py-0.5 rounded ${u.active !== false ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}>{u.active !== false ? "active" : "disabled"}</span></td>
                 <td className="px-4 py-3 text-xs text-muted-foreground">{u.created_by_name || (u.email === "admin@propertyhubs.com" ? "seed" : "—")}</td>
                 <td className="px-4 py-3 text-right">
+                  {user?.role === "super_admin" && u.role !== "super_admin" && (
+                    <Button variant="ghost" size="sm" onClick={() => setPermUser({ id: u.id, name: u.name })} data-testid={`perm-user-${u.id}`} title="Edit permissions"><ShieldCheck size={14} className="text-brand" /></Button>
+                  )}
                   <Button variant="ghost" size="sm" onClick={() => startEdit(u)} disabled={!canModify(u)} data-testid={`edit-user-${u.id}`}><Pencil size={14} /></Button>
                   <Button variant="ghost" size="sm" onClick={() => del(u)} disabled={!canModify(u)} data-testid={`del-user-${u.id}`}><Trash2 size={14} className="text-destructive" /></Button>
                 </td>
@@ -185,6 +190,13 @@ export default function AdminUsers() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <UserPermissionsDialog
+        open={!!permUser}
+        onOpenChange={(v) => { if (!v) setPermUser(null); }}
+        userId={permUser?.id}
+        userName={permUser?.name}
+      />
     </div>
   );
 }

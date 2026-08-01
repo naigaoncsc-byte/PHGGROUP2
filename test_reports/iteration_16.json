@@ -1,0 +1,23 @@
+{
+  "summary": "Iteration 16 — Reports Backup & Import + Per-User Permission Overrides. Ran 16 backend pytest cases (all PASSED) and full Playwright UI walkthrough as super_admin AND non-super_admin (manager). Every review-request scenario verified: /api/reports/export-all returns multi-sheet xlsx (Leads/Customers/Properties/Staff sheets confirmed via openpyxl), /api/leads/import handles CSV upload/dedupe/missing-fields, /api/leads/import/template.csv returns correct header, GET/PUT /api/users/{uid}/permissions gated to super_admin (403 for manager), unknown modules dropped, empty payload clears override, /api/auth/me exposes permissions_override. Frontend: Reports Backup&Import card + 3 buttons visible for super_admin only; LeadImportDialog fully functional (uploaded CSV → '1 imported · 0 skipped' result panel); UserPermissionsDialog shows full 9×4 matrix (36 checkboxes) with Save/Clear; manager role sees neither the backup card nor perm-user ShieldCheck buttons.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_iteration16_reports_permissions.py",
+    "/app/test_reports/pytest/iter16.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py is now 2447 lines — recommend splitting into routers/modules (leads, users, reports, permissions) for maintainability.",
+    "In /api/leads/import, dedupe regex uses last-10-digits of phone which correctly handles country-code variations, but no index on phone → could be slow for large imports on large lead collections. Consider adding a MongoDB index on `phone`.",
+    "UserPermissionsUpdate silently drops unknown modules/actions (per design). Consider logging dropped keys to help admins debug typos in override payloads."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (16/16)", "frontend": "100% (19/19 UI assertions)"},
+  "test_credentials": "Super Admin: admin@propertyhubs.com / PhG@2026#Launch!7Q ; Non-super seed created: TEST_mgr_iter16@propertyhubs.com / TestPass@2026#",
+  "seed_data_creation": "Created a manager user (TEST_mgr_iter16@propertyhubs.com) for permission-bypass tests. Fixture cleans up imported test leads with phones 9111100016/17.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All iteration-16 endpoints and UI hooks are stable. If you extend permission overrides, add tests verifying that the effective allowed set actually gates writes (e.g., a manager with override delete=false on leads should get 403 on DELETE /api/leads/{id}). Currently we only verified the override storage/read; effective enforcement path was not exercised in this iteration.",
+  "rca of the issue": "N/A — no defects found."
+}

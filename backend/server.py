@@ -137,6 +137,7 @@ class UserOut(BaseModel):
     role: str
     phone: Optional[str] = None
     branch: Optional[str] = None
+    permissions_override: Optional[dict] = None  # {module: {action: bool}} — overrides role default
     created_at: Optional[str] = None
 
 
@@ -843,6 +844,59 @@ async def users_allowed_roles(user: dict = Depends(require_role("super_admin", "
     return {"allowed_roles": sorted(list(USER_HIERARCHY_ALLOWED.get(user["role"], set())))}
 
 
+class UserPermissionsUpdate(BaseModel):
+    permissions_override: Optional[dict] = None  # {module: {action: bool}}; None or {} clears override
+
+
+@api.get("/users/{uid}/permissions")
+async def get_user_permissions(uid: str, user: dict = Depends(require_role("super_admin"))):
+    """Fetch a specific user's effective permissions: role-default + per-user override."""
+    try:
+        oid = ObjectId(uid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    target = await db.users.find_one({"_id": oid})
+    if not target:
+        raise HTTPException(404, "User not found")
+    matrix_doc = await db.permissions.find_one({"_id": "matrix"}) or {"roles": DEFAULT_PERMISSIONS}
+    role_default = matrix_doc.get("roles", DEFAULT_PERMISSIONS).get(target["role"], {})
+    return {
+        "user_id": str(target["_id"]),
+        "user_name": target.get("name"),
+        "user_email": target.get("email"),
+        "role": target.get("role"),
+        "modules": MODULES,
+        "actions": ACTIONS,
+        "role_default": role_default,
+        "override": target.get("permissions_override") or {},
+    }
+
+
+@api.put("/users/{uid}/permissions")
+async def update_user_permissions(uid: str, payload: UserPermissionsUpdate, user: dict = Depends(require_role("super_admin"))):
+    """Super Admin sets a per-user permission override. Pass empty dict or None to clear."""
+    try:
+        oid = ObjectId(uid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    target = await db.users.find_one({"_id": oid})
+    if not target:
+        raise HTTPException(404, "User not found")
+    override = payload.permissions_override or {}
+    # Sanitize: only allow known modules + actions with boolean values
+    clean = {}
+    for m, actions in override.items():
+        if m not in MODULES or not isinstance(actions, dict):
+            continue
+        clean[m] = {a: bool(actions.get(a)) for a in ACTIONS if a in actions}
+    await db.users.update_one(
+        {"_id": oid},
+        {"$set": {"permissions_override": clean, "permissions_override_updated_at": now_iso()}},
+    )
+    logger.info(f"Super Admin {user['email']} updated permissions for {target['email']}")
+    return {"ok": True, "override": clean}
+
+
 
 
 
@@ -1228,6 +1282,227 @@ async def customer_import_template(user: dict = Depends(require_role("super_admi
         iter([csv_body.encode("utf-8")]),
         media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="customers_template.csv"'},
+    )
+
+
+# ---------- Leads Bulk Import ----------
+LEAD_HEADER_ALIASES = {
+    "name": {"name", "full name", "customer name", "lead name"},
+    "phone": {"phone", "mobile", "contact", "phone number", "mobile number", "whatsapp"},
+    "email": {"email", "e-mail", "email id"},
+    "source": {"source", "lead source", "channel"},
+    "interest": {"interest", "requirement", "looking for", "property interest"},
+    "notes": {"notes", "remarks", "comments"},
+    "budget": {"budget", "price"},
+    "city": {"city", "location", "area"},
+    "stage": {"stage", "status"},
+    "temperature": {"temperature", "temp", "priority"},
+}
+
+
+def _map_lead_row(headers_norm, row):
+    out = {}
+    for key, aliases in LEAD_HEADER_ALIASES.items():
+        for i, h in enumerate(headers_norm):
+            if h in aliases and i < len(row) and str(row[i] or "").strip():
+                out[key] = str(row[i]).strip()
+                break
+    return out
+
+
+@api.post("/leads/import")
+async def import_leads(
+    file: UploadFile = File(...),
+    skip_duplicates: bool = Form(True),
+    default_source: str = Form("import"),
+    user: dict = Depends(require_role("super_admin", "admin", "manager")),
+):
+    """Bulk-import leads from Excel (.xlsx) or CSV (.csv)."""
+    content = await file.read()
+    fname = (file.filename or "").lower()
+    rows, headers = [], []
+    try:
+        if fname.endswith(".csv"):
+            text = content.decode("utf-8", errors="ignore")
+            reader = csv.reader(io.StringIO(text))
+            all_rows = [r for r in reader]
+            if not all_rows:
+                raise HTTPException(400, "Empty CSV")
+            headers = all_rows[0]
+            rows = all_rows[1:]
+        else:
+            from openpyxl import load_workbook
+            wb = load_workbook(io.BytesIO(content), read_only=True)
+            ws = wb.active
+            data_iter = ws.iter_rows(values_only=True)
+            headers_row = next(data_iter, [])
+            headers = [str(h) if h is not None else "" for h in headers_row]
+            for r in data_iter:
+                if any(c is not None and str(c).strip() for c in r):
+                    rows.append([str(c) if c is not None else "" for c in r])
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(400, f"Failed to parse file: {e}")
+
+    headers_norm = [h.strip().lower() for h in headers]
+    imported, skipped, errors = 0, 0, []
+    now = now_iso()
+    valid_temps = {"cold", "warm", "hot"}
+    valid_stages = {"new", "contacted", "qualified", "site_visit", "negotiation", "converted", "lost"}
+    for i, r in enumerate(rows, start=2):
+        try:
+            mapped = _map_lead_row(headers_norm, r)
+            name = mapped.get("name")
+            phone = mapped.get("phone")
+            if not name or not phone:
+                skipped += 1
+                errors.append({"row": i, "reason": "missing name or phone"})
+                continue
+            phone_clean = re.sub(r"\D", "", phone)
+            if skip_duplicates and phone_clean:
+                dup = await db.leads.find_one({"phone": {"$regex": phone_clean[-10:] + "$"}})
+                if dup:
+                    skipped += 1
+                    continue
+            temperature = (mapped.get("temperature") or "warm").lower()
+            if temperature not in valid_temps:
+                temperature = "warm"
+            stage = (mapped.get("stage") or "new").lower().replace(" ", "_")
+            if stage not in valid_stages:
+                stage = "new"
+            doc = {
+                "name": name,
+                "phone": phone_clean or phone,
+                "email": mapped.get("email", ""),
+                "source": mapped.get("source") or default_source,
+                "interest": mapped.get("interest", ""),
+                "notes": mapped.get("notes", ""),
+                "budget": mapped.get("budget", ""),
+                "city": mapped.get("city", ""),
+                "stage": stage,
+                "temperature": temperature,
+                "assigned_to": "",
+                "assigned_to_name": "",
+                "created_at": now,
+                "created_by": user["id"],
+            }
+            await db.leads.insert_one(doc)
+            imported += 1
+        except Exception as ex:
+            skipped += 1
+            errors.append({"row": i, "reason": str(ex)})
+    return {"imported": imported, "skipped": skipped, "errors": errors[:20]}
+
+
+@api.get("/leads/import/template.csv")
+async def lead_import_template(user: dict = Depends(require_role("super_admin", "admin", "manager"))):
+    csv_body = (
+        "name,phone,email,source,interest,budget,city,stage,temperature,notes\n"
+        "Rakesh Kadam,9876543210,rakesh@example.com,facebook,2BHK Vasai,55L,Vasai,new,warm,Prefers north-facing\n"
+        "Priya Shah,9998877665,priya@example.com,website,Villa investment,1.5Cr,Naigaon,contacted,hot,Ready to buy Q3\n"
+    )
+    return StreamingResponse(
+        iter([csv_body.encode("utf-8")]),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="leads_template.csv"'},
+    )
+
+
+# ---------- Full data export (multi-sheet Excel backup) ----------
+@api.get("/reports/export-all")
+async def export_all_data(
+    user: dict = Depends(require_role("super_admin", "admin")),
+):
+    """Download a multi-sheet Excel file containing all core datasets."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+
+    wb = Workbook()
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", fgColor="0F4C81")
+    center = Alignment(horizontal="left", vertical="center")
+
+    def sheet(name: str, headers: list[str], rows: list[list]):
+        ws = wb.create_sheet(name)
+        for c, h in enumerate(headers, 1):
+            cell = ws.cell(row=1, column=c, value=h)
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = center
+        for ri, row in enumerate(rows, start=2):
+            for ci, val in enumerate(row, start=1):
+                if isinstance(val, (list, dict)):
+                    val = str(val)
+                ws.cell(row=ri, column=ci, value=val)
+        # basic column width
+        for c in range(1, len(headers) + 1):
+            ws.column_dimensions[chr(64 + c) if c <= 26 else "A" + chr(64 + c - 26)].width = 22
+
+    # Leads
+    leads = await db.leads.find({"deleted_at": {"$exists": False}}).to_list(5000)
+    sheet(
+        "Leads",
+        ["Name", "Phone", "Email", "Source", "Interest", "Budget", "City", "Stage", "Temperature", "Assigned To", "Follow-up Date", "Notes", "Created At"],
+        [[l.get("name"), l.get("phone"), l.get("email"), l.get("source"), l.get("interest"),
+          l.get("budget"), l.get("city"), l.get("stage"), l.get("temperature"),
+          l.get("assigned_to_name"), l.get("follow_up_date"), l.get("notes"), l.get("created_at")] for l in leads],
+    )
+    # Customers
+    customers = await db.customers.find({}).to_list(5000)
+    sheet(
+        "Customers",
+        ["Name", "Phone", "Email", "Customer Type", "City", "Address", "Notes", "Created At"],
+        [[c.get("name"), c.get("phone"), c.get("email"), c.get("customer_type"),
+          c.get("city"), c.get("address"), c.get("notes"), c.get("created_at")] for c in customers],
+    )
+    # Properties
+    properties = await db.properties.find({}).to_list(5000)
+    sheet(
+        "Properties",
+        ["Title", "Type", "Listing", "Price", "Area (sqft)", "BHK", "Address", "City", "Status", "Owner Name", "Owner Mobile", "Sourcing Manager", "Sourcing Mobile"],
+        [[p.get("title"), p.get("property_type"), p.get("listing_type"), p.get("price"),
+          p.get("area_sqft"), p.get("bedrooms"), p.get("address"), p.get("city"),
+          p.get("status"), p.get("owner_name"), p.get("owner_mobile"),
+          p.get("sourcing_manager_name"), p.get("sourcing_manager_mobile")] for p in properties],
+    )
+    # Staff
+    staff = await db.staff.find({}).to_list(1000)
+    sheet(
+        "Staff",
+        ["Name", "Email", "Phone", "Role", "Branch", "Joined"],
+        [[s.get("name"), s.get("email"), s.get("phone"), s.get("role"), s.get("branch"), s.get("created_at")] for s in staff],
+    )
+    # Legal agreements
+    agreements = await db.legal_agreements.find({}).to_list(5000)
+    sheet(
+        "Legal Agreements",
+        ["Agreement No", "Type", "Party 1 Name", "Party 1 Mobile", "Party 2 Name", "Party 2 Mobile", "Property Address", "Consideration", "Renewal Date", "Agreement Date"],
+        [[a.get("agreement_no"), a.get("agreement_type"), a.get("party_first_name"), a.get("party_first_mobile"),
+          a.get("party_second_name"), a.get("party_second_mobile"), a.get("property_address"),
+          a.get("consideration"), a.get("renewal_date"), a.get("agreement_date")] for a in agreements],
+    )
+    # Call logs
+    call_logs = await db.call_logs.find({}).sort("call_date", -1).to_list(10000)
+    sheet(
+        "Call History",
+        ["Date", "Entity Type", "Entity ID", "Outcome", "Duration (min)", "Notes", "Agent", "Logged At"],
+        [[l.get("call_date"), l.get("entity_type"), l.get("entity_id"), l.get("outcome"),
+          l.get("duration_minutes"), l.get("notes"), l.get("created_by_name"), l.get("created_at")] for l in call_logs],
+    )
+
+    # Remove the default first sheet
+    default_ws = wb["Sheet"]
+    wb.remove(default_ws)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    fname = f"propertyhubs-backup-{datetime.now(timezone.utc).date().isoformat()}.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
 
 

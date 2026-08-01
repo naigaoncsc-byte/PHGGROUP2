@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { api, formatCurrency, BACKEND_URL } from "@/lib/api";
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, BarChart, Bar, PieChart, Pie, Cell, Legend } from "recharts";
-import { Download, TrendingUp, Users, IndianRupee, Building2, Briefcase, ShieldAlert, UserCheck, FileSpreadsheet } from "lucide-react";
+import { Download, TrendingUp, Users, IndianRupee, Building2, Briefcase, ShieldAlert, UserCheck, FileSpreadsheet, Upload, DatabaseBackup } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import DateRangePicker from "@/components/DateRangePicker";
+import LeadImportDialog from "@/components/LeadImportDialog";
+import CustomerImportDialog from "@/components/CustomerImportDialog";
 import { useAuth } from "@/context/AuthContext";
 
 const COLORS = ["#0F4C81", "#D4AF37", "#0C3D68", "#A8871F", "#4C87BC", "#E5C866"];
@@ -41,6 +43,8 @@ export default function AdminReports() {
   const [roleFilter, setRoleFilter] = useState("all");
   const [branchFilter, setBranchFilter] = useState("all");
   const [dateRange, setDateRange] = useState({ start: "", end: "" });
+  const [leadImportOpen, setLeadImportOpen] = useState(false);
+  const [customerImportOpen, setCustomerImportOpen] = useState(false);
 
   useEffect(() => {
     if (!allowed) return;
@@ -66,6 +70,12 @@ export default function AdminReports() {
     // Cookie-based auth; open in same tab to let browser send cookies
     window.open(`${BACKEND_URL}/api/reports/staff/export?${params.toString()}`, "_blank");
   };
+
+  const exportAllData = () => {
+    window.open(`${BACKEND_URL}/api/reports/export-all`, "_blank");
+  };
+
+  const isSuperOrAdmin = user?.role === "super_admin" || user?.role === "admin";
 
   if (!allowed) return (
     <div className="rounded-xl border border-border bg-card p-10 text-center max-w-lg mx-auto">
@@ -358,6 +368,64 @@ export default function AdminReports() {
           </>
         )}
       </div>
+
+      {/* Data Backup & Import (Super Admin & Admin only) */}
+      {isSuperOrAdmin && (
+        <div className="rounded-xl border border-border bg-card p-4 md:p-6 overflow-hidden" data-testid="data-backup-card">
+          <div className="flex items-center gap-2 mb-1">
+            <DatabaseBackup size={14} className="text-brand" />
+            <div className="text-[10px] uppercase tracking-[0.24em] text-brand">Backup &amp; Import</div>
+          </div>
+          <div className="font-display text-xl">Data export &amp; import</div>
+          <p className="text-xs text-muted-foreground mt-1 mb-4">
+            Download a full workbook backup (leads, customers, properties, staff, agreements, call history) or bulk-import fresh contacts from Excel/CSV.
+          </p>
+
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <button
+              type="button"
+              onClick={exportAllData}
+              className="text-left rounded-lg border-2 border-brand bg-brand-50/40 p-4 hover:border-brand-600 hover:bg-brand-50 transition"
+              data-testid="export-all-btn"
+            >
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-lg bg-brand text-white grid place-items-center"><Download size={16} /></div>
+                <div className="font-medium">Export all data</div>
+              </div>
+              <p className="text-xs text-muted-foreground mt-2">Multi-sheet Excel file with everything. Great for weekly backups or handing over to accountants.</p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setLeadImportOpen(true)}
+              className="text-left rounded-lg border border-border bg-card p-4 hover:border-brand hover:bg-brand-50/40 transition"
+              data-testid="import-leads-btn"
+            >
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-700 grid place-items-center"><Upload size={16} /></div>
+                <div className="font-medium">Import leads</div>
+              </div>
+              <p className="text-xs text-muted-foreground mt-2">Upload Excel or CSV. Auto-skips duplicates by phone number.</p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCustomerImportOpen(true)}
+              className="text-left rounded-lg border border-border bg-card p-4 hover:border-brand hover:bg-brand-50/40 transition"
+              data-testid="import-customers-btn-reports"
+            >
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-lg bg-sky-100 text-sky-700 grid place-items-center"><Upload size={16} /></div>
+                <div className="font-medium">Import customers</div>
+              </div>
+              <p className="text-xs text-muted-foreground mt-2">Bulk-load buyers, sellers or tenants from Excel/CSV or a Google Sheet URL.</p>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <LeadImportDialog open={leadImportOpen} onOpenChange={setLeadImportOpen} onImported={() => {}} />
+      <CustomerImportDialog open={customerImportOpen} onOpenChange={setCustomerImportOpen} onImported={() => {}} />
 
     </div>
   );
