@@ -13,7 +13,7 @@ import DatePicker from "@/components/DatePicker";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 import CallHistoryDialog from "@/components/CallHistoryDialog";
 
-const EMPTY = { name: "", email: "", phone: "", source: "manual", interest: "", stage: "new", temperature: "warm", notes: "", follow_up_date: "", assigned_to: "", assigned_to_name: "" };
+const EMPTY = { name: "", email: "", phone: "", source: "manual", interest: "", deal_type: "sale", property_nature: "new", stage: "new", temperature: "warm", notes: "", follow_up_date: "", assigned_to: "", assigned_to_name: "" };
 const STAGES = ["new", "contacted", "qualified", "site_visit", "negotiation", "converted", "lost"];
 const SOURCES = ["website", "manual", "facebook", "meta", "instagram", "whatsapp", "email"];
 const TEMPS = ["cold", "warm", "hot"];
@@ -152,7 +152,21 @@ export default function AdminLeads() {
                     {TEMP_ICON[l.temperature || "warm"]} {l.temperature || "warm"}
                   </span>
                 </td>
-                <td className="px-4 py-3 max-w-xs truncate">{l.interest}</td>
+                <td className="px-4 py-3 max-w-xs">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {l.deal_type && (
+                      <span className="text-[10px] uppercase tracking-widest bg-brand text-white px-1.5 py-0.5 rounded" data-testid={`lead-deal-${l.id}`}>
+                        {l.deal_type}
+                      </span>
+                    )}
+                    {l.deal_type === "sale" && l.property_nature && (
+                      <span className={`text-[10px] uppercase tracking-widest px-1.5 py-0.5 rounded border ${l.property_nature === "new" ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-amber-50 text-amber-800 border-amber-200"}`} data-testid={`lead-nature-${l.id}`}>
+                        {l.property_nature === "new" ? "New" : "Resale"}
+                      </span>
+                    )}
+                    {l.interest && <span className="text-xs text-foreground/80 truncate">{l.interest}</span>}
+                  </div>
+                </td>
                 <td className="px-4 py-3 text-xs">
                   {l.assigned_to_name ? (
                     <span className="inline-flex items-center gap-1 bg-brand-50 text-brand px-2 py-0.5 rounded">
@@ -230,6 +244,36 @@ export default function AdminLeads() {
               </div>
             </div>
             <div><Label>Interest / Property</Label><Input value={form.interest} onChange={(e) => setForm({ ...form, interest: e.target.value })} /></div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Deal type</Label>
+                <Select
+                  value={form.deal_type || "sale"}
+                  onValueChange={(v) => setForm({ ...form, deal_type: v, property_nature: v === "sale" ? (form.property_nature || "new") : "" })}
+                >
+                  <SelectTrigger data-testid="l-deal-type"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="sale" data-testid="l-deal-sale">Sale</SelectItem>
+                    <SelectItem value="rent" data-testid="l-deal-rent">Rent</SelectItem>
+                    <SelectItem value="lease" data-testid="l-deal-lease">Lease</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Property nature {form.deal_type !== "sale" && <span className="text-muted-foreground text-xs">(sale only)</span>}</Label>
+                <Select
+                  value={form.property_nature || "new"}
+                  onValueChange={(v) => setForm({ ...form, property_nature: v })}
+                  disabled={form.deal_type !== "sale"}
+                >
+                  <SelectTrigger data-testid="l-property-nature"><SelectValue placeholder="—" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="new" data-testid="l-nature-new">New Sale Property</SelectItem>
+                    <SelectItem value="resale" data-testid="l-nature-resale">Resale Property</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
             <div>
               <Label>Follow-up date <span className="text-muted-foreground text-xs">(a reminder is highlighted 1 day before)</span></Label>
               <DatePicker

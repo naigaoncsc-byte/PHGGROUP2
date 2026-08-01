@@ -198,6 +198,8 @@ class LeadIn(BaseModel):
     source: str = "website"  # website/manual/facebook/whatsapp/meta/email/instagram
     property_id: Optional[str] = None
     interest: Optional[str] = ""
+    deal_type: Literal["sale", "rent", "lease"] = "sale"
+    property_nature: Literal["new", "resale", ""] = ""  # only meaningful when deal_type == "sale"
     budget_min: Optional[float] = None
     budget_max: Optional[float] = None
     stage: str = "new"  # new/contacted/qualified/site_visit/negotiation/converted/lost
