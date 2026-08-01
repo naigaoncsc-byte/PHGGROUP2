@@ -29,6 +29,8 @@ export default function AdminLeads() {
   const [stage, setStage] = useState("all");
   const [temperature, setTemperature] = useState("all");
   const [source, setSource] = useState("all");
+  const [dealType, setDealType] = useState("all");
+  const [propertyNature, setPropertyNature] = useState("all");
   const [eligibleStaff, setEligibleStaff] = useState([]);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -41,13 +43,16 @@ export default function AdminLeads() {
     if (stage !== "all") params.stage = stage;
     if (source !== "all") params.source = source;
     const { data } = await api.get("/leads", { params });
-    setItems(temperature === "all" ? data : data.filter((l) => (l.temperature || "warm") === temperature));
+    let list = temperature === "all" ? data : data.filter((l) => (l.temperature || "warm") === temperature);
+    if (dealType !== "all") list = list.filter((l) => (l.deal_type || "sale") === dealType);
+    if (propertyNature !== "all") list = list.filter((l) => (l.deal_type || "sale") === "sale" && (l.property_nature || "") === propertyNature);
+    setItems(list);
   };
 
   useEffect(() => {
     api.get("/staff/eligible-for-leads").then((r) => setEligibleStaff(r.data.items || [])).catch(() => setEligibleStaff([]));
   }, []);
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [stage, source, temperature]);
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [stage, source, temperature, dealType, propertyNature]);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -112,6 +117,23 @@ export default function AdminLeads() {
             <SelectContent>
               <SelectItem value="all">All sources</SelectItem>
               {SOURCES.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={dealType} onValueChange={setDealType}>
+            <SelectTrigger className="w-32" data-testid="lead-deal-filter"><SelectValue placeholder="Deal" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all" data-testid="deal-filter-all">All deals</SelectItem>
+              <SelectItem value="sale" data-testid="deal-filter-sale">Sale</SelectItem>
+              <SelectItem value="rent" data-testid="deal-filter-rent">Rent</SelectItem>
+              <SelectItem value="lease" data-testid="deal-filter-lease">Lease</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={propertyNature} onValueChange={setPropertyNature}>
+            <SelectTrigger className="w-40" data-testid="lead-nature-filter"><SelectValue placeholder="Nature" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all" data-testid="nature-filter-all">All nature</SelectItem>
+              <SelectItem value="new" data-testid="nature-filter-new">New (sale only)</SelectItem>
+              <SelectItem value="resale" data-testid="nature-filter-resale">Resale (sale only)</SelectItem>
             </SelectContent>
           </Select>
           <Button onClick={startNew} className="bg-brand text-white hover:bg-brand-600" data-testid="add-lead-btn"><Plus size={14} className="mr-1" />Add lead</Button>

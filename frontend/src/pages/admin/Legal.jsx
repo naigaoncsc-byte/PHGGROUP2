@@ -7,7 +7,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { Plus, Download, Eye, Trash2, ShieldAlert, ScrollText, FileSignature } from "lucide-react";
+import { Plus, Download, Eye, Trash2, ShieldAlert, ScrollText, FileSignature, Clock, User } from "lucide-react";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { toast, Toaster } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { API } from "@/lib/api";
@@ -199,9 +200,49 @@ export default function AdminLegal() {
                 <td className="px-4 py-3 text-muted-foreground">{a.agreement_date}</td>
                 <td className="px-4 py-3">
                   <div className="flex flex-col gap-1">
-                    <span className={`text-[10px] uppercase tracking-widest border px-2 py-0.5 rounded font-semibold w-fit ${WORKFLOW_STYLE[cur]}`} data-testid={`agreement-status-${a.id}`}>
-                      {WORKFLOW_LABEL[cur]}
-                    </span>
+                    <HoverCard openDelay={80} closeDelay={100}>
+                      <HoverCardTrigger asChild>
+                        <span
+                          className={`text-[10px] uppercase tracking-widest border px-2 py-0.5 rounded font-semibold w-fit cursor-help ${WORKFLOW_STYLE[cur]}`}
+                          data-testid={`agreement-status-${a.id}`}
+                        >
+                          {WORKFLOW_LABEL[cur]}
+                        </span>
+                      </HoverCardTrigger>
+                      <HoverCardContent side="right" align="start" className="w-80 p-4" data-testid={`status-timeline-${a.id}`}>
+                        <div className="flex items-center gap-2 mb-3">
+                          <Clock size={13} className="text-brand" />
+                          <div className="text-[10px] uppercase tracking-[0.24em] text-brand font-semibold">Status timeline</div>
+                        </div>
+                        <ol className="relative border-l border-border ml-1 space-y-3">
+                          {(() => {
+                            const history = a.workflow_history || [];
+                            const events = [];
+                            events.push({
+                              at: a.created_at,
+                              by_name: a.created_by_name || "System",
+                              to: "new",
+                              label: "Agreement created",
+                            });
+                            history.forEach((h) => events.push({ ...h, label: `${WORKFLOW_LABEL[h.from] || h.from} → ${WORKFLOW_LABEL[h.to] || h.to}` }));
+                            if (events.length === 1 && cur === "new") {
+                              // no advancement yet
+                            }
+                            return events.map((e, i) => (
+                              <li key={i} className="ml-4">
+                                <div className={`absolute -left-[5px] w-2.5 h-2.5 rounded-full ${i === events.length - 1 ? "bg-brand" : "bg-muted-foreground/40"}`} />
+                                <div className="text-xs font-medium">{e.label}</div>
+                                <div className="text-[10px] text-muted-foreground flex items-center gap-1 mt-0.5">
+                                  <User size={9} />{e.by_name || "—"}
+                                  <span className="mx-1">·</span>
+                                  {e.at ? new Date(e.at).toLocaleString() : "—"}
+                                </div>
+                              </li>
+                            ));
+                          })()}
+                        </ol>
+                      </HoverCardContent>
+                    </HoverCard>
                     {allowedCreate && nextStatus && (
                       <Button
                         size="sm"
