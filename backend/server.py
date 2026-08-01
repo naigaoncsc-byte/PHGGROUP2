@@ -1049,6 +1049,342 @@ async def _entity_exists(entity_type: str, entity_id: str) -> bool:
     return bool(doc)
 
 
+# ---------- Tasks / To-Dos / Meetings / Notes (Productivity Suite) ----------
+
+class TaskIn(BaseModel):
+    title: str
+    description: Optional[str] = ""
+    due_date: Optional[str] = ""      # ISO date
+    priority: Literal["low", "medium", "high"] = "medium"
+    status: Literal["open", "in_progress", "done"] = "open"
+    assigned_to: Optional[str] = ""
+    assigned_to_name: Optional[str] = ""
+    related_to: Optional[str] = ""    # e.g. lead_id or property_id
+    related_type: Optional[str] = ""  # lead|customer|property|none
+
+
+@api.get("/tasks")
+async def list_tasks(
+    status: Optional[str] = None,
+    assigned_to: Optional[str] = None,
+    q: Optional[str] = None,
+    user: dict = Depends(get_current_user),
+):
+    query: dict = {}
+    if status and status != "all":
+        query["status"] = status
+    # Non-managers only see their own tasks; managers+ see all
+    if user["role"] in ("sales_executive", "telecaller", "reception", "document_executive"):
+        query["assigned_to"] = user["id"]
+    elif assigned_to:
+        query["assigned_to"] = assigned_to
+    if q:
+        query["title"] = {"$regex": q, "$options": "i"}
+    docs = await db.tasks.find(query).sort("due_date", 1).limit(500).to_list(500)
+    today = datetime.now(timezone.utc).date().isoformat()
+    out = []
+    for d in docs:
+        item = doc_to_out(d)
+        item["is_overdue"] = bool(d.get("due_date") and d.get("due_date") < today and d.get("status") != "done")
+        out.append(item)
+    return out
+
+
+@api.post("/tasks")
+async def create_task(payload: TaskIn, user: dict = Depends(get_current_user)):
+    doc = payload.model_dump()
+    doc["created_at"] = now_iso()
+    doc["created_by"] = user["id"]
+    doc["created_by_name"] = user.get("name", "")
+    if not doc.get("assigned_to"):
+        doc["assigned_to"] = user["id"]
+        doc["assigned_to_name"] = user.get("name", "")
+    res = await db.tasks.insert_one(doc)
+    return {**doc_to_out(doc), "id": str(res.inserted_id)}
+
+
+@api.put("/tasks/{tid}")
+async def update_task(tid: str, payload: TaskIn, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(tid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    doc = payload.model_dump()
+    doc["updated_at"] = now_iso()
+    if doc["status"] == "done":
+        doc["completed_at"] = now_iso()
+    r = await db.tasks.update_one({"_id": oid}, {"$set": doc})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+@api.patch("/tasks/{tid}/toggle")
+async def toggle_task(tid: str, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(tid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    d = await db.tasks.find_one({"_id": oid})
+    if not d:
+        raise HTTPException(404, "Not found")
+    new_status = "open" if d.get("status") == "done" else "done"
+    update = {"status": new_status, "updated_at": now_iso()}
+    if new_status == "done":
+        update["completed_at"] = now_iso()
+    await db.tasks.update_one({"_id": oid}, {"$set": update})
+    return {"ok": True, "status": new_status}
+
+
+@api.delete("/tasks/{tid}")
+async def delete_task(tid: str, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(tid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    await db.tasks.delete_one({"_id": oid})
+    return {"ok": True}
+
+
+class TodoIn(BaseModel):
+    text: str
+    done: bool = False
+
+
+@api.get("/todos")
+async def list_todos(user: dict = Depends(get_current_user)):
+    """Personal to-dos, scoped to the logged-in user."""
+    docs = await db.todos.find({"user_id": user["id"]}).sort("created_at", -1).limit(200).to_list(200)
+    return [doc_to_out(d) for d in docs]
+
+
+@api.post("/todos")
+async def create_todo(payload: TodoIn, user: dict = Depends(get_current_user)):
+    doc = payload.model_dump()
+    doc["user_id"] = user["id"]
+    doc["created_at"] = now_iso()
+    res = await db.todos.insert_one(doc)
+    return {**doc_to_out(doc), "id": str(res.inserted_id)}
+
+
+@api.patch("/todos/{tid}/toggle")
+async def toggle_todo(tid: str, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(tid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    d = await db.todos.find_one({"_id": oid, "user_id": user["id"]})
+    if not d:
+        raise HTTPException(404, "Not found")
+    new_done = not d.get("done", False)
+    update = {"done": new_done}
+    if new_done:
+        update["completed_at"] = now_iso()
+    await db.todos.update_one({"_id": oid}, {"$set": update})
+    return {"ok": True, "done": new_done}
+
+
+@api.delete("/todos/{tid}")
+async def delete_todo(tid: str, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(tid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    await db.todos.delete_one({"_id": oid, "user_id": user["id"]})
+    return {"ok": True}
+
+
+class MeetingIn(BaseModel):
+    title: str
+    meeting_date: str  # ISO date
+    meeting_time: Optional[str] = ""  # HH:MM
+    duration_min: Optional[int] = 30
+    location: Optional[str] = ""
+    online_link: Optional[str] = ""
+    participants: Optional[List[str]] = []
+    participants_names: Optional[List[str]] = []
+    agenda: Optional[str] = ""
+    notes: Optional[str] = ""
+    status: Literal["scheduled", "completed", "cancelled"] = "scheduled"
+    related_lead: Optional[str] = ""
+    related_customer: Optional[str] = ""
+
+
+@api.get("/meetings")
+async def list_meetings(
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    status: Optional[str] = None,
+    user: dict = Depends(get_current_user),
+):
+    query: dict = {}
+    if status and status != "all":
+        query["status"] = status
+    if start or end:
+        rng = {}
+        if start: rng["$gte"] = start
+        if end: rng["$lte"] = end
+        query["meeting_date"] = rng
+    if user["role"] in ("sales_executive", "telecaller", "reception", "document_executive"):
+        query["$or"] = [{"participants": user["id"]}, {"created_by": user["id"]}]
+    docs = await db.meetings.find(query).sort([("meeting_date", 1), ("meeting_time", 1)]).limit(500).to_list(500)
+    return [doc_to_out(d) for d in docs]
+
+
+@api.post("/meetings")
+async def create_meeting(payload: MeetingIn, user: dict = Depends(get_current_user)):
+    doc = payload.model_dump()
+    doc["created_at"] = now_iso()
+    doc["created_by"] = user["id"]
+    doc["created_by_name"] = user.get("name", "")
+    res = await db.meetings.insert_one(doc)
+    return {**doc_to_out(doc), "id": str(res.inserted_id)}
+
+
+@api.put("/meetings/{mid}")
+async def update_meeting(mid: str, payload: MeetingIn, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(mid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    doc = payload.model_dump()
+    doc["updated_at"] = now_iso()
+    r = await db.meetings.update_one({"_id": oid}, {"$set": doc})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+@api.delete("/meetings/{mid}")
+async def delete_meeting(mid: str, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(mid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    await db.meetings.delete_one({"_id": oid})
+    return {"ok": True}
+
+
+class NoteIn(BaseModel):
+    title: str
+    body: str
+    color: Optional[str] = "yellow"
+    tags: Optional[List[str]] = []
+    pinned: Optional[bool] = False
+
+
+@api.get("/notes")
+async def list_notes(q: Optional[str] = None, user: dict = Depends(get_current_user)):
+    query = {"created_by": user["id"]}
+    if q:
+        query["$or"] = [{"title": {"$regex": q, "$options": "i"}}, {"body": {"$regex": q, "$options": "i"}}]
+    docs = await db.notes.find(query).sort([("pinned", -1), ("updated_at", -1), ("created_at", -1)]).limit(500).to_list(500)
+    return [doc_to_out(d) for d in docs]
+
+
+@api.post("/notes")
+async def create_note(payload: NoteIn, user: dict = Depends(get_current_user)):
+    doc = payload.model_dump()
+    doc["created_at"] = now_iso()
+    doc["updated_at"] = now_iso()
+    doc["created_by"] = user["id"]
+    doc["created_by_name"] = user.get("name", "")
+    res = await db.notes.insert_one(doc)
+    return {**doc_to_out(doc), "id": str(res.inserted_id)}
+
+
+@api.put("/notes/{nid}")
+async def update_note(nid: str, payload: NoteIn, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(nid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    doc = payload.model_dump()
+    doc["updated_at"] = now_iso()
+    r = await db.notes.update_one({"_id": oid, "created_by": user["id"]}, {"$set": doc})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found or forbidden")
+    return {"ok": True}
+
+
+@api.delete("/notes/{nid}")
+async def delete_note(nid: str, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(nid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    await db.notes.delete_one({"_id": oid, "created_by": user["id"]})
+    return {"ok": True}
+
+
+@api.get("/productivity/summary")
+async def productivity_summary(user: dict = Depends(get_current_user)):
+    today = datetime.now(timezone.utc).date().isoformat()
+    tomorrow = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
+    lead_q = {"deleted_at": {"$exists": False}, "created_at": {"$gte": today}}
+    if user["role"] in ("sales_executive", "telecaller"):
+        lead_q["assigned_to"] = user["id"]
+    todays_leads = await db.leads.count_documents(lead_q)
+    yest_q = {"deleted_at": {"$exists": False},
+              "created_at": {"$gte": (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat(), "$lt": today}}
+    if user["role"] in ("sales_executive", "telecaller"):
+        yest_q["assigned_to"] = user["id"]
+    yesterday_leads = await db.leads.count_documents(yest_q)
+    delta_pct = round(((todays_leads - yesterday_leads) / yesterday_leads) * 100, 2) if yesterday_leads else 0.0
+    fu_q = {"deleted_at": {"$exists": False}, "follow_up_date": today, "stage": {"$nin": ["converted", "lost"]}}
+    if user["role"] in ("sales_executive", "telecaller"):
+        fu_q["assigned_to"] = user["id"]
+    todays_followups = await db.leads.count_documents(fu_q)
+    fu_done = await db.leads.count_documents({**fu_q, "stage": "converted"})
+    task_q = {"due_date": today}
+    if user["role"] in ("sales_executive", "telecaller", "reception", "document_executive"):
+        task_q["assigned_to"] = user["id"]
+    todays_tasks = await db.tasks.count_documents(task_q)
+    tasks_done = await db.tasks.count_documents({**task_q, "status": "done"})
+    todo_q = {"user_id": user["id"]}
+    todays_todos = await db.todos.count_documents({**todo_q, "created_at": {"$gte": today, "$lt": tomorrow}})
+    todos_done = await db.todos.count_documents({**todo_q, "created_at": {"$gte": today, "$lt": tomorrow}, "done": True})
+    def pct(done, total): return 100.0 if not total else round((done / total) * 100, 2)
+    return {
+        "todays_leads": {"count": todays_leads, "yesterday": yesterday_leads, "delta_pct": delta_pct, "completed_pct": 100.0},
+        "todays_followups": {"count": todays_followups, "completed": fu_done, "completed_pct": pct(fu_done, todays_followups)},
+        "todays_tasks": {"count": todays_tasks, "completed": tasks_done, "completed_pct": pct(tasks_done, todays_tasks)},
+        "todays_todos": {"count": todays_todos, "completed": todos_done, "completed_pct": pct(todos_done, todays_todos)},
+    }
+
+
+@api.get("/leads/by-status")
+async def leads_by_status(user: dict = Depends(get_current_user)):
+    base = {"deleted_at": {"$exists": False}}
+    if user["role"] in ("sales_executive", "telecaller"):
+        base["assigned_to"] = user["id"]
+    async def q(stages):
+        return await db.leads.find({**base, "stage": {"$in": stages}}).sort("created_at", -1).limit(10).to_list(10)
+    new = [doc_to_out(d) for d in await q(["new"])]
+    processing = [doc_to_out(d) for d in await q(["contacted", "qualified", "site_visit", "negotiation"])]
+    close_by = [doc_to_out(d) for d in await q(["converted"])]
+    return {"new": new, "processing": processing, "close_by": close_by}
+
+
+@api.get("/schedules")
+async def schedules(user: dict = Depends(get_current_user)):
+    today = datetime.now(timezone.utc).date().isoformat()
+    fu_q = {"deleted_at": {"$exists": False}, "follow_up_date": {"$gte": today}, "stage": {"$nin": ["converted", "lost"]}}
+    if user["role"] in ("sales_executive", "telecaller"):
+        fu_q["assigned_to"] = user["id"]
+    reminders_docs = await db.leads.find(fu_q).sort("follow_up_date", 1).limit(15).to_list(15)
+    reminders = [{"id": str(d["_id"]), "name": d.get("name"), "date": d.get("follow_up_date"), "phone": d.get("phone"), "temperature": d.get("temperature", "warm")} for d in reminders_docs]
+    m_q = {"meeting_date": {"$gte": today}, "status": {"$ne": "cancelled"}}
+    if user["role"] in ("sales_executive", "telecaller", "reception", "document_executive"):
+        m_q["$or"] = [{"participants": user["id"]}, {"created_by": user["id"]}]
+    meetings_docs = await db.meetings.find(m_q).sort([("meeting_date", 1), ("meeting_time", 1)]).limit(15).to_list(15)
+    meetings = [{"id": str(d["_id"]), "title": d.get("title"), "date": d.get("meeting_date"), "time": d.get("meeting_time"), "location": d.get("location")} for d in meetings_docs]
+    return {"reminders": reminders, "meetings": meetings, "events": []}
+
+
+# ---------- End Productivity Suite ----------
+
+
 @api.get("/call-logs")
 async def list_call_logs(
     entity_type: Literal["lead", "customer"],
