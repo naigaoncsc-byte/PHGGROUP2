@@ -21,11 +21,21 @@ const EMPTY = {
   party_first_name: "", party_first_address: "", party_first_pan: "", party_first_mobile: "",
   party_second_name: "", party_second_address: "", party_second_pan: "", party_second_mobile: "",
   property_address: "", property_type: "flat", property_area_sqft: 0, property_description: "",
-  consideration: 0, security_deposit: 0, duration_months: 11, possession_date: "", renewal_date: "",
+  consideration: 0, token_amount: 0, security_deposit: 0, duration_months: 11, possession_date: "", renewal_date: "",
   place: "Vasai, Palghar", agreement_date: TODAY, witness_1: "", witness_2: "", custom_terms: "",
+  workflow_status: "new",
 };
 
 const TYPE_LABEL = { sale: "Sale Agreement", rent: "Rental Agreement", leave_license: "Leave & License" };
+
+const WORKFLOW_STEPS = ["new", "in_progress", "completed", "delivered"];
+const WORKFLOW_LABEL = { new: "New", in_progress: "In progress", completed: "Completed", delivered: "Delivered" };
+const WORKFLOW_STYLE = {
+  new: "bg-sky-100 text-sky-800 border-sky-200",
+  in_progress: "bg-amber-100 text-amber-800 border-amber-200",
+  completed: "bg-brand-50 text-brand border-brand/30",
+  delivered: "bg-emerald-100 text-emerald-800 border-emerald-200",
+};
 
 export default function AdminLegal() {
   const { user } = useAuth();
@@ -63,6 +73,7 @@ export default function AdminLegal() {
         ...form,
         property_area_sqft: Number(form.property_area_sqft) || 0,
         consideration: Number(form.consideration) || 0,
+        token_amount: Number(form.token_amount) || 0,
         security_deposit: Number(form.security_deposit) || 0,
         duration_months: Number(form.duration_months) || 11,
       };
@@ -85,6 +96,7 @@ export default function AdminLegal() {
         ...form,
         property_area_sqft: Number(form.property_area_sqft) || 0,
         consideration: Number(form.consideration) || 0,
+        token_amount: Number(form.token_amount) || 0,
         security_deposit: Number(form.security_deposit) || 0,
         duration_months: Number(form.duration_months) || 11,
       };
@@ -100,6 +112,18 @@ export default function AdminLegal() {
     if (!window.confirm(`Delete agreement ${a.agreement_no}?`)) return;
     try { await api.delete(`/legal/agreements/${a.id}`); toast.success("Deleted"); load(); }
     catch { toast.error("Delete failed"); }
+  };
+
+  const advanceStatus = async (a, next) => {
+    const cur = a.workflow_status || "new";
+    if (!window.confirm(`Move agreement ${a.agreement_no} from "${WORKFLOW_LABEL[cur]}" to "${WORKFLOW_LABEL[next]}"?\n\nThis cannot be reverted.`)) return;
+    try {
+      await api.patch(`/legal/agreements/${a.id}/workflow-status`, { workflow_status: next });
+      toast.success(`Status → ${WORKFLOW_LABEL[next]}`);
+      load();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Status update failed");
+    }
   };
 
   if (!allowedView) return (
@@ -147,31 +171,57 @@ export default function AdminLegal() {
               <th className="text-left px-4 py-3">Parties</th>
               <th className="text-left px-4 py-3">Property</th>
               <th className="text-left px-4 py-3">Consideration</th>
+              <th className="text-left px-4 py-3">Token</th>
               <th className="text-left px-4 py-3">Date</th>
+              <th className="text-left px-4 py-3">Status</th>
               <th className="text-right px-4 py-3">Actions</th>
             </tr>
           </thead>
           <tbody>
             {items.length === 0 && (
-              <tr><td colSpan={7} className="text-center py-16 text-muted-foreground">
+              <tr><td colSpan={9} className="text-center py-16 text-muted-foreground">
                 <ScrollText className="mx-auto mb-3 text-muted-foreground" size={28} />
                 No agreements yet. Click <b>New agreement</b> to draft your first.
               </td></tr>
             )}
-            {items.map((a) => (
+            {items.map((a) => {
+              const cur = a.workflow_status || "new";
+              const curIdx = WORKFLOW_STEPS.indexOf(cur);
+              const nextStatus = curIdx >= 0 && curIdx < WORKFLOW_STEPS.length - 1 ? WORKFLOW_STEPS[curIdx + 1] : null;
+              return (
               <tr key={a.id} className="border-t border-border hover:bg-muted/30" data-testid={`agreement-row-${a.id}`}>
                 <td className="px-4 py-3 font-mono text-xs">{a.agreement_no}</td>
                 <td className="px-4 py-3"><span className="text-xs uppercase tracking-widest bg-brand-50 text-brand px-2 py-0.5 rounded">{TYPE_LABEL[a.agreement_type] || a.agreement_type}</span></td>
                 <td className="px-4 py-3"><div className="font-medium">{a.party_first_name}</div><div className="text-xs text-muted-foreground">↔ {a.party_second_name}</div></td>
                 <td className="px-4 py-3 max-w-xs truncate">{a.property_address}</td>
                 <td className="px-4 py-3 font-medium">{formatCurrency(a.consideration)}{a.agreement_type !== "sale" && <span className="text-xs text-muted-foreground">/mo</span>}</td>
+                <td className="px-4 py-3 text-sm">{a.token_amount ? formatCurrency(a.token_amount) : <span className="text-muted-foreground">—</span>}</td>
                 <td className="px-4 py-3 text-muted-foreground">{a.agreement_date}</td>
+                <td className="px-4 py-3">
+                  <div className="flex flex-col gap-1">
+                    <span className={`text-[10px] uppercase tracking-widest border px-2 py-0.5 rounded font-semibold w-fit ${WORKFLOW_STYLE[cur]}`} data-testid={`agreement-status-${a.id}`}>
+                      {WORKFLOW_LABEL[cur]}
+                    </span>
+                    {allowedCreate && nextStatus && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-6 px-2 text-[10px] uppercase tracking-widest w-fit"
+                        onClick={() => advanceStatus(a, nextStatus)}
+                        data-testid={`advance-status-${a.id}`}
+                      >
+                        → {WORKFLOW_LABEL[nextStatus]}
+                      </Button>
+                    )}
+                  </div>
+                </td>
                 <td className="px-4 py-3 text-right">
                   <Button variant="ghost" size="sm" onClick={() => downloadPdf(a)} data-testid={`download-${a.id}`}><Download size={14} /></Button>
                   <Button variant="ghost" size="sm" onClick={() => del(a)}><Trash2 size={14} className="text-destructive" /></Button>
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -236,6 +286,7 @@ export default function AdminLegal() {
               <div className="text-xs uppercase tracking-widest text-brand mb-3">Commercial terms</div>
               <div className="grid md:grid-cols-3 gap-3">
                 <div><Label>{isRent ? "Monthly Rent (₹)" : "Sale Price (₹)"}</Label><Input type="number" required value={form.consideration} onChange={(e) => setForm({ ...form, consideration: e.target.value })} data-testid="a-consideration" /></div>
+                <div><Label>Token amount (₹) <span className="text-muted-foreground text-xs">optional</span></Label><Input type="number" min={0} value={form.token_amount} onChange={(e) => setForm({ ...form, token_amount: e.target.value })} placeholder="Advance / booking token" data-testid="a-token" /></div>
                 {isRent && <div><Label>Security Deposit (₹)</Label><Input type="number" value={form.security_deposit} onChange={(e) => setForm({ ...form, security_deposit: e.target.value })} /></div>}
                 {isRent && <div><Label>Duration (months)</Label><Input type="number" value={form.duration_months} onChange={(e) => setForm({ ...form, duration_months: e.target.value })} /></div>}
                 <div><Label>{isRent ? "Possession start" : "Possession date"}</Label><Input value={form.possession_date} onChange={(e) => setForm({ ...form, possession_date: e.target.value })} placeholder="e.g. 01-Mar-2026" /></div>
@@ -251,6 +302,15 @@ export default function AdminLegal() {
                     />
                   </div>
                 )}
+                <div>
+                  <Label>Workflow status <span className="text-muted-foreground text-xs">(forward only — cannot be reverted)</span></Label>
+                  <Select value={form.workflow_status || "new"} onValueChange={(v) => setForm({ ...form, workflow_status: v })}>
+                    <SelectTrigger data-testid="a-workflow-status"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {WORKFLOW_STEPS.map((k) => <SelectItem key={k} value={k} data-testid={`a-workflow-${k}`}>{WORKFLOW_LABEL[k]}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
             </div>
 

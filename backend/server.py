@@ -2420,6 +2420,7 @@ class AgreementIn(BaseModel):
     property_area_sqft: float = 0
     property_description: Optional[str] = ""
     consideration: float
+    token_amount: Optional[float] = 0
     security_deposit: Optional[float] = 0
     duration_months: Optional[int] = 11
     possession_date: Optional[str] = ""
@@ -2429,6 +2430,14 @@ class AgreementIn(BaseModel):
     witness_1: Optional[str] = ""
     witness_2: Optional[str] = ""
     custom_terms: Optional[str] = ""
+    workflow_status: Literal["new", "in_progress", "completed", "delivered"] = "new"
+
+
+WORKFLOW_ORDER = ["new", "in_progress", "completed", "delivered"]
+
+
+class WorkflowStatusIn(BaseModel):
+    workflow_status: Literal["new", "in_progress", "completed", "delivered"]
 
 
 async def _next_agreement_no(a_type: str) -> str:
@@ -2528,6 +2537,44 @@ async def delete_agreement(aid: str, user: dict = Depends(require_role("super_ad
     if r.deleted_count == 0:
         raise HTTPException(404, "Not found")
     return {"ok": True}
+
+
+@api.patch("/legal/agreements/{aid}/workflow-status")
+async def advance_agreement_status(
+    aid: str,
+    payload: WorkflowStatusIn,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+):
+    try:
+        oid = ObjectId(aid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    doc = await db.legal_agreements.find_one({"_id": oid})
+    if not doc:
+        raise HTTPException(404, "Not found")
+    current = doc.get("workflow_status", "new")
+    try:
+        cur_idx = WORKFLOW_ORDER.index(current)
+        new_idx = WORKFLOW_ORDER.index(payload.workflow_status)
+    except ValueError:
+        raise HTTPException(400, "Invalid status")
+    if new_idx < cur_idx:
+        raise HTTPException(400, f"Status cannot be reverted from '{current}' to '{payload.workflow_status}'")
+    if new_idx == cur_idx:
+        return {"ok": True, "workflow_status": current}
+    history = doc.get("workflow_history", []) or []
+    history.append({
+        "from": current,
+        "to": payload.workflow_status,
+        "by": user["id"],
+        "by_name": user.get("name", ""),
+        "at": now_iso(),
+    })
+    await db.legal_agreements.update_one(
+        {"_id": oid},
+        {"$set": {"workflow_status": payload.workflow_status, "workflow_history": history, "workflow_updated_at": now_iso()}},
+    )
+    return {"ok": True, "workflow_status": payload.workflow_status}
 
 
 @api.get("/legal/agreements/{aid}/pdf")
