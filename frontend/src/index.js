@@ -4,6 +4,26 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@/index.css";
 import App from "@/App";
 
+// Suppress benign "ResizeObserver loop" warnings that make the CRA dev-server error
+// overlay intercept pointer events during real user interactions.
+const RO_LOOP = "ResizeObserver loop";
+window.addEventListener(
+  "error",
+  (e) => {
+    if (e?.message && e.message.includes(RO_LOOP)) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+    }
+  },
+  true,
+);
+window.addEventListener("unhandledrejection", (e) => {
+  if (typeof e?.reason?.message === "string" && e.reason.message.includes(RO_LOOP)) {
+    e.stopImmediatePropagation();
+    e.preventDefault();
+  }
+});
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {

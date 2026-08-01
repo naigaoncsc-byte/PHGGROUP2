@@ -4,55 +4,64 @@
 Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Property Hubs Group** — a commercial SaaS-quality platform for 50–100 staff, multiple branches, thousands of customers/properties/leads/transactions. Modules requested: 12 RBAC roles, Dashboard, CRM (Leads, Customers, Properties), Staff, Finance, Legal, Reports, Public Website, Integrations (WhatsApp, Email, SMS, Google Maps, Cloudinary), Security (JWT + refresh, RBAC, audit logs, rate limiting), Dark/Light mode, tables + filters + export.
 
 ## User Choices Confirmed
-- Stack: React (CRA) + FastAPI + MongoDB (deviating from Next.js/NestJS/PostgreSQL/Prisma spec due to environment constraint)
-- Scope: Functional MVP first
-- Integrations (v1): WhatsApp click-to-chat, Google Maps embed, image URLs (object storage deferred)
+- Stack: React (CRA) + FastAPI + MongoDB
 - Auth: JWT + httpOnly cookies with refresh token
-- Seed: Super Admin `superadmin@propertyhubs.com` / `Admin@123`
+- Seed: Super Admin `admin@propertyhubs.com` / `PhG@2026#Launch!7Q`
+- WhatsApp click-to-chat, Google Maps embed, Cloudinary/URL images
 
 ## Architecture
-- **Backend**: FastAPI + Motor (async MongoDB). All routes under `/api`. JWT (HS256, 8h access + 7d refresh) stored as httpOnly cookies (SameSite=None Secure) with Bearer fallback. Bcrypt password hashing. Brute-force lockout via `login_attempts` collection keyed on X-Forwarded-For + email. Startup seeds Super Admin + 6 demo properties, creates indexes on `users.email` (unique), `login_attempts.identifier`, `properties.city/listing_type`, `leads.stage`.
-- **Frontend**: React 19 + React Router 7 + Tailwind + Shadcn UI. Two route trees: Public (`/`, `/buy`, `/rent`, `/commercial`, `/property/:id`, `/about`, `/contact`) and Admin (`/admin/*` guarded by `ProtectedRoute` + `AdminLayout`).
-- **Design**: Primary `#0F4C81` (brand blue), accent `#D4AF37` (champagne gold). Cormorant Garamond (display) + Outfit (body). Glassmorphism nav, grain textures, ambient shadows.
+- **Backend**: FastAPI + Motor (async MongoDB). All routes under `/api`. JWT (HS256) as httpOnly cookies (SameSite=None Secure). Bcrypt. Brute-force lockout. server.py = 2,780+ lines (needs router-split before Finance/Chat).
+- **Frontend**: React 19 + React Router 7 + Tailwind + Shadcn UI. Public routes + Admin routes behind `ProtectedRoute` + `AdminLayout`.
+- **Design**: Primary `#0F4C81` (brand blue), accent `#D4AF37` (champagne gold). Cormorant Garamond + Outfit.
 
-## Implemented (v1 — 2026-07-09)
-- Auth: register, login, logout, me, refresh (cookie-based, X-Forwarded-For-aware brute force protection)
-- Public Website: Home (hero + featured + pillars + CTA), Buy/Rent/Commercial listings with filters, Property Detail (image gallery, amenities, nearby, Google Maps embed, sticky inquiry form + Call/WhatsApp CTAs), About, Contact
-- Public inquiry endpoint auto-creates leads with source=`website`
-- Admin ERP: Login screen (split-hero design), Dashboard (6 KPI stat cards, lead pipeline bar chart, property-mix pie chart, recent-leads table), Properties CRUD, Leads CRUD (with pipeline stages), Customers CRUD (5 types), Staff CRUD (12-role RBAC gated to super_admin/admin/manager/hr), Settings (profile/roles/integrations/branding)
-- 12 roles + role-based endpoint guards (Sales Executives see only assigned leads)
-- Seeded 6 luxury demo properties across Mumbai/Goa/Karjat
-- 23/23 backend pytest tests passing; frontend Playwright e2e all-green
+## Implemented (running list — see CHANGELOG for dates)
+- Auth (JWT httpOnly cookies + brute-force lockout, Change Password UI)
+- 12-role RBAC + per-user fine-grained permission overrides
+- Public Website: Home, Buy/Rent/Commercial, Property Detail (gallery, map, sticky inquiry), About, Contact, Enquiry
+- Admin ERP: Dashboard, Properties, Leads, Customers, Staff, Reports, Legal, WhatsApp Templates, Users, Permissions, Recycle Bin, Settings
+- Properties: Owner name/mobile, Sourcing manager fields
+- Leads & Customers: Soft-delete, Excel import, Call History logs, strict 10-digit phone validation
+- Reports: Staff performance, date/branch filters, full JSON export, Lead import
+- Legal Module: Sale Agreement PDF, Rent + Leave & License agreements with mobile fields and Renewal Date alerts on Dashboard
+- Calendar page `/admin/calendar` with follow-ups
+- 100% mobile-responsive admin (hamburger + Sheet drawer)
+
+### Feb 2026 (this fork — Productivity Suite)
+- **Tasks** (`/admin/tasks`): priority (low/med/high), due date via shadcn DatePicker, status (open/in_progress/done), assignee, toggle-done checkbox, overdue flag, status filter
+- **Todos** (`/admin/todos`): personal per-user quick list, toggle + delete, open/done counters
+- **Meetings** (`/admin/meetings`): date/time/duration/location/online link/agenda/notes/status, status filter, card grid view
+- **Notes** (`/admin/notes`): sticky-note UI, 6 colours, tag chips, pin-to-top, debounced search, per-user private
+- **Dashboard widgets**: "Open tasks" (top 5) + "Upcoming meetings" (top 5) with "View all" deep-links
+- Sidebar: 4 new entries (Tasks / To-Do / Meetings / Notes)
+- Backend: `/api/tasks`, `/api/todos`, `/api/meetings`, `/api/notes`, `/api/productivity/summary`, `/api/schedules`
+- Suppressed ResizeObserver dev overlay pointer interception in `index.js`
+- Testing: iteration_17.json → 6/6 backend + 26/26 frontend PASSED
 
 ## Personas
-1. **Super Admin (owner/CTO)** — manages branches, users, permissions, backups.
-2. **Sales Executive** — logs leads, updates pipeline, edits assigned property listings.
-3. **HR / Accountant** — manages staff records and (v2) finance.
-4. **Public Visitor / Buyer** — browses listings and submits inquiries.
+1. Super Admin — branches, users, permissions, backups
+2. Sales Executive — leads pipeline, assigned properties
+3. HR / Accountant — staff, finance (v2)
+4. Public Visitor — browse + inquire
 
 ## Prioritized Backlog
+
 ### P0 (next iteration)
+- **Chat / Internal messaging** (image-approved feature; user explicitly next in queue)
 - Property image upload via Emergent object storage
-- Email notifications on inquiry (Resend/SendGrid)
-- Finance module: Payments, Receipts, Invoices, Commission
-- Legal module: Sale/Rent Agreement PDF generation
-- Reports module: Revenue, Lead, Sales, Attendance, Branch reports
-- Fine-grained permissions editor
-- Lead ownership enforcement on PUT/DELETE for sales_executive
+- Refactor `server.py` (2,780 lines) into `routes/` before Finance/Chat drops in
 
 ### P1
+- Finance module: Payments, Receipts, Expenses, Commission, GST, Invoices, Salary
+- Email notifications on inquiry (Resend/SendGrid — needs API key)
+- Expanded Legal PDFs: Rent + Leave & License full PDF (currently only data + renewal alerts)
 - Attendance & Leave management for staff
 - WhatsApp Business API (beyond click-to-chat)
-- Blog / Gallery / Testimonials / FAQ / Career / Projects pages on public site
-- SEO: sitemap.xml, robots.txt, schema.org for property listings
-- Export tables to PDF / Excel
-- Multi-branch data segregation
-- Dark mode toggle in header
-- CSRF double-submit token on state-changing endpoints
 
 ### P2
+- Blog / Gallery / Testimonials / FAQ / Career / Projects pages on public site
+- SEO: sitemap.xml, robots.txt, schema.org
+- Export tables to PDF / Excel
+- Multi-branch data segregation, Dark mode toggle
+- CSRF double-submit token
 - AI lead scoring, AI property description writer, AI chatbot
-- Android / iOS app
-- Franchise / Multi-company support
-- Payroll automation
-- Audit logs UI + database backup/restore controls
+- Payroll automation, Audit logs UI, DB backup/restore controls
