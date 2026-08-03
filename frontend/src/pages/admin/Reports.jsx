@@ -500,7 +500,7 @@ export default function AdminReports() {
               <SelectTrigger className="w-36" data-testid="lr-stage-filter"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All stages</SelectItem>
-                {["new","contacted","qualified","site_visit","negotiation","converted","lost"].map(s => <SelectItem key={s} value={s}>{s.replace("_"," ")}</SelectItem>)}
+                {["new","contacted","follow_up","site_visit","booking","sale_agreement","loan_documentation","loan_sanction","loan_disbursement","key_handover","lost"].map(s => <SelectItem key={s} value={s}>{s.replace(/_/g," ")}</SelectItem>)}
               </SelectContent>
             </Select>
             <Select value={leadFilter.source} onValueChange={(v) => setLeadFilter({ ...leadFilter, source: v })}>

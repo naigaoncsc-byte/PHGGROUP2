@@ -202,7 +202,7 @@ class LeadIn(BaseModel):
     property_nature: Literal["new", "resale", ""] = ""  # only meaningful when deal_type == "sale"
     budget_min: Optional[float] = None
     budget_max: Optional[float] = None
-    stage: str = "new"  # new/contacted/qualified/site_visit/negotiation/converted/lost
+    stage: str = "new"  # 10-stage journey: new/contacted/follow_up/site_visit/booking/sale_agreement/loan_documentation/loan_sanction/loan_disbursement/key_handover/lost
     temperature: Literal["cold", "warm", "hot"] = "warm"
     notes: Optional[str] = ""
     assigned_to: Optional[str] = None  # user id (staff)
@@ -1073,7 +1073,7 @@ async def upcoming_reminders(days: int = 1, user: dict = Depends(get_current_use
     end_date = (date.today() + timedelta(days=days)).isoformat()
     q = {
         "follow_up_date": {"$gte": today, "$lte": end_date},
-        "stage": {"$nin": ["converted", "lost"]},
+        "stage": {"$nin": ["converted", "key_handover", "lost"]},
     }
     if user["role"] == "sales_executive":
         q["assigned_to"] = user["id"]
@@ -1496,11 +1496,11 @@ async def productivity_summary(user: dict = Depends(get_current_user)):
         yest_q["assigned_to"] = user["id"]
     yesterday_leads = await db.leads.count_documents(yest_q)
     delta_pct = round(((todays_leads - yesterday_leads) / yesterday_leads) * 100, 2) if yesterday_leads else 0.0
-    fu_q = {"deleted_at": {"$exists": False}, "follow_up_date": today, "stage": {"$nin": ["converted", "lost"]}}
+    fu_q = {"deleted_at": {"$exists": False}, "follow_up_date": today, "stage": {"$nin": ["converted", "key_handover", "lost"]}}
     if user["role"] in ("sales_executive", "telecaller"):
         fu_q["assigned_to"] = user["id"]
     todays_followups = await db.leads.count_documents(fu_q)
-    fu_done = await db.leads.count_documents({**fu_q, "stage": "converted"})
+    fu_done = await db.leads.count_documents({**fu_q, "stage": {"$in": ["converted", "key_handover"]}})
     task_q = {"due_date": today}
     if user["role"] in ("sales_executive", "telecaller", "reception", "document_executive"):
         task_q["assigned_to"] = user["id"]
@@ -1534,7 +1534,7 @@ async def leads_by_status(user: dict = Depends(get_current_user)):
 @api.get("/schedules")
 async def schedules(user: dict = Depends(get_current_user)):
     today = datetime.now(timezone.utc).date().isoformat()
-    fu_q = {"deleted_at": {"$exists": False}, "follow_up_date": {"$gte": today}, "stage": {"$nin": ["converted", "lost"]}}
+    fu_q = {"deleted_at": {"$exists": False}, "follow_up_date": {"$gte": today}, "stage": {"$nin": ["converted", "key_handover", "lost"]}}
     if user["role"] in ("sales_executive", "telecaller"):
         fu_q["assigned_to"] = user["id"]
     reminders_docs = await db.leads.find(fu_q).sort("follow_up_date", 1).limit(15).to_list(15)
@@ -1850,7 +1850,7 @@ async def import_leads(
     imported, skipped, errors = 0, 0, []
     now = now_iso()
     valid_temps = {"cold", "warm", "hot"}
-    valid_stages = {"new", "contacted", "qualified", "site_visit", "negotiation", "converted", "lost"}
+    valid_stages = {"new", "contacted", "follow_up", "site_visit", "booking", "sale_agreement", "loan_documentation", "loan_sanction", "loan_disbursement", "key_handover", "lost", "qualified", "negotiation", "converted"}
     for i, r in enumerate(rows, start=2):
         try:
             mapped = _map_lead_row(headers_norm, r)
@@ -2100,11 +2100,11 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
     today_leads = await db.leads.count_documents({"created_at": {"$gte": today_start}})
     total_customers = await db.customers.count_documents({})
     total_staff = await db.staff.count_documents({})
-    converted = await db.leads.count_documents({"stage": "converted"})
+    converted = await db.leads.count_documents({"stage": {"$in": ["converted", "key_handover"]}})
 
     # Lead pipeline breakdown
     pipeline = {}
-    for stage in ["new", "contacted", "qualified", "site_visit", "negotiation", "converted", "lost"]:
+    for stage in ["new", "contacted", "follow_up", "site_visit", "booking", "sale_agreement", "loan_documentation", "loan_sanction", "loan_disbursement", "key_handover", "lost"]:
         pipeline[stage] = await db.leads.count_documents({"stage": stage})
 
     # Property type breakdown
@@ -2127,7 +2127,7 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
     tomorrow_d = (date.today() + timedelta(days=1)).isoformat()
     followups_upcoming = await db.leads.count_documents({
         "follow_up_date": {"$gte": today_d, "$lte": tomorrow_d},
-        "stage": {"$nin": ["converted", "lost"]},
+        "stage": {"$nin": ["converted", "key_handover", "lost"]},
     })
 
     # Rent / Leave-License agreements expiring in the next 30 days
@@ -2232,7 +2232,7 @@ async def reports_summary(user: dict = Depends(require_role("super_admin", "admi
     # Totals
     conversion = 0
     total_leads = await db.leads.count_documents({})
-    converted = await db.leads.count_documents({"stage": "converted"})
+    converted = await db.leads.count_documents({"stage": {"$in": ["converted", "key_handover"]}})
     if total_leads:
         conversion = round((converted / total_leads) * 100, 1)
 
@@ -2358,7 +2358,7 @@ async def staff_reports(
         followups = await db.leads.count_documents({
             "assigned_to": uid,
             "follow_up_date": {"$gte": today_iso_d},
-            "stage": {"$nin": ["converted", "lost"]},
+            "stage": {"$nin": ["converted", "key_handover", "lost"]},
             "deleted_at": {"$exists": False},
         })
         # site visits (an activity metric)
@@ -3258,7 +3258,7 @@ async def leaderboard(user: dict = Depends(get_current_user)):
         {"$group": {
             "_id": {"id": "$assigned_to", "name": "$assigned_to_name"},
             "total_leads": {"$sum": 1},
-            "converted": {"$sum": {"$cond": [{"$eq": ["$stage", "converted"]}, 1, 0]}},
+            "converted": {"$sum": {"$cond": [{"$in": ["$stage", ["converted", "key_handover"]]}, 1, 0]}},
             "site_visits": {"$sum": {"$cond": [{"$eq": ["$stage", "site_visit"]}, 1, 0]}},
         }},
         {"$sort": {"converted": -1, "total_leads": -1}},
@@ -3294,7 +3294,7 @@ async def smart_alerts(user: dict = Depends(get_current_user)):
         if len(anni) >= 10 and anni[5:10] == today:
             anniversaries.append({"id": str(l["_id"]), "name": l.get("name"), "phone": l.get("phone"), "lead_code": l.get("lead_code", "")})
 
-    stale_q = {**q_lead, "stage": {"$nin": ["converted", "lost"]}, "$or": [
+    stale_q = {**q_lead, "stage": {"$nin": ["converted", "key_handover", "lost"]}, "$or": [
         {"updated_at": {"$lt": yesterday_iso}},
         {"updated_at": {"$exists": False}, "created_at": {"$lt": yesterday_iso}},
     ]}
@@ -3335,7 +3335,7 @@ async def monthly_sales_report(months: int = 6, user: dict = Depends(require_rol
         end = datetime(ny, nm, 1, tzinfo=timezone.utc)
         count = await db.leads.count_documents({
             "deleted_at": {"$exists": False},
-            "stage": "converted",
+            "stage": {"$in": ["converted", "key_handover"]},
             "updated_at": {"$gte": start.isoformat(), "$lt": end.isoformat()},
         })
         result.append({"month": start.strftime("%b %Y"), "converted": count})
@@ -3455,6 +3455,127 @@ async def get_lead_detail(lid: str, user: dict = Depends(get_current_user)):
         "timeline": await db.lead_timeline.count_documents({"lead_id": lid}),
     }
     return d
+
+
+# ==========================================================================
+# 10-STAGE PROPERTY PURCHASE JOURNEY
+# ==========================================================================
+
+JOURNEY_STAGES = [
+    "new", "contacted", "follow_up", "site_visit", "booking",
+    "sale_agreement", "loan_documentation", "loan_sanction",
+    "loan_disbursement", "key_handover",
+]
+JOURNEY_LABEL = {
+    "new": "New Lead",
+    "contacted": "Contacted",
+    "follow_up": "Follow-up",
+    "site_visit": "Site Visit",
+    "booking": "Booking",
+    "sale_agreement": "Sale Agreement",
+    "loan_documentation": "Loan Documentation",
+    "loan_sanction": "Loan Sanction",
+    "loan_disbursement": "Loan Disbursement",
+    "key_handover": "Key Handover",
+    "lost": "Lost",
+}
+
+
+class JourneyAdvanceIn(BaseModel):
+    to: str
+    note: Optional[str] = ""
+
+
+@api.get("/journey/stages")
+async def journey_stages_meta(user: dict = Depends(get_current_user)):
+    return {"stages": JOURNEY_STAGES, "labels": JOURNEY_LABEL}
+
+
+@api.post("/leads/{lid}/advance-journey")
+async def advance_journey(lid: str, p: JourneyAdvanceIn, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(lid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    doc = await db.leads.find_one({"_id": oid})
+    if not doc:
+        raise HTTPException(404, "Not found")
+    if user["role"] == "sales_executive" and doc.get("assigned_to") != user["id"]:
+        raise HTTPException(403, "Forbidden")
+    current = doc.get("stage", "new")
+    target = p.to
+    if target not in JOURNEY_STAGES and target != "lost":
+        raise HTTPException(400, "Invalid target stage")
+    if target != "lost" and current in JOURNEY_STAGES and target in JOURNEY_STAGES:
+        if JOURNEY_STAGES.index(target) <= JOURNEY_STAGES.index(current):
+            raise HTTPException(400, f"Journey is forward-only. Cannot go back from '{JOURNEY_LABEL.get(current)}' to '{JOURNEY_LABEL.get(target)}'.")
+    hist = doc.get("journey_history", []) or []
+    hist.append({
+        "from": current,
+        "to": target,
+        "note": (p.note or "").strip(),
+        "at": now_iso(),
+        "by": user["id"],
+        "by_name": user.get("name", ""),
+    })
+    await db.leads.update_one({"_id": oid}, {"$set": {
+        "stage": target,
+        "journey_history": hist,
+        "updated_at": now_iso(),
+    }})
+    await _log_timeline(
+        lid, "status",
+        f"Journey: {JOURNEY_LABEL.get(current, current)} \u2192 {JOURNEY_LABEL.get(target, target)}",
+        detail=(p.note or ""), user=user,
+    )
+    return {"ok": True, "stage": target, "journey_history": hist}
+
+
+@api.get("/leads/{lid}/journey")
+async def get_lead_journey(lid: str, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(lid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    doc = await db.leads.find_one({"_id": oid})
+    if not doc:
+        raise HTTPException(404, "Not found")
+    if user["role"] == "sales_executive" and doc.get("assigned_to") != user["id"]:
+        raise HTTPException(403, "Forbidden")
+    current = doc.get("stage", "new")
+    is_lost = current == "lost"
+    current_idx = -1 if is_lost else (JOURNEY_STAGES.index(current) if current in JOURNEY_STAGES else 0)
+    hist = doc.get("journey_history", []) or []
+    reached = {}
+    for h in hist:
+        reached[h["to"]] = h
+    reached.setdefault("new", {"at": doc.get("created_at"), "by_name": doc.get("created_by_name", ""), "note": "Lead created"})
+    steps = []
+    for i, s in enumerate(JOURNEY_STAGES):
+        r = reached.get(s)
+        if is_lost:
+            status = "completed" if r else "pending"
+        elif i < current_idx:
+            status = "completed"
+        elif i == current_idx:
+            status = "current"
+        else:
+            status = "pending"
+        steps.append({
+            "key": s,
+            "label": JOURNEY_LABEL[s],
+            "status": status,
+            "at": r.get("at") if r else None,
+            "by_name": r.get("by_name") if r else None,
+            "note": r.get("note") if r else None,
+        })
+    return {
+        "current_stage": current,
+        "is_lost": is_lost,
+        "progress_pct": 0 if is_lost else round(((current_idx + 1) / len(JOURNEY_STAGES)) * 100),
+        "steps": steps,
+    }
+
 
 
 

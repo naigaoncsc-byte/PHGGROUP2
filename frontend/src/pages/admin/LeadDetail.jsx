@@ -11,6 +11,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { ArrowLeft, Phone, MessageSquare, Mail, MapPin, Plus, Calendar as CalendarIcon, Activity, User, ExternalLink, CheckCircle2, Trash2, FileText, Cake, Heart } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import DatePicker from "@/components/DatePicker";
+import LeadJourney from "@/components/LeadJourney";
 
 const PRIORITIES = ["High", "Medium", "Low"];
 const PRIORITY_STYLE = {
@@ -153,6 +154,7 @@ export default function AdminLeadDetail() {
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList data-testid="lead-tabs">
           <TabsTrigger value="overview" data-testid="tab-overview">Overview</TabsTrigger>
+          <TabsTrigger value="journey" data-testid="tab-journey">Journey</TabsTrigger>
           <TabsTrigger value="follow-ups" data-testid="tab-follow-ups">Follow-ups ({followUps.length})</TabsTrigger>
           <TabsTrigger value="visits" data-testid="tab-visits">Site Visits ({siteVisits.length})</TabsTrigger>
           <TabsTrigger value="comms" data-testid="tab-comms">Comms ({comms.length})</TabsTrigger>
@@ -183,10 +185,14 @@ export default function AdminLeadDetail() {
           </div>
         </TabsContent>
 
+        <TabsContent value="journey" className="mt-6">
+          <LeadJourney leadId={id} onAdvanced={loadAll} />
+        </TabsContent>
+
+
         <TabsContent value="follow-ups" className="mt-6">
           <div className="flex justify-between items-center mb-3">
-            <div className="font-semibold">All follow-ups</div>
-            <Button size="sm" onClick={() => setFuOpen(true)} className="bg-brand text-white hover:bg-brand-600" data-testid="add-followup-btn"><Plus size={12} className="mr-1" />Follow-up</Button>
+            <div className="font-semibold">All follow-ups</div>            <Button size="sm" onClick={() => setFuOpen(true)} className="bg-brand text-white hover:bg-brand-600" data-testid="add-followup-btn"><Plus size={12} className="mr-1" />Follow-up</Button>
           </div>
           {followUps.length === 0 ? <Empty text="No follow-ups yet." /> :
             <div className="space-y-2">

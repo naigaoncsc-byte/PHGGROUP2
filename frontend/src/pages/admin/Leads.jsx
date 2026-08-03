@@ -16,7 +16,7 @@ import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 import CallHistoryDialog from "@/components/CallHistoryDialog";
 
 const EMPTY = { name: "", email: "", phone: "", source: "manual", interest: "", deal_type: "sale", property_nature: "new", stage: "new", temperature: "warm", notes: "", follow_up_date: "", assigned_to: "", assigned_to_name: "", dob: "", anniversary_date: "", city: "", property_type: "" };
-const STAGES = ["new", "contacted", "qualified", "site_visit", "negotiation", "converted", "lost"];
+const STAGES = ["new", "contacted", "follow_up", "site_visit", "booking", "sale_agreement", "loan_documentation", "loan_sanction", "loan_disbursement", "key_handover", "lost"];
 const SOURCES = ["website", "manual", "facebook", "meta", "instagram", "whatsapp", "email"];
 const TEMPS = ["cold", "warm", "hot"];
 const TEMP_STYLE = {
