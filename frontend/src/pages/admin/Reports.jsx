@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { api, formatCurrency, BACKEND_URL } from "@/lib/api";
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, BarChart, Bar, PieChart, Pie, Cell, Legend } from "recharts";
 import { Download, TrendingUp, Users, IndianRupee, Building2, Briefcase, ShieldAlert, UserCheck, FileSpreadsheet, Upload, DatabaseBackup } from "lucide-react";
@@ -47,13 +48,26 @@ export default function AdminReports() {
   const [customerImportOpen, setCustomerImportOpen] = useState(false);
   const [monthlySales, setMonthlySales] = useState([]);
   const [missedFu, setMissedFu] = useState([]);
+  const [leadsReport, setLeadsReport] = useState([]);
+  const [leadFilter, setLeadFilter] = useState({ stage: "all", source: "all", assigned_to: "all" });
+  const [assignees, setAssignees] = useState([]);
 
   useEffect(() => {
     if (!allowed) return;
     api.get("/reports/summary").then((x) => setR(x.data)).catch(() => setR(false));
     api.get("/reports/monthly-sales", { params: { months: 6 } }).then((x) => setMonthlySales(x.data || [])).catch(() => setMonthlySales([]));
     api.get("/reports/missed-followups").then((x) => setMissedFu(x.data || [])).catch(() => setMissedFu([]));
+    api.get("/staff/eligible-for-leads").then((x) => setAssignees(x.data.items || [])).catch(() => setAssignees([]));
   }, [allowed]);
+
+  useEffect(() => {
+    if (!allowed) return;
+    const params = {};
+    if (leadFilter.stage !== "all") params.stage = leadFilter.stage;
+    if (leadFilter.source !== "all") params.source = leadFilter.source;
+    if (leadFilter.assigned_to !== "all") params.assigned_to = leadFilter.assigned_to;
+    api.get("/reports/leads", { params }).then((x) => setLeadsReport(x.data || [])).catch(() => setLeadsReport([]));
+  }, [allowed, leadFilter]);
 
   useEffect(() => {
     if (!allowed) return;
@@ -470,6 +484,116 @@ export default function AdminReports() {
               ))}
             </ul>
           )}
+        </div>
+      </div>
+
+      {/* ---------- Lead-wise Report ---------- */}
+      <div className="rounded-xl border border-border bg-card p-4 md:p-6 mt-6" data-testid="lead-wise-report">
+        <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
+          <div>
+            <div className="text-[10px] uppercase tracking-[0.24em] text-brand mb-1">CRM Analytics</div>
+            <div className="font-display text-xl">Lead-wise report <span className="text-xs bg-brand-50 text-brand px-2 py-0.5 rounded ml-1">{leadsReport.length}</span></div>
+            <p className="text-xs text-muted-foreground mt-1">Per-lead activity — follow-ups, site visits, comms, aging, last activity.</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Select value={leadFilter.stage} onValueChange={(v) => setLeadFilter({ ...leadFilter, stage: v })}>
+              <SelectTrigger className="w-36" data-testid="lr-stage-filter"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All stages</SelectItem>
+                {["new","contacted","qualified","site_visit","negotiation","converted","lost"].map(s => <SelectItem key={s} value={s}>{s.replace("_"," ")}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={leadFilter.source} onValueChange={(v) => setLeadFilter({ ...leadFilter, source: v })}>
+              <SelectTrigger className="w-36" data-testid="lr-source-filter"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All sources</SelectItem>
+                {["website","manual","facebook","meta","instagram","whatsapp","email"].map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={leadFilter.assigned_to} onValueChange={(v) => setLeadFilter({ ...leadFilter, assigned_to: v })}>
+              <SelectTrigger className="w-40" data-testid="lr-staff-filter"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All staff</SelectItem>
+                {assignees.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const rows = [["Code","Name","Phone","Stage","Temp","Source","Deal","Assigned","Age (d)","FU total","FU pending","FU overdue","Site visits","SVs done","Comms","Last activity"]];
+                leadsReport.forEach(l => rows.push([l.lead_code, l.name, l.phone, l.stage, l.temperature, l.source, l.deal_type, l.assigned_to_name, l.aging_days, l.follow_ups, l.follow_ups_pending, l.follow_ups_overdue, l.site_visits, l.site_visits_done, l.communications, l.last_activity_title || ""]));
+                exportCSV(rows, "lead-wise-report.csv");
+              }}
+              data-testid="lr-export-btn"
+            >
+              <Download size={12} className="mr-1" />Export CSV
+            </Button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[1100px]">
+            <thead className="text-[10px] uppercase tracking-widest text-muted-foreground bg-muted/50">
+              <tr>
+                <th className="text-left px-3 py-2">Code</th>
+                <th className="text-left px-3 py-2">Lead</th>
+                <th className="text-left px-3 py-2">Stage</th>
+                <th className="text-left px-3 py-2">Source</th>
+                <th className="text-left px-3 py-2">Assigned</th>
+                <th className="text-right px-3 py-2">Age</th>
+                <th className="text-right px-3 py-2" title="Follow-ups: total / pending / overdue">FU (T/P/O)</th>
+                <th className="text-right px-3 py-2" title="Site visits: total / completed">SV (T/C)</th>
+                <th className="text-right px-3 py-2">Comms</th>
+                <th className="text-left px-3 py-2">Last activity</th>
+              </tr>
+            </thead>
+            <tbody>
+              {leadsReport.length === 0 && (
+                <tr><td colSpan={10} className="text-center py-12 text-muted-foreground">No leads match these filters.</td></tr>
+              )}
+              {leadsReport.map((l) => {
+                const stageCls = {
+                  new: "bg-sky-100 text-sky-700",
+                  contacted: "bg-amber-100 text-amber-800",
+                  qualified: "bg-purple-100 text-purple-800",
+                  site_visit: "bg-brand-50 text-brand",
+                  negotiation: "bg-orange-100 text-orange-800",
+                  converted: "bg-emerald-100 text-emerald-800",
+                  lost: "bg-red-100 text-red-700",
+                }[l.stage] || "bg-muted text-foreground";
+                return (
+                  <tr key={l.id} className="border-t border-border hover:bg-muted/30" data-testid={`lr-row-${l.id}`}>
+                    <td className="px-3 py-2 font-mono text-xs">
+                      <Link to={`/admin/leads/${l.id}`} className="text-brand hover:underline">{l.lead_code || "—"}</Link>
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="font-medium">{l.name}</div>
+                      <div className="text-[10px] text-muted-foreground">{l.phone}</div>
+                    </td>
+                    <td className="px-3 py-2"><span className={`text-[10px] uppercase tracking-widest px-1.5 py-0.5 rounded ${stageCls}`}>{l.stage}</span></td>
+                    <td className="px-3 py-2 text-xs text-muted-foreground">{l.source}</td>
+                    <td className="px-3 py-2 text-xs">{l.assigned_to_name}</td>
+                    <td className="px-3 py-2 text-right font-medium">{l.aging_days}d</td>
+                    <td className="px-3 py-2 text-right text-xs">
+                      <span className="font-medium">{l.follow_ups}</span>
+                      <span className="text-muted-foreground"> / {l.follow_ups_pending}</span>
+                      {l.follow_ups_overdue > 0 && <span className="text-red-600 font-semibold"> / {l.follow_ups_overdue}</span>}
+                    </td>
+                    <td className="px-3 py-2 text-right text-xs">
+                      <span className="font-medium">{l.site_visits}</span>
+                      <span className="text-muted-foreground"> / {l.site_visits_done}</span>
+                    </td>
+                    <td className="px-3 py-2 text-right text-xs">{l.communications}</td>
+                    <td className="px-3 py-2 text-xs text-muted-foreground truncate max-w-[220px]">
+                      {l.last_activity_title || <span className="italic">no activity</span>}
+                      {l.last_activity_at && <div className="text-[9px]">{new Date(l.last_activity_at).toLocaleDateString()}</div>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       </div>
 

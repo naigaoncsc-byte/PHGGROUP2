@@ -3290,6 +3290,71 @@ async def missed_followups_report(user: dict = Depends(get_current_user)):
     return result
 
 
+@api.get("/reports/leads")
+async def leads_wise_report(
+    stage: Optional[str] = None,
+    source: Optional[str] = None,
+    assigned_to: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "team_leader", "hr", "accountant")),
+):
+    """Detailed per-lead report with follow-up / site-visit / comm counts + last activity."""
+    q = {"deleted_at": {"$exists": False}}
+    if stage and stage != "all":
+        q["stage"] = stage
+    if source and source != "all":
+        q["source"] = source
+    if assigned_to and assigned_to != "all":
+        q["assigned_to"] = assigned_to
+    if start_date or end_date:
+        rng = {}
+        if start_date: rng["$gte"] = start_date
+        if end_date: rng["$lte"] = end_date + "T23:59:59.999Z"
+        q["created_at"] = rng
+    docs = await db.leads.find(q).sort("created_at", -1).limit(1000).to_list(1000)
+    now_utc = datetime.now(timezone.utc)
+    result = []
+    for d in docs:
+        lid = str(d["_id"])
+        try:
+            created = datetime.fromisoformat(d["created_at"].replace("Z", "+00:00"))
+            aging = max(0, (now_utc - created).days)
+        except Exception:
+            aging = 0
+        fu_total = await db.follow_ups.count_documents({"lead_id": lid})
+        fu_pending = await db.follow_ups.count_documents({"lead_id": lid, "status": {"$ne": "done"}})
+        fu_overdue = await db.follow_ups.count_documents({"lead_id": lid, "status": {"$ne": "done"}, "due_date": {"$lt": now_utc.date().isoformat()}})
+        sv = await db.site_visits.count_documents({"lead_id": lid})
+        sv_done = await db.site_visits.count_documents({"lead_id": lid, "status": "completed"})
+        comms = await db.lead_communications.count_documents({"lead_id": lid})
+        last_activity = await db.lead_timeline.find_one({"lead_id": lid}, sort=[("at", -1)])
+        result.append({
+            "id": lid,
+            "lead_code": d.get("lead_code", ""),
+            "name": d.get("name"),
+            "phone": d.get("phone"),
+            "email": d.get("email"),
+            "stage": d.get("stage"),
+            "temperature": d.get("temperature", "warm"),
+            "source": d.get("source"),
+            "deal_type": d.get("deal_type", "sale"),
+            "property_nature": d.get("property_nature", ""),
+            "assigned_to_name": d.get("assigned_to_name") or "Unassigned",
+            "created_at": d.get("created_at"),
+            "aging_days": aging,
+            "follow_ups": fu_total,
+            "follow_ups_pending": fu_pending,
+            "follow_ups_overdue": fu_overdue,
+            "site_visits": sv,
+            "site_visits_done": sv_done,
+            "communications": comms,
+            "last_activity_at": last_activity.get("at") if last_activity else None,
+            "last_activity_title": last_activity.get("title") if last_activity else None,
+        })
+    return result
+
+
 @api.get("/leads/{lid}/detail")
 async def get_lead_detail(lid: str, user: dict = Depends(get_current_user)):
     try:
