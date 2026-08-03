@@ -30,6 +30,7 @@ import AdminNotes from "@/pages/admin/Notes";
 import AdminLeadDetail from "@/pages/admin/LeadDetail";
 import AdminFollowUps from "@/pages/admin/FollowUps";
 import AdminSiteVisits from "@/pages/admin/SiteVisits";
+import AdminAttendance from "@/pages/admin/Attendance";
 import Settings from "@/pages/admin/Settings";
 
 export default function App() {
@@ -57,6 +58,7 @@ export default function App() {
               <Route path="leads/:id" element={<AdminLeadDetail />} />
               <Route path="follow-ups" element={<AdminFollowUps />} />
               <Route path="site-visits" element={<AdminSiteVisits />} />
+              <Route path="attendance" element={<AdminAttendance />} />
               <Route path="customers" element={<Customers />} />
               <Route path="staff" element={<Staff />} />
               <Route path="reports" element={<AdminReports />} />

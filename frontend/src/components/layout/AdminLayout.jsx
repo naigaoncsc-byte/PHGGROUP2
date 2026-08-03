@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { api } from "@/lib/api";
-import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, Bell, CalendarDays, Menu, ListChecks, CheckCircle2, Video, StickyNote, Flag, MapPin } from "lucide-react";
+import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, Bell, CalendarDays, Menu, ListChecks, CheckCircle2, Video, StickyNote, Flag, MapPin, CalendarCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 
@@ -19,6 +19,7 @@ const baseNav = [
   { to: "/admin/notes", label: "Notes", icon: StickyNote },
   { to: "/admin/customers", label: "Customers", icon: UserCircle2 },
   { to: "/admin/staff", label: "Staff", icon: Briefcase },
+  { to: "/admin/attendance", label: "Attendance", icon: CalendarCheck },
   { to: "/admin/reports", label: "Reports", icon: BarChart3 },
   { to: "/admin/legal", label: "Legal", icon: Scale },
   { to: "/admin/whatsapp-templates", label: "WhatsApp", icon: MessageSquareText },

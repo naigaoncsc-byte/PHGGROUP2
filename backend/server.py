@@ -343,6 +343,28 @@ async def login(payload: LoginIn, response: Response, request: Request):
         raise HTTPException(401, "Invalid credentials")
     await db.login_attempts.delete_one({"identifier": ident})
     uid = str(user["_id"])
+    # Auto-mark attendance = present (only if no manual entry exists for today)
+    try:
+        today = datetime.now(timezone.utc).date().isoformat()
+        existing = await db.attendance.find_one({"staff_id": uid, "date": today})
+        if not existing:
+            await db.attendance.insert_one({
+                "staff_id": uid,
+                "staff_name": user.get("name", ""),
+                "staff_email": email,
+                "staff_role": user.get("role", ""),
+                "staff_branch": user.get("branch", ""),
+                "date": today,
+                "status": "present",
+                "reason": "",
+                "marked_by": uid,
+                "marked_by_name": user.get("name", ""),
+                "source": "auto_login",
+                "created_at": now_iso(),
+                "updated_at": now_iso(),
+            })
+    except Exception as e:
+        logger.warning(f"Auto-attendance failed: {e}")
     set_auth_cookies(response, create_access_token(uid, email, user["role"]), create_refresh_token(uid))
     return {"id": uid, "email": email, "name": user["name"], "role": user["role"], "phone": user.get("phone"), "branch": user.get("branch"), "created_at": user.get("created_at")}
 
@@ -2916,6 +2938,8 @@ async def startup():
     await db.site_visits.create_index([("lead_id", 1), ("visit_date", 1)])
     await db.lead_communications.create_index([("lead_id", 1), ("at", -1)])
     await db.lead_timeline.create_index([("lead_id", 1), ("at", -1)])
+    await db.attendance.create_index([("staff_id", 1), ("date", -1)])
+    await db.attendance.create_index("date")
     await seed_admin()
     await seed_demo_properties()
     await seed_wa_templates()
@@ -3381,6 +3405,337 @@ async def get_lead_detail(lid: str, user: dict = Depends(get_current_user)):
     return d
 
 
+
+
+
+# ==========================================================================
+# STAFF ATTENDANCE MODULE (Feb 2026)
+# ==========================================================================
+
+class AttendanceIn(BaseModel):
+    staff_id: str
+    date: str  # YYYY-MM-DD
+    status: Literal["present", "absent"] = "present"
+    reason: Optional[str] = ""
+
+
+class AttendanceStatusIn(BaseModel):
+    status: Literal["present", "absent"]
+    reason: Optional[str] = ""
+
+
+ATTENDANCE_ADMIN_ROLES = ("super_admin", "admin", "manager", "hr")
+
+
+async def _collect_staff_pool():
+    """Return combined pool of users + staff (dedup by email) for attendance sheet."""
+    pool = {}
+    for u in await db.users.find({"role": {"$nin": ["customer"]}}).to_list(1000):
+        pool[str(u["_id"])] = {
+            "id": str(u["_id"]),
+            "name": u.get("name") or u.get("email", "—"),
+            "email": u.get("email"),
+            "role": u.get("role"),
+            "branch": u.get("branch") or "",
+        }
+    for s in await db.staff.find({}).to_list(1000):
+        sid = str(s["_id"])
+        if any(p.get("email") == s.get("email") for p in pool.values()):
+            continue
+        pool[sid] = {
+            "id": sid,
+            "name": s.get("name", "—"),
+            "email": s.get("email"),
+            "role": s.get("role"),
+            "branch": s.get("branch") or "",
+        }
+    return pool
+
+
+@api.get("/attendance")
+async def list_attendance(
+    date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    staff_id: Optional[str] = None,
+    user: dict = Depends(require_role(*ATTENDANCE_ADMIN_ROLES)),
+):
+    """List attendance records. If `date` given, returns one row per staff for that date
+    (with status="not_marked" for those without any record)."""
+    q = {}
+    if staff_id and staff_id != "all":
+        q["staff_id"] = staff_id
+    if date:
+        q["date"] = date
+    elif start_date or end_date:
+        rng = {}
+        if start_date: rng["$gte"] = start_date
+        if end_date: rng["$lte"] = end_date
+        q["date"] = rng
+    docs = await db.attendance.find(q).sort([("date", -1), ("staff_name", 1)]).limit(5000).to_list(5000)
+    marked_out = [doc_to_out(d) for d in docs]
+
+    # When a single date is queried, include unmarked staff too
+    if date:
+        pool = await _collect_staff_pool()
+        marked_ids = {d.get("staff_id") for d in marked_out}
+        for sid, s in pool.items():
+            if sid in marked_ids:
+                continue
+            if staff_id and staff_id != "all" and staff_id != sid:
+                continue
+            marked_out.append({
+                "id": f"virtual-{sid}",
+                "staff_id": sid,
+                "staff_name": s["name"],
+                "staff_email": s.get("email", ""),
+                "staff_role": s.get("role", ""),
+                "staff_branch": s.get("branch", ""),
+                "date": date,
+                "status": "not_marked",
+                "reason": "",
+                "source": "",
+            })
+    return marked_out
+
+
+@api.post("/attendance")
+async def upsert_attendance(
+    payload: AttendanceIn,
+    user: dict = Depends(require_role(*ATTENDANCE_ADMIN_ROLES)),
+):
+    """Mark a single staff for a single date (idempotent upsert)."""
+    if payload.status == "absent" and not (payload.reason or "").strip():
+        raise HTTPException(400, "Reason required when marking absent")
+    # Resolve staff details
+    staff = None
+    try:
+        staff = await db.users.find_one({"_id": ObjectId(payload.staff_id)})
+    except Exception:
+        pass
+    if not staff:
+        try:
+            staff = await db.staff.find_one({"_id": ObjectId(payload.staff_id)})
+        except Exception:
+            pass
+    if not staff:
+        raise HTTPException(404, "Staff not found")
+    doc = {
+        "staff_id": payload.staff_id,
+        "staff_name": staff.get("name", ""),
+        "staff_email": staff.get("email", ""),
+        "staff_role": staff.get("role", ""),
+        "staff_branch": staff.get("branch", "") or "",
+        "date": payload.date,
+        "status": payload.status,
+        "reason": (payload.reason or "").strip(),
+        "marked_by": user["id"],
+        "marked_by_name": user.get("name", ""),
+        "source": "manual",
+        "updated_at": now_iso(),
+    }
+    existing = await db.attendance.find_one({"staff_id": payload.staff_id, "date": payload.date})
+    if existing:
+        await db.attendance.update_one({"_id": existing["_id"]}, {"$set": doc})
+        return {**doc, "id": str(existing["_id"])}
+    doc["created_at"] = now_iso()
+    res = await db.attendance.insert_one(doc)
+    doc.pop("_id", None)
+    return {**doc, "id": str(res.inserted_id)}
+
+
+@api.patch("/attendance/{aid}")
+async def update_attendance(
+    aid: str,
+    payload: AttendanceStatusIn,
+    user: dict = Depends(require_role(*ATTENDANCE_ADMIN_ROLES)),
+):
+    if payload.status == "absent" and not (payload.reason or "").strip():
+        raise HTTPException(400, "Reason required when marking absent")
+    try:
+        oid = ObjectId(aid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    r = await db.attendance.update_one(
+        {"_id": oid},
+        {"$set": {
+            "status": payload.status,
+            "reason": (payload.reason or "").strip(),
+            "marked_by": user["id"],
+            "marked_by_name": user.get("name", ""),
+            "source": "manual",
+            "updated_at": now_iso(),
+        }},
+    )
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+@api.delete("/attendance/{aid}")
+async def delete_attendance(aid: str, user: dict = Depends(require_role("super_admin", "admin", "hr"))):
+    try:
+        oid = ObjectId(aid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    await db.attendance.delete_one({"_id": oid})
+    return {"ok": True}
+
+
+@api.get("/attendance/export.xlsx")
+async def export_attendance_excel(
+    date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    user: dict = Depends(require_role(*ATTENDANCE_ADMIN_ROLES)),
+):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    q = {}
+    if date:
+        q["date"] = date
+    elif start_date or end_date:
+        rng = {}
+        if start_date: rng["$gte"] = start_date
+        if end_date: rng["$lte"] = end_date
+        q["date"] = rng
+    docs = await db.attendance.find(q).sort([("date", -1), ("staff_name", 1)]).to_list(10000)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Attendance"
+    headers = ["Date", "Staff", "Email", "Role", "Branch", "Status", "Reason", "Source", "Marked by"]
+    ws.append(headers)
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", fgColor="0F4C81")
+    for cell in ws[1]:
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="left")
+    for d in docs:
+        ws.append([
+            d.get("date", ""),
+            d.get("staff_name", ""),
+            d.get("staff_email", ""),
+            d.get("staff_role", ""),
+            d.get("staff_branch", ""),
+            d.get("status", ""),
+            d.get("reason", ""),
+            d.get("source", ""),
+            d.get("marked_by_name", ""),
+        ])
+    # Column widths
+    for col_idx, width in enumerate([12, 22, 28, 16, 16, 10, 40, 14, 20], start=1):
+        ws.column_dimensions[chr(64 + col_idx)].width = width
+    stream = io.BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+    label = date or f"{start_date or ''}_{end_date or ''}" or "all"
+    return StreamingResponse(
+        stream,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="attendance_{label}.xlsx"'},
+    )
+
+
+@api.get("/attendance/export.pdf")
+async def export_attendance_pdf(
+    date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    user: dict = Depends(require_role(*ATTENDANCE_ADMIN_ROLES)),
+):
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+    from reportlab.lib.units import mm
+    q = {}
+    if date:
+        q["date"] = date
+    elif start_date or end_date:
+        rng = {}
+        if start_date: rng["$gte"] = start_date
+        if end_date: rng["$lte"] = end_date
+        q["date"] = rng
+    docs = await db.attendance.find(q).sort([("date", -1), ("staff_name", 1)]).to_list(10000)
+    stream = io.BytesIO()
+    doc = SimpleDocTemplate(stream, pagesize=landscape(A4), leftMargin=12*mm, rightMargin=12*mm, topMargin=12*mm, bottomMargin=12*mm)
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle("t", parent=styles["Title"], fontSize=16, textColor=colors.HexColor("#0F4C81"))
+    sub_style = ParagraphStyle("s", parent=styles["Normal"], fontSize=9, textColor=colors.grey)
+    label = date if date else f"{start_date or '…'} → {end_date or '…'}"
+    elements = [
+        Paragraph("Staff Attendance Report", title_style),
+        Paragraph(f"Property Hubs Group · Period: {label} · Generated: {datetime.now(timezone.utc).strftime('%d-%b-%Y %H:%M UTC')}", sub_style),
+        Spacer(1, 8),
+    ]
+    header = ["Date", "Staff", "Role", "Branch", "Status", "Reason", "Marked by"]
+    data = [header]
+    for d in docs:
+        data.append([
+            d.get("date", ""),
+            d.get("staff_name", "")[:24],
+            d.get("staff_role", "")[:12],
+            (d.get("staff_branch", "") or "")[:12],
+            d.get("status", ""),
+            (d.get("reason", "") or "")[:60],
+            (d.get("marked_by_name", "") or "")[:18],
+        ])
+    if len(data) == 1:
+        data.append(["—", "No attendance records for this period", "", "", "", "", ""])
+    table = Table(data, repeatRows=1, colWidths=[22*mm, 45*mm, 25*mm, 25*mm, 20*mm, 85*mm, 35*mm])
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0F4C81")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
+        ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#cbd5e1")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+    ]))
+    elements.append(table)
+    doc.build(elements)
+    stream.seek(0)
+    fname = date or f"{start_date or ''}_{end_date or ''}" or "all"
+    return StreamingResponse(
+        stream,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="attendance_{fname}.pdf"'},
+    )
+
+
+@api.get("/attendance/summary")
+async def attendance_summary(
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    user: dict = Depends(require_role(*ATTENDANCE_ADMIN_ROLES)),
+):
+    """Per-staff summary of present/absent day counts within a date range."""
+    q = {}
+    if start_date or end_date:
+        rng = {}
+        if start_date: rng["$gte"] = start_date
+        if end_date: rng["$lte"] = end_date
+        q["date"] = rng
+    pipeline = [
+        {"$match": q},
+        {"$group": {
+            "_id": {"staff_id": "$staff_id", "name": "$staff_name", "role": "$staff_role", "branch": "$staff_branch"},
+            "present": {"$sum": {"$cond": [{"$eq": ["$status", "present"]}, 1, 0]}},
+            "absent": {"$sum": {"$cond": [{"$eq": ["$status", "absent"]}, 1, 0]}},
+        }},
+        {"$sort": {"present": -1}},
+    ]
+    rows = await db.attendance.aggregate(pipeline).to_list(1000)
+    return [{
+        "staff_id": r["_id"]["staff_id"],
+        "name": r["_id"].get("name") or "—",
+        "role": r["_id"].get("role") or "",
+        "branch": r["_id"].get("branch") or "",
+        "present": r.get("present", 0),
+        "absent": r.get("absent", 0),
+    } for r in rows]
 
 
 
