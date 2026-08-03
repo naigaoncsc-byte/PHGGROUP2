@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { api } from "@/lib/api";
-import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, Bell, CalendarDays, Menu, ListChecks, CheckCircle2, Video, StickyNote } from "lucide-react";
+import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, Bell, CalendarDays, Menu, ListChecks, CheckCircle2, Video, StickyNote, Flag, MapPin } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 
@@ -10,6 +10,8 @@ const baseNav = [
   { to: "/admin", label: "Dashboard", icon: LayoutDashboard, end: true },
   { to: "/admin/properties", label: "Properties", icon: Building2 },
   { to: "/admin/leads", label: "Leads", icon: Users },
+  { to: "/admin/follow-ups", label: "Follow-ups", icon: Flag },
+  { to: "/admin/site-visits", label: "Site Visits", icon: MapPin },
   { to: "/admin/calendar", label: "Calendar", icon: CalendarDays },
   { to: "/admin/tasks", label: "Tasks", icon: ListChecks },
   { to: "/admin/todos", label: "To-Do", icon: CheckCircle2 },

@@ -45,10 +45,14 @@ export default function AdminReports() {
   const [dateRange, setDateRange] = useState({ start: "", end: "" });
   const [leadImportOpen, setLeadImportOpen] = useState(false);
   const [customerImportOpen, setCustomerImportOpen] = useState(false);
+  const [monthlySales, setMonthlySales] = useState([]);
+  const [missedFu, setMissedFu] = useState([]);
 
   useEffect(() => {
     if (!allowed) return;
     api.get("/reports/summary").then((x) => setR(x.data)).catch(() => setR(false));
+    api.get("/reports/monthly-sales", { params: { months: 6 } }).then((x) => setMonthlySales(x.data || [])).catch(() => setMonthlySales([]));
+    api.get("/reports/missed-followups").then((x) => setMissedFu(x.data || [])).catch(() => setMissedFu([]));
   }, [allowed]);
 
   useEffect(() => {
@@ -426,6 +430,48 @@ export default function AdminReports() {
 
       <LeadImportDialog open={leadImportOpen} onOpenChange={setLeadImportOpen} onImported={() => {}} />
       <CustomerImportDialog open={customerImportOpen} onOpenChange={setCustomerImportOpen} onImported={() => {}} />
+
+      <div className="grid lg:grid-cols-3 gap-6 mt-6">
+        <div className="lg:col-span-2 rounded-xl border border-border bg-card p-4 md:p-6" data-testid="monthly-sales-chart">
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <div className="text-[10px] uppercase tracking-[0.24em] text-brand">Sales trend</div>
+              <div className="font-display text-lg">Monthly conversions (last 6 months)</div>
+            </div>
+          </div>
+          <div className="h-64">
+            {monthlySales.length > 0 ? (
+              <ResponsiveContainer>
+                <LineChart data={monthlySales}>
+                  <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
+                  <XAxis dataKey="month" fontSize={11} />
+                  <YAxis fontSize={11} />
+                  <Tooltip />
+                  <Line type="monotone" dataKey="converted" stroke="#0F4C81" strokeWidth={2.5} dot={{ r: 5, fill: "#D4AF37", strokeWidth: 2, stroke: "#0F4C81" }} />
+                </LineChart>
+              </ResponsiveContainer>
+            ) : <div className="text-sm text-muted-foreground grid place-items-center h-full">No data yet.</div>}
+          </div>
+        </div>
+        <div className="rounded-xl border-2 border-red-200 bg-red-50/40 p-4 md:p-6" data-testid="missed-followups-panel">
+          <div className="text-[10px] uppercase tracking-[0.24em] text-red-700 mb-1">Overdue</div>
+          <div className="font-display text-lg mb-3">Missed follow-ups <span className="text-xs bg-red-100 text-red-700 px-2 py-0.5 rounded ml-1">{missedFu.length}</span></div>
+          {missedFu.length === 0 ? (
+            <p className="text-xs text-muted-foreground">Nothing missed — great work!</p>
+          ) : (
+            <ul className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+              {missedFu.slice(0, 20).map((f) => (
+                <li key={f.id} className="text-xs bg-white rounded-md px-2 py-1.5" data-testid={`missed-fu-${f.id}`}>
+                  <div className="font-medium truncate">{f.title}</div>
+                  <div className="text-[10px] text-muted-foreground flex flex-wrap gap-1 mt-0.5">
+                    <span>{f.due_date}</span>·<span>{f.priority}</span>·<span className="text-brand">{f.lead_code || f.lead_name}</span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
 
     </div>
   );

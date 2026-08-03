@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, formatCurrency } from "@/lib/api";
-import { Building2, Users, UserCircle2, TrendingUp, Briefcase, ArrowUpRight, CalendarClock, IndianRupee, BellRing, Phone, FileClock, ScrollText, ListChecks, Video, MapPin, ArrowRight } from "lucide-react";
+import { Building2, Users, UserCircle2, TrendingUp, Briefcase, ArrowUpRight, CalendarClock, IndianRupee, BellRing, Phone, FileClock, ScrollText, ListChecks, Video, MapPin, ArrowRight, Cake, Heart, AlertTriangle, Trophy } from "lucide-react";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell, CartesianGrid } from "recharts";
 import WhatsAppTemplateSender from "@/components/WhatsAppTemplateSender";
 import { Link } from "react-router-dom";
@@ -11,6 +11,8 @@ export default function Dashboard() {
   const [renewals, setRenewals] = useState([]);
   const [tasks, setTasks] = useState([]);
   const [meetings, setMeetings] = useState([]);
+  const [leaderboard, setLeaderboard] = useState([]);
+  const [smart, setSmart] = useState({ birthdays: [], anniversaries: [], escalations: [] });
   useEffect(() => {
     api.get("/dashboard/stats").then((r) => setS(r.data));
     api.get("/leads/reminders/upcoming", { params: { days: 1 } }).then((r) => setReminders(r.data)).catch(() => setReminders([]));
@@ -19,6 +21,8 @@ export default function Dashboard() {
       .catch(() => setRenewals([]));
     api.get("/tasks", { params: { status: "open" } }).then((r) => setTasks((r.data || []).slice(0, 5))).catch(() => setTasks([]));
     api.get("/schedules").then((r) => setMeetings((r.data?.meetings || []).slice(0, 5))).catch(() => setMeetings([]));
+    api.get("/dashboard/leaderboard").then((r) => setLeaderboard(r.data || [])).catch(() => setLeaderboard([]));
+    api.get("/dashboard/smart-alerts").then((r) => setSmart(r.data || { birthdays: [], anniversaries: [], escalations: [] })).catch(() => {});
   }, []);
   if (!s) return <div className="text-muted-foreground">Loading dashboard…</div>;
 
@@ -219,6 +223,74 @@ export default function Dashboard() {
         </div>
       </div>
 
+      {(smart.birthdays.length > 0 || smart.anniversaries.length > 0 || smart.escalations.length > 0) && (
+        <div className="grid lg:grid-cols-3 gap-4" data-testid="smart-alerts">
+          <AlertsCard
+            icon={Cake}
+            title="Birthdays today"
+            testid="alert-birthdays"
+            items={smart.birthdays}
+            tone="pink"
+            empty="No birthdays today"
+          />
+          <AlertsCard
+            icon={Heart}
+            title="Anniversaries today"
+            testid="alert-anniversaries"
+            items={smart.anniversaries}
+            tone="rose"
+            empty="No anniversaries today"
+          />
+          <AlertsCard
+            icon={AlertTriangle}
+            title="Stale > 24h"
+            testid="alert-escalations"
+            items={smart.escalations.slice(0, 5)}
+            tone="amber"
+            escalation
+            empty="All leads active"
+          />
+        </div>
+      )}
+
+      {leaderboard.length > 0 && (
+        <div className="rounded-xl border border-border bg-card p-4 md:p-6" data-testid="leaderboard-widget">
+          <div className="flex items-center gap-3 mb-3">
+            <div className="w-9 h-9 rounded-lg bg-gold text-brand-900 grid place-items-center"><Trophy size={16} /></div>
+            <div>
+              <div className="text-[10px] uppercase tracking-[0.24em] text-gold-dark">This month</div>
+              <div className="font-display text-lg">Top performers · leaderboard</div>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm min-w-[520px]">
+              <thead className="text-[10px] uppercase tracking-widest text-muted-foreground">
+                <tr>
+                  <th className="text-left px-2 py-2">#</th>
+                  <th className="text-left px-2 py-2">Staff</th>
+                  <th className="text-right px-2 py-2">Leads</th>
+                  <th className="text-right px-2 py-2">Site visits</th>
+                  <th className="text-right px-2 py-2">Converted</th>
+                  <th className="text-right px-2 py-2">Conv %</th>
+                </tr>
+              </thead>
+              <tbody>
+                {leaderboard.map((row, i) => (
+                  <tr key={row.user_id || i} className="border-t border-border" data-testid={`leaderboard-row-${i}`}>
+                    <td className="px-2 py-2 font-semibold">{i + 1}</td>
+                    <td className="px-2 py-2">{row.user_name}</td>
+                    <td className="px-2 py-2 text-right">{row.total_leads}</td>
+                    <td className="px-2 py-2 text-right">{row.site_visits}</td>
+                    <td className="px-2 py-2 text-right font-semibold text-emerald-700">{row.converted}</td>
+                    <td className="px-2 py-2 text-right">{row.conversion_pct}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       <div className="grid lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 rounded-xl border border-border bg-card p-6" data-testid="chart-pipeline">
           <div className="flex items-center justify-between mb-4">
@@ -294,6 +366,41 @@ export default function Dashboard() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+function AlertsCard({ icon: Icon, title, items, tone, empty, escalation, testid }) {
+  const toneCls = {
+    pink: "border-pink-200 bg-pink-50/40 text-pink-800",
+    rose: "border-rose-200 bg-rose-50/40 text-rose-800",
+    amber: "border-amber-300 bg-amber-50/40 text-amber-900",
+  }[tone] || "border-border bg-card";
+  return (
+    <div className={`rounded-xl border-2 p-4 ${toneCls}`} data-testid={testid}>
+      <div className="flex items-center gap-2 mb-3">
+        <Icon size={16} />
+        <div className="font-display text-lg">{title}</div>
+        <span className="ml-auto text-xs font-semibold">{items.length}</span>
+      </div>
+      {items.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{empty}</p>
+      ) : (
+        <ul className="space-y-1.5">
+          {items.map((it) => (
+            <li key={it.id} className="text-xs bg-white/70 rounded-md px-2 py-1.5 flex items-center gap-2" data-testid={`${testid}-item-${it.id}`}>
+              <Link to={`/admin/leads/${it.id}`} className="flex-1 min-w-0 truncate font-medium text-brand hover:underline">
+                {it.name} {it.lead_code && <span className="text-muted-foreground font-mono">· {it.lead_code}</span>}
+              </Link>
+              {escalation ? (
+                <span className="text-[10px] uppercase tracking-widest bg-amber-200 text-amber-900 px-1.5 py-0.5 rounded">{it.hours_stale}h</span>
+              ) : it.phone && (
+                <a href={`tel:${it.phone}`} className="hover:text-brand" aria-label="Call"><span className="text-[10px]">{it.phone}</span></a>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

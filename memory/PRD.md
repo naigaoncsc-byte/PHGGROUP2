@@ -33,6 +33,21 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 - **Notes** (`/admin/notes`): sticky-note UI, 6 colours, tag chips, pin-to-top, debounced search, per-user private
 - **Dashboard widgets**: "Open tasks" (top 5) + "Upcoming meetings" (top 5) with "View all" deep-links
 - Sidebar: 4 new entries (Tasks / To-Do / Meetings / Notes)
+
+### Feb 2026 (this fork — Lead Follow-up CRM Suite)
+- **Lead Detail** (`/admin/leads/:id`) with 5 tabs: Overview, Follow-ups, Site Visits, Comms, Timeline
+- **Auto Lead Code** (LD-1001+) via Mongo counter
+- **Duplicate Detection** by phone with force-create option
+- **Lead Aging Badges** (0-3 emerald, 4-7 sky, 8-15 amber, 16-30 orange, 30+ red)
+- **Bulk Actions** on leads: bulk-assign, bulk-status, bulk-message (broadcast to comm log)
+- **Follow-ups Module** (`/admin/follow-ups`) with scope tabs (Overdue/Today/Tomorrow/Upcoming/All)
+- **Site Visits Module** (`/admin/site-visits`) with auto-Google-Maps URL
+- **Communications Log** per lead (call/whatsapp/sms/email/note) with auto stage bump new→contacted
+- **Lead Timeline** (`/leads/{id}/timeline`) auto-logs create/status/assigned/followup/site_visit/comm/bulk
+- **Dashboard Leaderboard**: top staff by conversion this month
+- **Dashboard Smart Alerts**: birthdays today, anniversaries today, 24h stale escalations
+- **Reports**: Monthly conversions line chart (last 6 months) + Missed Follow-ups panel
+- Lead form fields added: `dob`, `anniversary_date`, `city`, `property_type`
 - Backend: `/api/tasks`, `/api/todos`, `/api/meetings`, `/api/notes`, `/api/productivity/summary`, `/api/schedules`
 - Suppressed ResizeObserver dev overlay pointer interception in `index.js`
 - Testing: iteration_17.json → 6/6 backend + 26/26 frontend PASSED

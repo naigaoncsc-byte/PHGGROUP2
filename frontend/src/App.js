@@ -27,6 +27,9 @@ import AdminTasks from "@/pages/admin/Tasks";
 import AdminTodos from "@/pages/admin/Todos";
 import AdminMeetings from "@/pages/admin/Meetings";
 import AdminNotes from "@/pages/admin/Notes";
+import AdminLeadDetail from "@/pages/admin/LeadDetail";
+import AdminFollowUps from "@/pages/admin/FollowUps";
+import AdminSiteVisits from "@/pages/admin/SiteVisits";
 import Settings from "@/pages/admin/Settings";
 
 export default function App() {
@@ -51,6 +54,9 @@ export default function App() {
               <Route index element={<Dashboard />} />
               <Route path="properties" element={<AdminProperties />} />
               <Route path="leads" element={<Leads />} />
+              <Route path="leads/:id" element={<AdminLeadDetail />} />
+              <Route path="follow-ups" element={<AdminFollowUps />} />
+              <Route path="site-visits" element={<AdminSiteVisits />} />
               <Route path="customers" element={<Customers />} />
               <Route path="staff" element={<Staff />} />
               <Route path="reports" element={<AdminReports />} />

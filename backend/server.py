@@ -208,6 +208,10 @@ class LeadIn(BaseModel):
     assigned_to: Optional[str] = None  # user id (staff)
     assigned_to_name: Optional[str] = None
     follow_up_date: Optional[str] = None  # ISO date "YYYY-MM-DD"
+    dob: Optional[str] = None  # YYYY-MM-DD
+    anniversary_date: Optional[str] = None  # YYYY-MM-DD
+    city: Optional[str] = ""
+    property_type: Optional[str] = ""
 
 
 class LeadOut(LeadIn):
@@ -267,6 +271,34 @@ def now_iso() -> str:
 def doc_to_out(doc: dict) -> dict:
     doc["id"] = str(doc.pop("_id"))
     return doc
+
+
+# ---------- Lead code & timeline helpers ----------
+async def _next_lead_code() -> str:
+    """Auto-assign human-friendly lead code like LD-1001, LD-1002…"""
+    counter = await db.counters.find_one_and_update(
+        {"_id": "lead_code"},
+        {"$inc": {"seq": 1}},
+        upsert=True,
+        return_document=True,
+    )
+    seq = (counter or {}).get("seq", 1)
+    # Start at 1001 for prettier codes
+    return f"LD-{1000 + seq}"
+
+
+async def _log_timeline(lead_id: str, event_type: str, title: str, detail: str = "", user: dict = None):
+    """Append an activity to lead_timeline."""
+    entry = {
+        "lead_id": lead_id,
+        "event_type": event_type,  # created / status / assigned / followup / site_visit / comm / note / bulk
+        "title": title,
+        "detail": detail,
+        "by": (user or {}).get("id", ""),
+        "by_name": (user or {}).get("name", ""),
+        "at": now_iso(),
+    }
+    await db.lead_timeline.insert_one(entry)
 
 
 # ---------- Auth Routes ----------
@@ -460,21 +492,67 @@ async def list_leads(stage: Optional[str] = None, source: Optional[str] = None, 
             {"name": {"$regex": search, "$options": "i"}},
             {"phone": {"$regex": search, "$options": "i"}},
             {"email": {"$regex": search, "$options": "i"}},
+            {"lead_code": {"$regex": search, "$options": "i"}},
         ]
     # Sales executives only see their own
     if user["role"] == "sales_executive":
         q["assigned_to"] = user["id"]
     docs = await db.leads.find(q).sort("created_at", -1).limit(500).to_list(500)
-    return [doc_to_out(d) for d in docs]
+    now = datetime.now(timezone.utc)
+    out = []
+    for d in docs:
+        d = doc_to_out(d)
+        # aging_days from created_at
+        try:
+            created = datetime.fromisoformat(d["created_at"].replace("Z", "+00:00"))
+            d["aging_days"] = max(0, (now - created).days)
+        except Exception:
+            d["aging_days"] = 0
+        out.append(d)
+    return out
 
 
 @api.post("/leads", response_model=LeadOut)
-async def create_lead(p: LeadIn, user: dict = Depends(get_current_user)):
+async def create_lead(p: LeadIn, request: Request, user: dict = Depends(get_current_user)):
+    # Duplicate detection by mobile (10-digit match)
+    dup_q = {"phone": p.phone, "deleted_at": {"$exists": False}}
+    existing = await db.leads.find_one(dup_q)
+    force = (request.query_params.get("force") or "").lower() in ("1", "true", "yes")
+    if existing and not force:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "DUPLICATE_PHONE",
+                "message": f"A lead with phone {p.phone} already exists.",
+                "existing_lead_id": str(existing["_id"]),
+                "existing_lead_name": existing.get("name", ""),
+                "existing_lead_code": existing.get("lead_code", ""),
+            },
+        )
+
     doc = p.model_dump()
     doc["created_at"] = now_iso()
+    doc["created_by"] = user["id"]
+    doc["created_by_name"] = user.get("name", "")
+    doc["lead_code"] = await _next_lead_code()
     res = await db.leads.insert_one(doc)
     doc["id"] = str(res.inserted_id)
     doc.pop("_id", None)
+
+    await _log_timeline(
+        lead_id=doc["id"],
+        event_type="created",
+        title=f"Lead created ({doc['lead_code']})",
+        detail=f"Source: {doc.get('source','')} · Stage: {doc.get('stage','new')}",
+        user=user,
+    )
+    if doc.get("assigned_to"):
+        await _log_timeline(
+            lead_id=doc["id"],
+            event_type="assigned",
+            title=f"Assigned to {doc.get('assigned_to_name','—')}",
+            user=user,
+        )
     return doc
 
 
@@ -630,12 +708,23 @@ async def webhook_generic(request: Request):
 
 @api.put("/leads/{lid}", response_model=LeadOut)
 async def update_lead(lid: str, p: LeadIn, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(lid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    old = await db.leads.find_one({"_id": oid})
+    if not old:
+        raise HTTPException(404, "Not found")
     update = p.model_dump()
     update["updated_at"] = now_iso()
-    r = await db.leads.update_one({"_id": ObjectId(lid)}, {"$set": update})
-    if r.matched_count == 0:
-        raise HTTPException(404, "Not found")
-    doc = await db.leads.find_one({"_id": ObjectId(lid)})
+    await db.leads.update_one({"_id": oid}, {"$set": update})
+    # Timeline diffs
+    if old.get("stage") != update.get("stage"):
+        await _log_timeline(lid, "status", f"Stage: {old.get('stage','—')} → {update.get('stage')}", user=user)
+    if old.get("assigned_to") != update.get("assigned_to"):
+        new_name = update.get("assigned_to_name") or "—"
+        await _log_timeline(lid, "assigned", f"Assigned to {new_name}", user=user)
+    doc = await db.leads.find_one({"_id": oid})
     return doc_to_out(doc)
 
 
@@ -2745,7 +2834,7 @@ async def seed_wa_templates():
 
 # ---------- Register router and middleware ----------
 
-app.include_router(api)
+# (router registration moved to end-of-file after all endpoint definitions)
 
 # CORS — reflect origin when wildcard requested (required when using credentials/httpOnly cookies)
 if CORS_ORIGINS == ["*"]:
@@ -2821,11 +2910,419 @@ async def startup():
     await db.properties.create_index("city")
     await db.properties.create_index("listing_type")
     await db.leads.create_index("stage")
+    await db.leads.create_index("phone")
+    await db.leads.create_index("lead_code")
+    await db.follow_ups.create_index([("lead_id", 1), ("due_date", 1)])
+    await db.site_visits.create_index([("lead_id", 1), ("visit_date", 1)])
+    await db.lead_communications.create_index([("lead_id", 1), ("at", -1)])
+    await db.lead_timeline.create_index([("lead_id", 1), ("at", -1)])
     await seed_admin()
     await seed_demo_properties()
     await seed_wa_templates()
 
 
+# ==========================================================================
+# LEAD FOLLOW-UP CRM MODULE (Feb 2026)
+# ==========================================================================
+
+class FollowUpIn(BaseModel):
+    lead_id: str
+    title: str
+    type: Literal["Phone Call", "WhatsApp", "SMS", "Email", "Office Visit", "Site Visit"] = "Phone Call"
+    priority: Literal["High", "Medium", "Low"] = "Medium"
+    due_date: str
+    due_time: Optional[str] = ""
+    notes: Optional[str] = ""
+
+
+class SiteVisitIn(BaseModel):
+    lead_id: str
+    visit_date: str
+    visit_time: Optional[str] = ""
+    property_address: str
+    google_maps_url: Optional[str] = ""
+    notes: Optional[str] = ""
+    status: Literal["scheduled", "completed", "cancelled"] = "scheduled"
+
+
+class CommIn(BaseModel):
+    lead_id: str
+    channel: Literal["call", "whatsapp", "sms", "email", "note"] = "call"
+    direction: Literal["in", "out"] = "out"
+    subject: Optional[str] = ""
+    body: str
+
+
+async def _touch_lead_first_contact(lid: str, user: dict):
+    lead = await db.leads.find_one({"_id": ObjectId(lid)})
+    if lead and lead.get("stage") == "new":
+        await db.leads.update_one({"_id": ObjectId(lid)}, {"$set": {"stage": "contacted", "updated_at": now_iso()}})
+        await _log_timeline(lid, "status", "Stage: new → contacted (auto on first comm)", user=user)
+
+
+@api.get("/follow-ups")
+async def list_followups(scope: Optional[str] = "all", lead_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = {}
+    if lead_id:
+        q["lead_id"] = lead_id
+    if user["role"] in ("sales_executive", "telecaller"):
+        q["created_by"] = user["id"]
+    today = datetime.now(timezone.utc).date().isoformat()
+    tomorrow = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
+    if scope == "overdue":
+        q["due_date"] = {"$lt": today}
+        q["status"] = {"$ne": "done"}
+    elif scope == "today":
+        q["due_date"] = today
+    elif scope == "tomorrow":
+        q["due_date"] = tomorrow
+    elif scope == "upcoming":
+        q["due_date"] = {"$gt": tomorrow}
+    docs = await db.follow_ups.find(q).sort([("due_date", 1), ("due_time", 1)]).limit(500).to_list(500)
+    return [doc_to_out(d) for d in docs]
+
+
+@api.post("/follow-ups")
+async def create_followup(p: FollowUpIn, user: dict = Depends(get_current_user)):
+    lead = await db.leads.find_one({"_id": ObjectId(p.lead_id)})
+    if not lead:
+        raise HTTPException(404, "Lead not found")
+    doc = p.model_dump()
+    doc["status"] = "pending"
+    doc["created_at"] = now_iso()
+    doc["created_by"] = user["id"]
+    doc["created_by_name"] = user.get("name", "")
+    res = await db.follow_ups.insert_one(doc)
+    doc["id"] = str(res.inserted_id)
+    doc.pop("_id", None)
+    await _log_timeline(p.lead_id, "followup", f"Follow-up: {p.title}", f"{p.type} · {p.priority} · {p.due_date}", user=user)
+    return doc
+
+
+@api.patch("/follow-ups/{fid}/complete")
+async def complete_followup(fid: str, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(fid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    doc = await db.follow_ups.find_one({"_id": oid})
+    if not doc:
+        raise HTTPException(404, "Not found")
+    await db.follow_ups.update_one({"_id": oid}, {"$set": {"status": "done", "completed_at": now_iso(), "completed_by": user["id"], "completed_by_name": user.get("name", "")}})
+    await _log_timeline(doc["lead_id"], "followup", f"Follow-up completed: {doc.get('title','')}", user=user)
+    return {"ok": True}
+
+
+@api.delete("/follow-ups/{fid}")
+async def delete_followup(fid: str, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(fid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    await db.follow_ups.delete_one({"_id": oid})
+    return {"ok": True}
+
+
+@api.get("/site-visits")
+async def list_site_visits(lead_id: Optional[str] = None, status: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = {}
+    if lead_id:
+        q["lead_id"] = lead_id
+    if status and status != "all":
+        q["status"] = status
+    if user["role"] in ("sales_executive", "telecaller"):
+        q["created_by"] = user["id"]
+    docs = await db.site_visits.find(q).sort([("visit_date", 1), ("visit_time", 1)]).limit(500).to_list(500)
+    return [doc_to_out(d) for d in docs]
+
+
+@api.post("/site-visits")
+async def create_site_visit(p: SiteVisitIn, user: dict = Depends(get_current_user)):
+    lead = await db.leads.find_one({"_id": ObjectId(p.lead_id)})
+    if not lead:
+        raise HTTPException(404, "Lead not found")
+    doc = p.model_dump()
+    if not doc.get("google_maps_url") and doc.get("property_address"):
+        from urllib.parse import quote_plus
+        doc["google_maps_url"] = f"https://www.google.com/maps/search/?api=1&query={quote_plus(doc['property_address'])}"
+    doc["created_at"] = now_iso()
+    doc["created_by"] = user["id"]
+    doc["created_by_name"] = user.get("name", "")
+    res = await db.site_visits.insert_one(doc)
+    doc["id"] = str(res.inserted_id)
+    doc.pop("_id", None)
+    await _log_timeline(p.lead_id, "site_visit", f"Site visit scheduled: {p.property_address}", f"{p.visit_date} {p.visit_time or ''}", user=user)
+    return doc
+
+
+@api.patch("/site-visits/{sid}/complete")
+async def complete_site_visit(sid: str, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(sid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    doc = await db.site_visits.find_one({"_id": oid})
+    if not doc:
+        raise HTTPException(404, "Not found")
+    await db.site_visits.update_one({"_id": oid}, {"$set": {"status": "completed", "completed_at": now_iso()}})
+    await _log_timeline(doc["lead_id"], "site_visit", "Site visit completed", user=user)
+    return {"ok": True}
+
+
+@api.delete("/site-visits/{sid}")
+async def delete_site_visit(sid: str, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(sid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    await db.site_visits.delete_one({"_id": oid})
+    return {"ok": True}
+
+
+@api.get("/leads/{lid}/communications")
+async def list_comms(lid: str, user: dict = Depends(get_current_user)):
+    docs = await db.lead_communications.find({"lead_id": lid}).sort("at", -1).limit(500).to_list(500)
+    return [doc_to_out(d) for d in docs]
+
+
+@api.post("/leads/{lid}/communications")
+async def create_comm(lid: str, p: CommIn, user: dict = Depends(get_current_user)):
+    if p.lead_id != lid:
+        raise HTTPException(400, "lead_id mismatch")
+    lead = await db.leads.find_one({"_id": ObjectId(lid)})
+    if not lead:
+        raise HTTPException(404, "Lead not found")
+    doc = p.model_dump()
+    doc["at"] = now_iso()
+    doc["by"] = user["id"]
+    doc["by_name"] = user.get("name", "")
+    res = await db.lead_communications.insert_one(doc)
+    doc["id"] = str(res.inserted_id)
+    doc.pop("_id", None)
+    await _log_timeline(lid, "comm", f"{p.channel.upper()} · {p.subject or p.body[:60]}", p.body[:400], user=user)
+    if p.direction == "out":
+        await _touch_lead_first_contact(lid, user)
+    return doc
+
+
+@api.get("/leads/{lid}/timeline")
+async def get_timeline(lid: str, user: dict = Depends(get_current_user)):
+    docs = await db.lead_timeline.find({"lead_id": lid}).sort("at", -1).limit(500).to_list(500)
+    return [doc_to_out(d) for d in docs]
+
+
+class BulkAssignIn(BaseModel):
+    lead_ids: List[str]
+    assigned_to: str
+    assigned_to_name: str
+
+
+class BulkStatusIn(BaseModel):
+    lead_ids: List[str]
+    stage: str
+
+
+class BulkMessageIn(BaseModel):
+    lead_ids: List[str]
+    channel: Literal["whatsapp", "sms", "email"] = "whatsapp"
+    body: str
+
+
+@api.post("/leads/bulk-assign")
+async def bulk_assign(p: BulkAssignIn, user: dict = Depends(require_role("super_admin", "admin", "manager", "team_leader"))):
+    ids = [ObjectId(i) for i in p.lead_ids]
+    r = await db.leads.update_many(
+        {"_id": {"$in": ids}, "deleted_at": {"$exists": False}},
+        {"$set": {"assigned_to": p.assigned_to, "assigned_to_name": p.assigned_to_name, "updated_at": now_iso()}},
+    )
+    for lid in p.lead_ids:
+        await _log_timeline(lid, "bulk", f"Bulk-assigned to {p.assigned_to_name}", user=user)
+    return {"ok": True, "matched": r.matched_count, "modified": r.modified_count}
+
+
+@api.post("/leads/bulk-status")
+async def bulk_status(p: BulkStatusIn, user: dict = Depends(require_role("super_admin", "admin", "manager", "team_leader"))):
+    ids = [ObjectId(i) for i in p.lead_ids]
+    r = await db.leads.update_many(
+        {"_id": {"$in": ids}, "deleted_at": {"$exists": False}},
+        {"$set": {"stage": p.stage, "updated_at": now_iso()}},
+    )
+    for lid in p.lead_ids:
+        await _log_timeline(lid, "status", f"Bulk stage change → {p.stage}", user=user)
+    return {"ok": True, "matched": r.matched_count, "modified": r.modified_count}
+
+
+@api.post("/leads/bulk-message")
+async def bulk_message(p: BulkMessageIn, user: dict = Depends(get_current_user)):
+    ids = [ObjectId(i) for i in p.lead_ids]
+    leads = await db.leads.find({"_id": {"$in": ids}}).to_list(len(ids))
+    for lead in leads:
+        lid = str(lead["_id"])
+        await db.lead_communications.insert_one({
+            "lead_id": lid,
+            "channel": p.channel,
+            "direction": "out",
+            "subject": "Bulk broadcast",
+            "body": p.body,
+            "at": now_iso(),
+            "by": user["id"],
+            "by_name": user.get("name", ""),
+            "bulk": True,
+        })
+        await _log_timeline(lid, "comm", f"Bulk {p.channel.upper()} broadcast sent", p.body[:400], user=user)
+        await _touch_lead_first_contact(lid, user)
+    return {"ok": True, "sent_to": len(leads)}
+
+
+@api.get("/dashboard/leaderboard")
+async def leaderboard(user: dict = Depends(get_current_user)):
+    month_start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+    pipeline = [
+        {"$match": {"deleted_at": {"$exists": False}, "assigned_to": {"$nin": [None, ""]}, "created_at": {"$gte": month_start}}},
+        {"$group": {
+            "_id": {"id": "$assigned_to", "name": "$assigned_to_name"},
+            "total_leads": {"$sum": 1},
+            "converted": {"$sum": {"$cond": [{"$eq": ["$stage", "converted"]}, 1, 0]}},
+            "site_visits": {"$sum": {"$cond": [{"$eq": ["$stage", "site_visit"]}, 1, 0]}},
+        }},
+        {"$sort": {"converted": -1, "total_leads": -1}},
+        {"$limit": 10},
+    ]
+    rows = await db.leads.aggregate(pipeline).to_list(10)
+    return [{
+        "user_id": r["_id"].get("id", ""),
+        "user_name": r["_id"].get("name") or "Unassigned",
+        "total_leads": r.get("total_leads", 0),
+        "converted": r.get("converted", 0),
+        "site_visits": r.get("site_visits", 0),
+        "conversion_pct": round((r.get("converted", 0) / r.get("total_leads", 1)) * 100, 1) if r.get("total_leads") else 0,
+    } for r in rows]
+
+
+@api.get("/dashboard/smart-alerts")
+async def smart_alerts(user: dict = Depends(get_current_user)):
+    today = datetime.now(timezone.utc).strftime("%m-%d")
+    yesterday_iso = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+
+    q_lead = {"deleted_at": {"$exists": False}}
+    if user["role"] in ("sales_executive", "telecaller"):
+        q_lead["assigned_to"] = user["id"]
+
+    all_leads = await db.leads.find(q_lead).to_list(2000)
+    birthdays, anniversaries = [], []
+    for l in all_leads:
+        dob = l.get("dob") or ""
+        anni = l.get("anniversary_date") or ""
+        if len(dob) >= 10 and dob[5:10] == today:
+            birthdays.append({"id": str(l["_id"]), "name": l.get("name"), "phone": l.get("phone"), "lead_code": l.get("lead_code", "")})
+        if len(anni) >= 10 and anni[5:10] == today:
+            anniversaries.append({"id": str(l["_id"]), "name": l.get("name"), "phone": l.get("phone"), "lead_code": l.get("lead_code", "")})
+
+    stale_q = {**q_lead, "stage": {"$nin": ["converted", "lost"]}, "$or": [
+        {"updated_at": {"$lt": yesterday_iso}},
+        {"updated_at": {"$exists": False}, "created_at": {"$lt": yesterday_iso}},
+    ]}
+    stale_docs = await db.leads.find(stale_q).sort("created_at", -1).limit(20).to_list(20)
+    escalations = []
+    now_utc = datetime.now(timezone.utc)
+    for d in stale_docs:
+        try:
+            base = d.get("updated_at") or d.get("created_at") or now_iso()
+            base_dt = datetime.fromisoformat(base.replace("Z", "+00:00"))
+            hrs = int((now_utc - base_dt).total_seconds() / 3600)
+        except Exception:
+            hrs = 24
+        escalations.append({
+            "id": str(d["_id"]),
+            "name": d.get("name"),
+            "phone": d.get("phone"),
+            "lead_code": d.get("lead_code", ""),
+            "stage": d.get("stage"),
+            "assigned_to_name": d.get("assigned_to_name") or "Unassigned",
+            "hours_stale": hrs,
+        })
+    return {"birthdays": birthdays, "anniversaries": anniversaries, "escalations": escalations}
+
+
+@api.get("/reports/monthly-sales")
+async def monthly_sales_report(months: int = 6, user: dict = Depends(require_role("super_admin", "admin", "manager", "hr"))):
+    now = datetime.now(timezone.utc)
+    result = []
+    for i in range(months - 1, -1, -1):
+        y = now.year
+        m = now.month - i
+        while m <= 0:
+            m += 12
+            y -= 1
+        start = datetime(y, m, 1, tzinfo=timezone.utc)
+        ny, nm = (y + 1, 1) if m == 12 else (y, m + 1)
+        end = datetime(ny, nm, 1, tzinfo=timezone.utc)
+        count = await db.leads.count_documents({
+            "deleted_at": {"$exists": False},
+            "stage": "converted",
+            "updated_at": {"$gte": start.isoformat(), "$lt": end.isoformat()},
+        })
+        result.append({"month": start.strftime("%b %Y"), "converted": count})
+    return result
+
+
+@api.get("/reports/missed-followups")
+async def missed_followups_report(user: dict = Depends(get_current_user)):
+    today = datetime.now(timezone.utc).date().isoformat()
+    q = {"due_date": {"$lt": today}, "status": {"$ne": "done"}}
+    if user["role"] in ("sales_executive", "telecaller"):
+        q["created_by"] = user["id"]
+    docs = await db.follow_ups.find(q).sort("due_date", 1).limit(500).to_list(500)
+    result = []
+    for d in docs:
+        lead = None
+        if d.get("lead_id"):
+            try:
+                lead = await db.leads.find_one({"_id": ObjectId(d["lead_id"])})
+            except Exception:
+                lead = None
+        result.append({
+            **doc_to_out(d),
+            "lead_name": lead.get("name") if lead else "—",
+            "lead_phone": lead.get("phone") if lead else "",
+            "lead_code": lead.get("lead_code", "") if lead else "",
+        })
+    return result
+
+
+@api.get("/leads/{lid}/detail")
+async def get_lead_detail(lid: str, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(lid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    doc = await db.leads.find_one({"_id": oid})
+    if not doc:
+        raise HTTPException(404, "Not found")
+    if user["role"] == "sales_executive" and doc.get("assigned_to") != user["id"]:
+        raise HTTPException(403, "Forbidden")
+    d = doc_to_out(doc)
+    try:
+        created = datetime.fromisoformat(d["created_at"].replace("Z", "+00:00"))
+        d["aging_days"] = max(0, (datetime.now(timezone.utc) - created).days)
+    except Exception:
+        d["aging_days"] = 0
+    d["counts"] = {
+        "follow_ups": await db.follow_ups.count_documents({"lead_id": lid}),
+        "site_visits": await db.site_visits.count_documents({"lead_id": lid}),
+        "communications": await db.lead_communications.count_documents({"lead_id": lid}),
+        "timeline": await db.lead_timeline.count_documents({"lead_id": lid}),
+    }
+    return d
+
+
+
+
+
 @app.on_event("shutdown")
 async def shutdown():
     client.close()
+
+
+# ---------- Router registration (must be last, after all endpoints) ----------
+app.include_router(api)
