@@ -12,6 +12,7 @@ import DatePicker from "@/components/DatePicker";
 
 const STATUS_STYLE = {
   present: "bg-emerald-100 text-emerald-800 border-emerald-200",
+  late: "bg-amber-100 text-amber-800 border-amber-300",
   absent: "bg-red-100 text-red-700 border-red-200",
   not_marked: "bg-slate-100 text-slate-600 border-slate-200",
 };
@@ -20,6 +21,7 @@ export default function AdminAttendance() {
   const today = new Date().toISOString().slice(0, 10);
   const [date, setDate] = useState(today);
   const [items, setItems] = useState([]);
+  const [hoursByUser, setHoursByUser] = useState({});
   const [absentDialog, setAbsentDialog] = useState(null); // {staff_id, staff_name}
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -30,6 +32,12 @@ export default function AdminAttendance() {
   const load = async () => {
     const { data } = await api.get("/attendance", { params: { date } });
     setItems(data);
+    try {
+      const { data: hrs } = await api.get("/attendance/login-hours", { params: { date } });
+      const map = {};
+      (hrs || []).forEach((h) => { map[h.user_id] = h; });
+      setHoursByUser(map);
+    } catch { setHoursByUser({}); }
   };
   const loadSummary = async () => {
     const { data } = await api.get("/attendance/summary", { params: { start_date: range.start, end_date: range.end } });
@@ -82,6 +90,7 @@ export default function AdminAttendance() {
   };
 
   const presentCount = items.filter((i) => i.status === "present").length;
+  const lateCount = items.filter((i) => i.status === "late").length;
   const absentCount = items.filter((i) => i.status === "absent").length;
   const unmarkedCount = items.filter((i) => i.status === "not_marked").length;
 
@@ -110,6 +119,7 @@ export default function AdminAttendance() {
               </div>
               <div className="flex gap-2 text-xs text-muted-foreground">
                 <span className="rounded-md bg-emerald-50 text-emerald-800 px-2 py-1"><strong>{presentCount}</strong> present</span>
+                <span className="rounded-md bg-amber-50 text-amber-800 px-2 py-1"><strong>{lateCount}</strong> late</span>
                 <span className="rounded-md bg-red-50 text-red-700 px-2 py-1"><strong>{absentCount}</strong> absent</span>
                 <span className="rounded-md bg-slate-100 text-slate-600 px-2 py-1"><strong>{unmarkedCount}</strong> unmarked</span>
               </div>
@@ -128,13 +138,16 @@ export default function AdminAttendance() {
                   <th className="text-left px-4 py-3">Role</th>
                   <th className="text-left px-4 py-3">Branch</th>
                   <th className="text-left px-4 py-3">Status</th>
+                  <th className="text-right px-4 py-3">Login hrs</th>
                   <th className="text-left px-4 py-3">Reason / info</th>
                   <th className="text-right px-4 py-3">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {items.length === 0 && <tr><td colSpan={6} className="text-center py-16 text-muted-foreground">No staff to display.</td></tr>}
-                {items.map((row) => (
+                {items.length === 0 && <tr><td colSpan={7} className="text-center py-16 text-muted-foreground">No staff to display.</td></tr>}
+                {items.map((row) => {
+                  const hrs = hoursByUser[row.staff_id];
+                  return (
                   <tr key={row.id || row.staff_id} className="border-t border-border hover:bg-muted/30" data-testid={`att-row-${row.staff_id}`}>
                     <td className="px-4 py-3 font-medium flex items-center gap-2"><User size={12} className="text-muted-foreground" />{row.staff_name}</td>
                     <td className="px-4 py-3 text-xs text-muted-foreground">{row.staff_role || "—"}</td>
@@ -144,6 +157,15 @@ export default function AdminAttendance() {
                         {row.status === "not_marked" ? "not marked" : row.status}
                       </span>
                       {row.source === "auto_login" && <span className="ml-2 text-[9px] uppercase tracking-widest text-brand bg-brand-50 px-1.5 py-0.5 rounded"><Info size={9} className="inline mr-0.5" />auto</span>}
+                    </td>
+                    <td className="px-4 py-3 text-right text-xs" data-testid={`hours-${row.staff_id}`}>
+                      {hrs ? (
+                        <div>
+                          <span className={`font-semibold ${hrs.hours >= 8 ? "text-emerald-700" : hrs.hours >= 4 ? "text-amber-700" : "text-slate-600"}`}>{hrs.hours}h</span>
+                          {hrs.open && <span className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" title="Currently logged in" />}
+                          <div className="text-[9px] text-muted-foreground">{hrs.sessions} session{hrs.sessions > 1 ? "s" : ""}</div>
+                        </div>
+                      ) : <span className="text-muted-foreground">—</span>}
                     </td>
                     <td className="px-4 py-3 text-xs text-muted-foreground max-w-[260px]">
                       {row.status === "absent" ? (row.reason || <em>no reason</em>) : row.marked_by_name ? `by ${row.marked_by_name}` : ""}
@@ -157,7 +179,8 @@ export default function AdminAttendance() {
                       </Button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

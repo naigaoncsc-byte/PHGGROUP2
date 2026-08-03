@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, Bell, CalendarDays, Menu, ListChecks, CheckCircle2, Video, StickyNote, Flag, MapPin, CalendarCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
+import NoticePopup from "@/components/NoticePopup";
 
 const baseNav = [
   { to: "/admin", label: "Dashboard", icon: LayoutDashboard, end: true },
@@ -20,6 +21,7 @@ const baseNav = [
   { to: "/admin/customers", label: "Customers", icon: UserCircle2 },
   { to: "/admin/staff", label: "Staff", icon: Briefcase },
   { to: "/admin/attendance", label: "Attendance", icon: CalendarCheck },
+  { to: "/admin/leaves", label: "Leaves", icon: CalendarDays },
   { to: "/admin/reports", label: "Reports", icon: BarChart3 },
   { to: "/admin/legal", label: "Legal", icon: Scale },
   { to: "/admin/whatsapp-templates", label: "WhatsApp", icon: MessageSquareText },
@@ -151,6 +153,7 @@ export default function AdminLayout() {
           </div>
         </header>
         <main className="p-4 md:p-6 lg:p-10 flex-1 min-w-0">
+          <NoticePopup />
           <Outlet />
         </main>
       </div>

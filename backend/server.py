@@ -343,9 +343,20 @@ async def login(payload: LoginIn, response: Response, request: Request):
         raise HTTPException(401, "Invalid credentials")
     await db.login_attempts.delete_one({"identifier": ident})
     uid = str(user["_id"])
-    # Auto-mark attendance = present (only if no manual entry exists for today)
+    now_utc = datetime.now(timezone.utc)
+    # Convert to IST for time-of-day check (IST = UTC+5:30)
+    now_ist = now_utc + timedelta(hours=5, minutes=30)
+    # Read late-cutoff from settings (default 10:00)
+    settings = await db.settings.find_one({"_id": "system"}) or {}
+    cutoff_str = settings.get("late_cutoff_time", "10:00")
     try:
-        today = datetime.now(timezone.utc).date().isoformat()
+        ch, cm = [int(x) for x in cutoff_str.split(":")]
+    except Exception:
+        ch, cm = 10, 0
+    is_late = (now_ist.hour, now_ist.minute) > (ch, cm)
+    today = now_ist.date().isoformat()
+    # Auto-mark attendance (only if no existing manual/auto entry for today)
+    try:
         existing = await db.attendance.find_one({"staff_id": uid, "date": today})
         if not existing:
             await db.attendance.insert_one({
@@ -355,8 +366,8 @@ async def login(payload: LoginIn, response: Response, request: Request):
                 "staff_role": user.get("role", ""),
                 "staff_branch": user.get("branch", ""),
                 "date": today,
-                "status": "present",
-                "reason": "",
+                "status": "late" if is_late else "present",
+                "reason": f"Logged in at {now_ist.strftime('%H:%M')} IST (cutoff {cutoff_str})" if is_late else "",
                 "marked_by": uid,
                 "marked_by_name": user.get("name", ""),
                 "source": "auto_login",
@@ -365,14 +376,55 @@ async def login(payload: LoginIn, response: Response, request: Request):
             })
     except Exception as e:
         logger.warning(f"Auto-attendance failed: {e}")
+    # Open a session record for login-hours tracking
+    session_id = None
+    try:
+        sess = await db.login_sessions.insert_one({
+            "user_id": uid,
+            "user_name": user.get("name", ""),
+            "user_email": email,
+            "date": today,
+            "login_at": now_iso(),
+            "logout_at": None,
+            "duration_minutes": 0,
+        })
+        session_id = str(sess.inserted_id)
+    except Exception as e:
+        logger.warning(f"Login session record failed: {e}")
     set_auth_cookies(response, create_access_token(uid, email, user["role"]), create_refresh_token(uid))
+    if session_id:
+        response.set_cookie(
+            "session_id",
+            session_id,
+            httponly=False,
+            samesite="none",
+            secure=True,
+            max_age=60 * 60 * 24,
+            path="/",
+        )
     return {"id": uid, "email": email, "name": user["name"], "role": user["role"], "phone": user.get("phone"), "branch": user.get("branch"), "created_at": user.get("created_at")}
 
 
 @api.post("/auth/logout")
-async def logout(response: Response):
+async def logout(request: Request, response: Response):
+    # Close session if we know its id
+    sid = request.cookies.get("session_id")
+    if sid:
+        try:
+            sess = await db.login_sessions.find_one({"_id": ObjectId(sid)})
+            if sess and not sess.get("logout_at"):
+                login_at = datetime.fromisoformat(sess["login_at"].replace("Z", "+00:00"))
+                now_utc = datetime.now(timezone.utc)
+                mins = int((now_utc - login_at).total_seconds() / 60)
+                await db.login_sessions.update_one(
+                    {"_id": sess["_id"]},
+                    {"$set": {"logout_at": now_iso(), "duration_minutes": max(0, mins)}},
+                )
+        except Exception as e:
+            logger.warning(f"Session close failed: {e}")
     response.delete_cookie("access_token", path="/")
     response.delete_cookie("refresh_token", path="/")
+    response.delete_cookie("session_id", path="/")
     return {"ok": True}
 
 
@@ -3415,12 +3467,12 @@ async def get_lead_detail(lid: str, user: dict = Depends(get_current_user)):
 class AttendanceIn(BaseModel):
     staff_id: str
     date: str  # YYYY-MM-DD
-    status: Literal["present", "absent"] = "present"
+    status: Literal["present", "absent", "late"] = "present"
     reason: Optional[str] = ""
 
 
 class AttendanceStatusIn(BaseModel):
-    status: Literal["present", "absent"]
+    status: Literal["present", "absent", "late"]
     reason: Optional[str] = ""
 
 
@@ -3736,6 +3788,260 @@ async def attendance_summary(
         "present": r.get("present", 0),
         "absent": r.get("absent", 0),
     } for r in rows]
+
+
+# ==========================================================================
+# LOGIN HOURS, NOTICES, LEAVES, SETTINGS (Feb 2026)
+# ==========================================================================
+
+
+@api.get("/attendance/login-hours")
+async def login_hours(date: Optional[str] = None, user: dict = Depends(require_role(*ATTENDANCE_ADMIN_ROLES))):
+    if not date:
+        date = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date().isoformat()
+    sessions = await db.login_sessions.find({"date": date}).to_list(5000)
+    grouped = {}
+    now_utc = datetime.now(timezone.utc)
+    for s in sessions:
+        try:
+            login_at = datetime.fromisoformat(s["login_at"].replace("Z", "+00:00"))
+        except Exception:
+            continue
+        if s.get("logout_at"):
+            try:
+                logout_at = datetime.fromisoformat(s["logout_at"].replace("Z", "+00:00"))
+                mins = int((logout_at - login_at).total_seconds() / 60)
+            except Exception:
+                mins = s.get("duration_minutes", 0)
+        else:
+            mins = int((now_utc - login_at).total_seconds() / 60)
+        uid = s["user_id"]
+        if uid not in grouped:
+            grouped[uid] = {
+                "user_id": uid,
+                "user_name": s.get("user_name", ""),
+                "sessions": 0,
+                "minutes": 0,
+                "first_login": s["login_at"],
+                "last_activity": s.get("logout_at") or s["login_at"],
+                "open": False,
+            }
+        grouped[uid]["sessions"] += 1
+        grouped[uid]["minutes"] += max(0, mins)
+        if not s.get("logout_at"):
+            grouped[uid]["open"] = True
+        if s["login_at"] < grouped[uid]["first_login"]:
+            grouped[uid]["first_login"] = s["login_at"]
+    for g in grouped.values():
+        g["hours"] = round(g["minutes"] / 60, 2)
+    return list(grouped.values())
+
+
+class NoticeIn(BaseModel):
+    title: str
+    body: str
+    active: bool = True
+
+
+@api.get("/notices/active")
+async def get_active_notice(user: dict = Depends(get_current_user)):
+    doc = await db.notices.find_one({"active": True}, sort=[("created_at", -1)])
+    return doc_to_out(doc) if doc else None
+
+
+@api.get("/notices")
+async def list_notices(user: dict = Depends(require_role("super_admin", "admin"))):
+    docs = await db.notices.find({}).sort("created_at", -1).to_list(500)
+    return [doc_to_out(d) for d in docs]
+
+
+@api.post("/notices")
+async def create_notice(p: NoticeIn, user: dict = Depends(require_role("super_admin"))):
+    if p.active:
+        await db.notices.update_many({"active": True}, {"$set": {"active": False, "updated_at": now_iso()}})
+    doc = p.model_dump()
+    doc["created_by"] = user["id"]
+    doc["created_by_name"] = user.get("name", "")
+    doc["created_at"] = now_iso()
+    doc["updated_at"] = now_iso()
+    res = await db.notices.insert_one(doc)
+    doc.pop("_id", None)
+    return {**doc, "id": str(res.inserted_id)}
+
+
+@api.patch("/notices/{nid}")
+async def update_notice(nid: str, p: NoticeIn, user: dict = Depends(require_role("super_admin"))):
+    try:
+        oid = ObjectId(nid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if p.active:
+        await db.notices.update_many({"_id": {"$ne": oid}, "active": True}, {"$set": {"active": False, "updated_at": now_iso()}})
+    r = await db.notices.update_one({"_id": oid}, {"$set": {**p.model_dump(), "updated_at": now_iso()}})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+@api.delete("/notices/{nid}")
+async def delete_notice(nid: str, user: dict = Depends(require_role("super_admin"))):
+    try:
+        await db.notices.delete_one({"_id": ObjectId(nid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+class LeaveRequestIn(BaseModel):
+    start_date: str
+    end_date: str
+    type: Literal["sick", "casual", "personal", "emergency", "unpaid"] = "casual"
+    reason: str
+
+
+class LeaveReviewIn(BaseModel):
+    review_note: Optional[str] = ""
+
+
+HR_ROLES = ("super_admin", "admin", "manager", "hr")
+
+
+@api.get("/leaves")
+async def list_leaves(status: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q = {}
+    if status and status != "all":
+        q["status"] = status
+    if user["role"] not in HR_ROLES:
+        q["user_id"] = user["id"]
+    docs = await db.leave_requests.find(q).sort("created_at", -1).limit(500).to_list(500)
+    return [doc_to_out(d) for d in docs]
+
+
+@api.post("/leaves")
+async def create_leave(p: LeaveRequestIn, user: dict = Depends(get_current_user)):
+    if p.end_date < p.start_date:
+        raise HTTPException(400, "End date cannot be before start date")
+    doc = p.model_dump()
+    doc["user_id"] = user["id"]
+    doc["user_name"] = user.get("name", "")
+    doc["user_email"] = user.get("email", "")
+    doc["user_role"] = user["role"]
+    doc["status"] = "pending"
+    doc["created_at"] = now_iso()
+    res = await db.leave_requests.insert_one(doc)
+    doc.pop("_id", None)
+    return {**doc, "id": str(res.inserted_id)}
+
+
+async def _apply_leave_to_attendance(lr: dict):
+    from datetime import date as _date
+    try:
+        s = _date.fromisoformat(lr["start_date"])
+        e = _date.fromisoformat(lr["end_date"])
+    except Exception:
+        return
+    day = s
+    while day <= e:
+        d_iso = day.isoformat()
+        await db.attendance.update_one(
+            {"staff_id": lr["user_id"], "date": d_iso},
+            {"$set": {
+                "staff_id": lr["user_id"],
+                "staff_name": lr.get("user_name", ""),
+                "staff_email": lr.get("user_email", ""),
+                "staff_role": lr.get("user_role", ""),
+                "date": d_iso,
+                "status": "absent",
+                "reason": f"Leave approved ({lr.get('type','leave')}): {lr.get('reason','')[:120]}",
+                "source": "leave_approved",
+                "updated_at": now_iso(),
+            }, "$setOnInsert": {"created_at": now_iso()}},
+            upsert=True,
+        )
+        day = day + timedelta(days=1)
+
+
+@api.patch("/leaves/{lid}/approve")
+async def approve_leave(lid: str, p: LeaveReviewIn, user: dict = Depends(require_role(*HR_ROLES))):
+    try:
+        oid = ObjectId(lid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    lr = await db.leave_requests.find_one({"_id": oid})
+    if not lr:
+        raise HTTPException(404, "Not found")
+    await db.leave_requests.update_one({"_id": oid}, {"$set": {
+        "status": "approved",
+        "reviewed_by": user["id"],
+        "reviewed_by_name": user.get("name", ""),
+        "review_note": p.review_note or "",
+        "reviewed_at": now_iso(),
+    }})
+    await _apply_leave_to_attendance(lr)
+    return {"ok": True}
+
+
+@api.patch("/leaves/{lid}/reject")
+async def reject_leave(lid: str, p: LeaveReviewIn, user: dict = Depends(require_role(*HR_ROLES))):
+    try:
+        oid = ObjectId(lid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not (p.review_note or "").strip():
+        raise HTTPException(400, "Rejection reason required")
+    r = await db.leave_requests.update_one({"_id": oid}, {"$set": {
+        "status": "rejected",
+        "reviewed_by": user["id"],
+        "reviewed_by_name": user.get("name", ""),
+        "review_note": p.review_note,
+        "reviewed_at": now_iso(),
+    }})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+@api.delete("/leaves/{lid}")
+async def delete_leave(lid: str, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(lid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    lr = await db.leave_requests.find_one({"_id": oid})
+    if not lr:
+        raise HTTPException(404, "Not found")
+    if lr.get("user_id") != user["id"] and user["role"] not in HR_ROLES:
+        raise HTTPException(403, "Forbidden")
+    await db.leave_requests.delete_one({"_id": oid})
+    return {"ok": True}
+
+
+class SettingsIn(BaseModel):
+    late_cutoff_time: Optional[str] = None
+
+
+@api.get("/settings/system")
+async def get_settings(user: dict = Depends(get_current_user)):
+    doc = await db.settings.find_one({"_id": "system"}) or {}
+    return {"late_cutoff_time": doc.get("late_cutoff_time", "10:00")}
+
+
+@api.patch("/settings/system")
+async def update_settings(p: SettingsIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    payload = {}
+    if p.late_cutoff_time:
+        try:
+            hh, mm = [int(x) for x in p.late_cutoff_time.split(":")]
+            if not (0 <= hh < 24 and 0 <= mm < 60):
+                raise ValueError()
+        except Exception:
+            raise HTTPException(400, "late_cutoff_time must be HH:MM")
+        payload["late_cutoff_time"] = p.late_cutoff_time
+    if not payload:
+        return {"ok": True}
+    payload["updated_at"] = now_iso()
+    await db.settings.update_one({"_id": "system"}, {"$set": payload}, upsert=True)
+    return {"ok": True, **payload}
 
 
 
