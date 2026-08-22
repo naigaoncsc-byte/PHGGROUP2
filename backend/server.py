@@ -1311,25 +1311,70 @@ async def delete_task(tid: str, user: dict = Depends(get_current_user)):
     return {"ok": True}
 
 
+TODO_PRIORITIES = ["low", "medium", "high", "very_high", "now"]
+TODO_STATUSES = ["not_started", "in_progress", "done"]
+TODO_CATEGORIES = ["Personal", "Office Work", "Sales", "Legal", "Finance", "Other"]
+
+
 class TodoIn(BaseModel):
-    text: str
+    text: str  # kept for backward compat = task title
     done: bool = False
+    priority: Literal["low", "medium", "high", "very_high", "now"] = "medium"
+    status: Literal["not_started", "in_progress", "done"] = "not_started"
+    category: Optional[str] = "Personal"
+    delegate_to: Optional[str] = ""  # user id
+    delegate_to_name: Optional[str] = ""
+    due_date: Optional[str] = ""  # YYYY-MM-DD
+    description: Optional[str] = ""
 
 
 @api.get("/todos")
 async def list_todos(user: dict = Depends(get_current_user)):
-    """Personal to-dos, scoped to the logged-in user."""
-    docs = await db.todos.find({"user_id": user["id"]}).sort("created_at", -1).limit(200).to_list(200)
+    """Personal & delegated to-dos: user sees own + tasks delegated TO them."""
+    q = {"$or": [{"user_id": user["id"]}, {"delegate_to": user["id"]}]}
+    docs = await db.todos.find(q).sort([("done", 1), ("due_date", 1), ("created_at", -1)]).limit(500).to_list(500)
     return [doc_to_out(d) for d in docs]
 
 
 @api.post("/todos")
 async def create_todo(payload: TodoIn, user: dict = Depends(get_current_user)):
     doc = payload.model_dump()
+    # Sync done <-> status
+    if doc.get("status") == "done":
+        doc["done"] = True
+    elif doc.get("done"):
+        doc["status"] = "done"
     doc["user_id"] = user["id"]
+    doc["user_name"] = user.get("name", "")
     doc["created_at"] = now_iso()
     res = await db.todos.insert_one(doc)
-    return {**doc_to_out(doc), "id": str(res.inserted_id)}
+    doc.pop("_id", None)
+    return {**doc, "id": str(res.inserted_id)}
+
+
+@api.put("/todos/{tid}")
+async def update_todo(tid: str, payload: TodoIn, user: dict = Depends(get_current_user)):
+    try:
+        oid = ObjectId(tid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+    d = await db.todos.find_one({"_id": oid})
+    if not d:
+        raise HTTPException(404, "Not found")
+    if d.get("user_id") != user["id"] and d.get("delegate_to") != user["id"] and user["role"] not in ("super_admin", "admin", "manager"):
+        raise HTTPException(403, "Forbidden")
+    update = payload.model_dump()
+    if update.get("status") == "done":
+        update["done"] = True
+        update["completed_at"] = now_iso()
+    elif update.get("done"):
+        update["status"] = "done"
+        update.setdefault("completed_at", now_iso())
+    else:
+        update["done"] = False
+    update["updated_at"] = now_iso()
+    await db.todos.update_one({"_id": oid}, {"$set": update})
+    return {"ok": True}
 
 
 @api.patch("/todos/{tid}/toggle")
@@ -1338,11 +1383,13 @@ async def toggle_todo(tid: str, user: dict = Depends(get_current_user)):
         oid = ObjectId(tid)
     except Exception:
         raise HTTPException(404, "Not found")
-    d = await db.todos.find_one({"_id": oid, "user_id": user["id"]})
+    d = await db.todos.find_one({"_id": oid})
     if not d:
         raise HTTPException(404, "Not found")
+    if d.get("user_id") != user["id"] and d.get("delegate_to") != user["id"] and user["role"] not in ("super_admin", "admin", "manager"):
+        raise HTTPException(403, "Forbidden")
     new_done = not d.get("done", False)
-    update = {"done": new_done}
+    update = {"done": new_done, "status": "done" if new_done else "not_started"}
     if new_done:
         update["completed_at"] = now_iso()
     await db.todos.update_one({"_id": oid}, {"$set": update})
@@ -1355,8 +1402,53 @@ async def delete_todo(tid: str, user: dict = Depends(get_current_user)):
         oid = ObjectId(tid)
     except Exception:
         raise HTTPException(404, "Not found")
-    await db.todos.delete_one({"_id": oid, "user_id": user["id"]})
+    d = await db.todos.find_one({"_id": oid})
+    if not d:
+        raise HTTPException(404, "Not found")
+    if d.get("user_id") != user["id"] and user["role"] not in ("super_admin", "admin"):
+        raise HTTPException(403, "Forbidden")
+    await db.todos.delete_one({"_id": oid})
     return {"ok": True}
+
+
+@api.get("/todos/dashboard")
+async def todos_dashboard(user: dict = Depends(get_current_user)):
+    """Task-tracker dashboard aggregate for the current user (owner or delegatee)."""
+    q = {"$or": [{"user_id": user["id"]}, {"delegate_to": user["id"]}]}
+    docs = await db.todos.find(q).limit(2000).to_list(2000)
+    today = datetime.now(timezone.utc).date().isoformat()
+    by_priority = {p: 0 for p in TODO_PRIORITIES}
+    by_status = {s: 0 for s in TODO_STATUSES}
+    by_delegate = {}
+    todays, overdue, completed, total = [], [], [], 0
+    for d in docs:
+        d = doc_to_out(d)
+        total += 1
+        by_priority[d.get("priority", "medium")] = by_priority.get(d.get("priority", "medium"), 0) + 1
+        by_status[d.get("status", "not_started")] = by_status.get(d.get("status", "not_started"), 0) + 1
+        deleg = d.get("delegate_to_name") or "Self"
+        by_delegate[deleg] = by_delegate.get(deleg, 0) + 1
+        if d.get("done"):
+            completed.append(d)
+        else:
+            if d.get("due_date") == today:
+                todays.append(d)
+            elif d.get("due_date") and d.get("due_date") < today:
+                overdue.append(d)
+    return {
+        "counts": {
+            "total": total,
+            "todays": len(todays),
+            "overdue": len(overdue),
+            "completed": len(completed),
+        },
+        "by_priority": by_priority,
+        "by_status": by_status,
+        "by_delegate": [{"name": k, "count": v} for k, v in sorted(by_delegate.items(), key=lambda x: -x[1])[:10]],
+        "todays": todays[:20],
+        "overdue": overdue[:20],
+        "meta": {"priorities": TODO_PRIORITIES, "statuses": TODO_STATUSES, "categories": TODO_CATEGORIES},
+    }
 
 
 class MeetingIn(BaseModel):
