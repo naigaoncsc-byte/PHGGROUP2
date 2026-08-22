@@ -1313,7 +1313,58 @@ async def delete_task(tid: str, user: dict = Depends(get_current_user)):
 
 TODO_PRIORITIES = ["low", "medium", "high", "very_high", "now"]
 TODO_STATUSES = ["not_started", "in_progress", "done"]
-TODO_CATEGORIES = ["Personal", "Office Work", "Sales", "Legal", "Finance", "Other"]
+TODO_DEFAULT_CATEGORIES = ["Personal", "Office Work", "Sales", "Legal", "Finance", "Other"]
+
+
+class CategoryIn(BaseModel):
+    name: str
+
+
+@api.get("/todo-categories")
+async def list_todo_categories(user: dict = Depends(get_current_user)):
+    """Return the merged category list — user-added + built-in defaults."""
+    docs = await db.todo_categories.find({}).sort("name", 1).to_list(200)
+    custom = [d.get("name") for d in docs if d.get("name")]
+    seen = set()
+    merged = []
+    for name in TODO_DEFAULT_CATEGORIES + custom:
+        low = name.strip().lower()
+        if low and low not in seen:
+            seen.add(low)
+            merged.append(name.strip())
+    return {"items": merged, "custom": custom, "defaults": TODO_DEFAULT_CATEGORIES}
+
+
+@api.post("/todo-categories")
+async def create_todo_category(payload: CategoryIn, user: dict = Depends(get_current_user)):
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(400, "Category name required")
+    if len(name) > 40:
+        raise HTTPException(400, "Category name too long")
+    if any(name.lower() == c.lower() for c in TODO_DEFAULT_CATEGORIES):
+        return {"ok": True, "name": name, "existing": True}
+    existing = await db.todo_categories.find_one({"name_lower": name.lower()})
+    if existing:
+        return {"ok": True, "name": name, "existing": True}
+    await db.todo_categories.insert_one({
+        "name": name,
+        "name_lower": name.lower(),
+        "created_by": user["id"],
+        "created_by_name": user.get("name", ""),
+        "created_at": now_iso(),
+    })
+    return {"ok": True, "name": name}
+
+
+@api.delete("/todo-categories/{name}")
+async def delete_todo_category(name: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    if any(name.lower() == c.lower() for c in TODO_DEFAULT_CATEGORIES):
+        raise HTTPException(400, "Cannot delete a built-in category")
+    r = await db.todo_categories.delete_one({"name_lower": name.lower()})
+    if r.deleted_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
 
 
 class TodoIn(BaseModel):
@@ -1447,7 +1498,7 @@ async def todos_dashboard(user: dict = Depends(get_current_user)):
         "by_delegate": [{"name": k, "count": v} for k, v in sorted(by_delegate.items(), key=lambda x: -x[1])[:10]],
         "todays": todays[:20],
         "overdue": overdue[:20],
-        "meta": {"priorities": TODO_PRIORITIES, "statuses": TODO_STATUSES, "categories": TODO_CATEGORIES},
+        "meta": {"priorities": TODO_PRIORITIES, "statuses": TODO_STATUSES, "categories": TODO_DEFAULT_CATEGORIES},
     }
 
 
@@ -2117,6 +2168,24 @@ async def list_staff(search: Optional[str] = None, user: dict = Depends(require_
 
 
 LEAD_ELIGIBLE_ROLES = ["sales_executive", "telecaller", "team_leader", "manager", "reception"]
+
+
+@api.get("/staff/all-delegatable")
+async def staff_all_delegatable(user: dict = Depends(get_current_user)):
+    """Every user with a login (any role except customer). Used for task delegation."""
+    docs = await db.users.find({"role": {"$nin": ["customer"]}}).to_list(1000)
+    out = []
+    for u in docs:
+        out.append({
+            "id": str(u["_id"]),
+            "name": u.get("name") or u.get("email", "—"),
+            "role": u.get("role", ""),
+            "branch": u.get("branch") or "",
+            "email": u.get("email", ""),
+        })
+    out.sort(key=lambda x: x["name"].lower())
+    return {"items": out}
+
 
 
 @api.get("/staff/eligible-for-leads")

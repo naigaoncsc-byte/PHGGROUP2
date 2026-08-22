@@ -23,7 +23,7 @@ const PRIORITY_META = {
 };
 const STATUSES = ["not_started", "in_progress", "done"];
 const STATUS_LABEL = { not_started: "Not Started", in_progress: "In Progress", done: "Done" };
-const CATEGORIES = ["Personal", "Office Work", "Sales", "Legal", "Finance", "Other"];
+const DEFAULT_CATEGORIES = ["Personal", "Office Work", "Sales", "Legal", "Finance", "Other"];
 const EMPTY = { text: "", description: "", priority: "medium", status: "not_started", category: "Personal", delegate_to: "", delegate_to_name: "", due_date: "" };
 
 export default function AdminTodos() {
@@ -31,16 +31,26 @@ export default function AdminTodos() {
   const [tab, setTab] = useState("list");
   const [dashboard, setDashboard] = useState(null);
   const [staff, setStaff] = useState([]);
-  const [filter, setFilter] = useState({ priority: "all", status: "all", category: "all" });
+  const [categories, setCategories] = useState(DEFAULT_CATEGORIES);
+  const [customCats, setCustomCats] = useState([]);
+  const [filter, setFilter] = useState({ priority: "all", status: "all", category: "all", delegate: "all" });
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
+  const [newCat, setNewCat] = useState("");
 
   const load = async () => {
     const { data } = await api.get("/todos");
     setItems(data);
+  };
+  const loadCategories = async () => {
+    try {
+      const { data } = await api.get("/todo-categories");
+      setCategories(data.items || DEFAULT_CATEGORIES);
+      setCustomCats(data.custom || []);
+    } catch { setCategories(DEFAULT_CATEGORIES); }
   };
   const loadDashboard = async () => {
     const { data } = await api.get("/todos/dashboard");
@@ -48,16 +58,44 @@ export default function AdminTodos() {
   };
   useEffect(() => {
     load();
-    api.get("/staff/eligible-for-leads").then((r) => setStaff(r.data.items || [])).catch(() => setStaff([]));
+    loadCategories();
+    api.get("/staff/all-delegatable").then((r) => setStaff(r.data.items || [])).catch(() => setStaff([]));
   }, []);
   useEffect(() => { if (tab === "dashboard") loadDashboard(); /* eslint-disable-next-line */ }, [tab, items]);
+
+  const addNewCategory = async () => {
+    const name = newCat.trim();
+    if (!name) return;
+    try {
+      await api.post("/todo-categories", { name });
+      toast.success(`Category "${name}" added`);
+      setNewCat("");
+      await loadCategories();
+      setForm((f) => ({ ...f, category: name }));
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Failed");
+    }
+  };
+
+  const deleteCat = async (name) => {
+    if (!window.confirm(`Delete category "${name}"?`)) return;
+    try {
+      await api.delete(`/todo-categories/${encodeURIComponent(name)}`);
+      toast.success("Category deleted");
+      loadCategories();
+    } catch (e) { toast.error(e.response?.data?.detail || "Failed"); }
+  };
 
   const filtered = useMemo(() => {
     return items.filter((t) => {
       if (filter.priority !== "all" && (t.priority || "medium") !== filter.priority) return false;
       if (filter.status !== "all" && (t.status || (t.done ? "done" : "not_started")) !== filter.status) return false;
       if (filter.category !== "all" && (t.category || "Personal") !== filter.category) return false;
-      if (search.trim() && !(`${t.text} ${t.description || ""}`).toLowerCase().includes(search.trim().toLowerCase())) return false;
+      if (filter.delegate !== "all") {
+        if (filter.delegate === "__self__") { if (t.delegate_to) return false; }
+        else if (t.delegate_to !== filter.delegate) return false;
+      }
+      if (search.trim() && !(`${t.text} ${t.description || ""} ${t.delegate_to_name || ""}`).toLowerCase().includes(search.trim().toLowerCase())) return false;
       return true;
     });
   }, [items, filter, search]);
@@ -133,7 +171,7 @@ export default function AdminTodos() {
 
         <TabsContent value="list" className="mt-6 space-y-3">
           <div className="flex flex-wrap gap-2">
-            <Input placeholder="Search tasks…" value={search} onChange={(e) => setSearch(e.target.value)} className="w-56" data-testid="todo-search" />
+            <Input placeholder="Search task / description / staff…" value={search} onChange={(e) => setSearch(e.target.value)} className="w-64" data-testid="todo-search" />
             <Select value={filter.priority} onValueChange={(v) => setFilter({ ...filter, priority: v })}>
               <SelectTrigger className="w-36" data-testid="filter-priority"><SelectValue placeholder="Priority" /></SelectTrigger>
               <SelectContent>
@@ -152,7 +190,15 @@ export default function AdminTodos() {
               <SelectTrigger className="w-40" data-testid="filter-category"><SelectValue placeholder="Category" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All categories</SelectItem>
-                {CATEGORIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                {categories.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={filter.delegate} onValueChange={(v) => setFilter({ ...filter, delegate: v })}>
+              <SelectTrigger className="w-44" data-testid="filter-delegate"><SelectValue placeholder="Delegate" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All delegates</SelectItem>
+                <SelectItem value="__self__">Own tasks (not delegated)</SelectItem>
+                {staff.map((s) => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
@@ -286,8 +332,24 @@ export default function AdminTodos() {
                 <Label>Category</Label>
                 <Select value={form.category} onValueChange={(v) => setForm({ ...form, category: v })}>
                   <SelectTrigger data-testid="t-category"><SelectValue /></SelectTrigger>
-                  <SelectContent>{CATEGORIES.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
+                  <SelectContent>
+                    {categories.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                  </SelectContent>
                 </Select>
+                <div className="flex gap-1 mt-1.5">
+                  <Input value={newCat} onChange={(e) => setNewCat(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addNewCategory(); } }} placeholder="+ Add new category" className="h-7 text-xs" data-testid="new-category-input" />
+                  <Button type="button" size="sm" variant="outline" onClick={addNewCategory} className="h-7 px-2" data-testid="new-category-btn">Save</Button>
+                </div>
+                {customCats.length > 0 && (
+                  <div className="flex flex-wrap gap-1 mt-2">
+                    {customCats.map((c) => (
+                      <span key={c} className="text-[10px] bg-brand-50 text-brand px-1.5 py-0.5 rounded flex items-center gap-1">
+                        {c}
+                        <button type="button" onClick={() => deleteCat(c)} className="hover:text-red-600" aria-label={`Delete ${c}`}>×</button>
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
             <div>
