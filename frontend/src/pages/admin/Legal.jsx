@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { Plus, Download, Eye, Trash2, ShieldAlert, ScrollText, FileSignature, Clock, User } from "lucide-react";
+import { Plus, Download, Eye, Trash2, ShieldAlert, ScrollText, FileSignature, Clock, User, FileText, MessageCircle } from "lucide-react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { toast, Toaster } from "sonner";
 import { useAuth } from "@/context/AuthContext";
@@ -25,6 +25,8 @@ const EMPTY = {
   consideration: 0, token_amount: 0, security_deposit: 0, duration_months: 11, possession_date: "", renewal_date: "",
   place: "Vasai, Palghar", agreement_date: TODAY, witness_1: "", witness_2: "", custom_terms: "",
   workflow_status: "new",
+  agreement_value: 0, downpayment: 0, government_value: 0, stamp_duty: 0, regn_fee: 0, dhc: 0, society_trf_set: 0, other_service_chg: 0,
+  documents_required: "PAN CARD / ADHAR CARD COPY\nPHOTO\nSHARE CERTIFICATE\nSOC. MAINTENANCE BILL & SOC CERTIFICATE\nELECTRICITY BILL\nPROPERTY TAX\nASSESSMENT CERTIFICATE\nLOAN OUTSTANDING STATEMENT",
 };
 
 const TYPE_LABEL = { sale: "Sale Agreement", rent: "Rental Agreement", leave_license: "Leave & License" };
@@ -48,6 +50,56 @@ export default function AdminLegal() {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareCtx, setShareCtx] = useState(null); // { source: 'quotation'|'agreement', agreementId?, defaultPhone?, title }
+  const [sharePhone, setSharePhone] = useState("");
+  const [shareFormat, setShareFormat] = useState("pdf");
+  const [shareBusy, setShareBusy] = useState(false);
+
+  const openShareForQuotation = () => {
+    // Pull default WhatsApp number from Party 2 (client) then Party 1
+    const def = (form.party_second_mobile || form.party_first_mobile || "").replace(/\D/g, "").slice(-10);
+    setSharePhone(def);
+    setShareFormat("pdf");
+    setShareCtx({ source: "quotation", title: `Quotation for ${form.party_second_name || form.party_first_name || "client"}` });
+    setShareOpen(true);
+  };
+
+  const openShareForAgreement = (a) => {
+    const def = (a.party_second_mobile || a.party_first_mobile || "").replace(/\D/g, "").slice(-10);
+    setSharePhone(def);
+    setShareFormat("pdf");
+    setShareCtx({ source: "agreement", agreementId: a.id, agreementNo: a.agreement_no, clientName: a.party_second_name, title: `Agreement ${a.agreement_no}` });
+    setShareOpen(true);
+  };
+
+  const sendOnWhatsapp = async () => {
+    const cleaned = (sharePhone || "").replace(/\D/g, "");
+    if (cleaned.length < 10) { toast.error("Enter a valid 10-digit WhatsApp number"); return; }
+    const waNumber = cleaned.length === 10 ? `91${cleaned}` : cleaned;
+    setShareBusy(true);
+    try {
+      let res;
+      if (shareCtx.source === "quotation") {
+        res = await api.post("/legal/quotation/share", { ...quotationPayload(), share_format: shareFormat });
+      } else {
+        const kind = shareFormat === "docx" ? "quotation_docx" : "agreement_pdf";
+        res = await api.post(`/legal/agreements/${shareCtx.agreementId}/share`, { kind });
+      }
+      const url = res.data.share_url;
+      const label = shareCtx.source === "quotation"
+        ? `Hi, please find your property quotation from Property Hubs Group here:\n${url}\n\nRegards,\nProperty Hubs Group`
+        : `Hi, please find your ${shareCtx.title} from Property Hubs Group here:\n${url}\n\nRegards,\nProperty Hubs Group`;
+      const wa = `https://wa.me/${waNumber}?text=${encodeURIComponent(label)}`;
+      window.open(wa, "_blank", "noopener");
+      toast.success("Opening WhatsApp — the link is copied in the message.");
+      setShareOpen(false);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "WhatsApp share failed");
+    } finally {
+      setShareBusy(false);
+    }
+  };
 
   const load = async () => {
     if (!allowedView) return;
@@ -106,6 +158,40 @@ export default function AdminLegal() {
       window.open(url, "_blank");
     } catch (e) {
       toast.error(e.response?.data?.detail || "Preview failed");
+    } finally { setBusy(false); }
+  };
+
+  const quotationPayload = () => ({
+    ...form,
+    consideration: Number(form.consideration) || 0,
+    token_amount: Number(form.token_amount) || 0,
+    agreement_value: Number(form.agreement_value) || 0,
+    downpayment: Number(form.downpayment) || 0,
+    government_value: Number(form.government_value) || 0,
+    stamp_duty: Number(form.stamp_duty) || 0,
+    regn_fee: Number(form.regn_fee) || 0,
+    dhc: Number(form.dhc) || 0,
+    society_trf_set: Number(form.society_trf_set) || 0,
+    other_service_chg: Number(form.other_service_chg) || 0,
+  });
+
+  const generateQuotation = async (kind) => {
+    try {
+      setBusy(true);
+      const res = await api.post(`/legal/quotation/preview.${kind}`, quotationPayload(), { responseType: "blob" });
+      const url = URL.createObjectURL(res.data);
+      if (kind === "pdf") {
+        window.open(url, "_blank");
+      } else {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `quotation_${(form.party_first_name || "client").replace(/[^a-z0-9]/gi, "_")}.docx`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 500);
+      }
+      toast.success(`Quotation ${kind.toUpperCase()} generated`);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Quotation failed");
     } finally { setBusy(false); }
   };
 
@@ -258,6 +344,7 @@ export default function AdminLegal() {
                 </td>
                 <td className="px-4 py-3 text-right">
                   <Button variant="ghost" size="sm" onClick={() => downloadPdf(a)} data-testid={`download-${a.id}`}><Download size={14} /></Button>
+                  <Button variant="ghost" size="sm" onClick={() => openShareForAgreement(a)} data-testid={`whatsapp-${a.id}`} title="Send on WhatsApp"><MessageCircle size={14} className="text-emerald-600" /></Button>
                   <Button variant="ghost" size="sm" onClick={() => del(a)}><Trash2 size={14} className="text-destructive" /></Button>
                 </td>
               </tr>
@@ -360,6 +447,43 @@ export default function AdminLegal() {
               <div><Label>Witness 2</Label><Input value={form.witness_2} onChange={(e) => setForm({ ...form, witness_2: e.target.value })} /></div>
             </div>
 
+            <div className="rounded-lg border border-gold/40 bg-gold/5 p-4" data-testid="quotation-section">
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <div className="text-[10px] uppercase tracking-widest text-gold-dark">Client quotation</div>
+                  <div className="text-xs text-muted-foreground">Fill in the breakdown, then generate a PDF or Word doc to share with the client.</div>
+                </div>
+                <div className="flex gap-2">
+                  <Button type="button" size="sm" variant="outline" onClick={() => generateQuotation("pdf")} disabled={busy} data-testid="quote-pdf-btn"><FileText size={12} className="mr-1" />PDF</Button>
+                  <Button type="button" size="sm" variant="outline" onClick={() => generateQuotation("docx")} disabled={busy} data-testid="quote-docx-btn"><Download size={12} className="mr-1" />Word</Button>
+                  <Button type="button" size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={openShareForQuotation} disabled={busy} data-testid="quote-whatsapp-btn"><MessageCircle size={12} className="mr-1" />WhatsApp</Button>
+                </div>
+              </div>
+              <div className="grid md:grid-cols-3 gap-3">
+                <div><Label className="text-xs">Agreement value (Rs.)</Label><Input type="number" value={form.agreement_value} onChange={(e) => setForm({ ...form, agreement_value: e.target.value })} data-testid="q-agreement" /></div>
+                <div><Label className="text-xs">Downpayment (Rs.)</Label><Input type="number" value={form.downpayment} onChange={(e) => setForm({ ...form, downpayment: e.target.value })} data-testid="q-downpayment" /></div>
+                <div><Label className="text-xs">Government value (Rs.)</Label><Input type="number" value={form.government_value} onChange={(e) => setForm({ ...form, government_value: e.target.value })} data-testid="q-govvalue" /></div>
+                <div><Label className="text-xs">Stamp duty (Rs.)</Label><Input type="number" value={form.stamp_duty} onChange={(e) => setForm({ ...form, stamp_duty: e.target.value })} data-testid="q-stampduty" /></div>
+                <div><Label className="text-xs">Regn. fee (Rs.)</Label><Input type="number" value={form.regn_fee} onChange={(e) => setForm({ ...form, regn_fee: e.target.value })} data-testid="q-regnfee" /></div>
+                <div><Label className="text-xs">DHC (Rs.)</Label><Input type="number" value={form.dhc} onChange={(e) => setForm({ ...form, dhc: e.target.value })} data-testid="q-dhc" /></div>
+                <div><Label className="text-xs">Society trf. set (Rs.)</Label><Input type="number" value={form.society_trf_set} onChange={(e) => setForm({ ...form, society_trf_set: e.target.value })} data-testid="q-soctrf" /></div>
+                <div className="md:col-span-2"><Label className="text-xs">Other & service chg (Rs.)</Label><Input type="number" value={form.other_service_chg} onChange={(e) => setForm({ ...form, other_service_chg: e.target.value })} data-testid="q-other" /></div>
+              </div>
+              <div className="grid gap-2 mt-3 md:grid-cols-2 items-end">
+                <div>
+                  <Label className="text-xs">Documents required <span className="text-muted-foreground">(one per line)</span></Label>
+                  <Textarea rows={6} value={form.documents_required} onChange={(e) => setForm({ ...form, documents_required: e.target.value })} data-testid="q-docs" className="text-xs font-mono" />
+                </div>
+                <div className="rounded-lg bg-white p-3 border border-border">
+                  <div className="text-[10px] uppercase tracking-widest text-brand mb-1">Quotation total</div>
+                  <div className="font-display text-2xl text-brand">
+                    ₹ {(Number(form.stamp_duty || 0) + Number(form.regn_fee || 0) + Number(form.dhc || 0) + Number(form.society_trf_set || 0) + Number(form.other_service_chg || 0)).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-[10px] text-muted-foreground mt-1">Sum of stamp duty + regn + DHC + society + other/service</div>
+                </div>
+              </div>
+            </div>
+
             <div><Label>Additional / custom clauses (optional)</Label><Textarea rows={3} value={form.custom_terms} onChange={(e) => setForm({ ...form, custom_terms: e.target.value })} placeholder="One clause per line" /></div>
 
             <DialogFooter className="gap-2">
@@ -367,6 +491,74 @@ export default function AdminLegal() {
               <Button type="submit" disabled={busy} className="bg-brand text-white hover:bg-brand-600" data-testid="a-submit"><FileSignature size={14} className="mr-2" />{busy ? "Generating…" : "Generate & save"}</Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* WhatsApp share dialog */}
+      <Dialog open={shareOpen} onOpenChange={setShareOpen}>
+        <DialogContent className="max-w-md" data-testid="whatsapp-share-dialog">
+          <DialogHeader>
+            <DialogTitle className="font-display text-2xl flex items-center gap-2">
+              <MessageCircle size={20} className="text-emerald-600" /> Send on WhatsApp
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-900">
+              <div className="font-semibold mb-1">{shareCtx?.title || "Document"}</div>
+              A public download link (valid for 7 days) will be generated and WhatsApp will open with a pre-filled message. Tap send on WhatsApp to deliver.
+            </div>
+            <div>
+              <Label>Client WhatsApp number</Label>
+              <div className="flex gap-2 items-center mt-1">
+                <span className="text-sm font-medium bg-muted px-2 py-2 rounded border border-border">+91</span>
+                <Input
+                  inputMode="numeric"
+                  maxLength={10}
+                  value={sharePhone}
+                  onChange={(e) => setSharePhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
+                  placeholder="10-digit mobile"
+                  data-testid="whatsapp-phone-input"
+                />
+              </div>
+              <div className="text-[10px] text-muted-foreground mt-1">Pre-filled from client's mobile — edit if needed.</div>
+            </div>
+            <div>
+              <Label>Attach as</Label>
+              <div className="grid grid-cols-2 gap-2 mt-1">
+                <button
+                  type="button"
+                  onClick={() => setShareFormat("pdf")}
+                  className={`rounded-lg border p-3 text-left text-sm flex items-center gap-2 transition ${shareFormat === "pdf" ? "border-brand bg-brand-50 text-brand" : "border-border hover:border-brand/40"}`}
+                  data-testid="share-format-pdf"
+                >
+                  <FileText size={16} /> PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShareFormat("docx")}
+                  className={`rounded-lg border p-3 text-left text-sm flex items-center gap-2 transition ${shareFormat === "docx" ? "border-brand bg-brand-50 text-brand" : "border-border hover:border-brand/40"}`}
+                  data-testid="share-format-docx"
+                >
+                  <Download size={16} /> Word (.docx)
+                </button>
+              </div>
+              {shareCtx?.source === "agreement" && shareFormat === "docx" && (
+                <div className="text-[10px] text-amber-700 mt-1">Note: for saved agreements, Word share will send the quotation as .docx (agreement docx is not generated yet).</div>
+              )}
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setShareOpen(false)} disabled={shareBusy}>Cancel</Button>
+              <Button
+                type="button"
+                className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                onClick={sendOnWhatsapp}
+                disabled={shareBusy || !sharePhone || sharePhone.length < 10}
+                data-testid="whatsapp-send-btn"
+              >
+                <MessageCircle size={14} className="mr-2" />{shareBusy ? "Generating…" : "Open WhatsApp"}
+              </Button>
+            </DialogFooter>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

@@ -52,6 +52,20 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 - Suppressed ResizeObserver dev overlay pointer interception in `index.js`
 - Testing: iteration_17.json → 6/6 backend + 26/26 frontend PASSED
 
+### Feb 2026 (this fork — Legal Quotation + WhatsApp Share)
+- Backend: `_generate_quotation_pdf` / `_generate_quotation_docx` (reportlab + python-docx)
+- Legal.jsx: Client Quotation section inside New Agreement dialog (8 fields + docs list + live total)
+- Endpoints: `POST /api/legal/quotation/preview.pdf|.docx`, `GET /api/legal/agreements/{aid}/quotation.pdf|.docx`
+- **WhatsApp share flow (Feb 22)** — Bug-fixed missing FileText/MessageCircle imports (was crashing Legal.jsx)
+  - Backend: `shared_files` mongo collection + `/app/backend/shared_files/` disk storage (7-day TTL)
+  - `POST /api/legal/quotation/share {share_format: pdf|docx}` → returns public share URL
+  - `POST /api/legal/agreements/{aid}/share {kind: agreement_pdf|quotation_pdf|quotation_docx}`
+  - `GET /api/legal/shared/{token}` — **no auth**; K8s-ingress-aware base URL via x-forwarded-host
+  - Frontend: "WhatsApp" button in Quotation section + WhatsApp icon in each agreement row
+  - Small dialog: +91 prefix, 10-digit phone (pre-filled from Party 2 mobile), PDF/Word toggle
+  - Click → generates share link, opens `wa.me/91<num>?text=<message with link>` in new tab
+  - Verified end-to-end via curl: PDF 3045B, DOCX 37KB, agreement PDF 6037B, public link works without cookie
+
 ## Personas
 1. Super Admin — branches, users, permissions, backups
 2. Sales Executive — leads pipeline, assigned properties

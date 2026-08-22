@@ -2878,6 +2878,16 @@ class AgreementIn(BaseModel):
     witness_2: Optional[str] = ""
     custom_terms: Optional[str] = ""
     workflow_status: Literal["new", "in_progress", "completed", "delivered"] = "new"
+    # Quotation fields
+    agreement_value: Optional[float] = 0
+    downpayment: Optional[float] = 0
+    government_value: Optional[float] = 0
+    stamp_duty: Optional[float] = 0
+    regn_fee: Optional[float] = 0
+    dhc: Optional[float] = 0
+    society_trf_set: Optional[float] = 0
+    other_service_chg: Optional[float] = 0
+    documents_required: Optional[str] = ""
 
 
 WORKFLOW_ORDER = ["new", "in_progress", "completed", "delivered"]
@@ -3057,6 +3067,347 @@ async def preview_agreement(
         iter([pdf_bytes]),
         media_type="application/pdf",
         headers={"Content-Disposition": 'inline; filename="preview.pdf"'},
+    )
+
+
+DEFAULT_QUOTATION_DOCS = (
+    "PAN CARD / ADHAR CARD COPY\n"
+    "PHOTO\n"
+    "SHARE CERTIFICATE\n"
+    "SOC. MAINTENANCE BILL & SOC CERTIFICATE\n"
+    "ELECTRICITY BILL\n"
+    "PROPERTY TAX\n"
+    "ASSESSMENT CERTIFICATE\n"
+    "LOAN OUTSTANDING STATEMENT"
+)
+
+
+def _quotation_rows(payload: dict):
+    def num(k):
+        v = payload.get(k, 0) or 0
+        try: return float(v)
+        except Exception: return 0.0
+    rows = [
+        ("AGREEMENT VALUE", num("agreement_value")),
+        ("DOWNPAYMENT", num("downpayment")),
+        ("GOVERMENT VALUE", num("government_value")),
+        ("STAMP DUTY", num("stamp_duty")),
+        ("REGN. FEE", num("regn_fee")),
+        ("DHC", num("dhc")),
+        ("SOCIETY TRF. SET", num("society_trf_set")),
+        ("OTHER & SERVICE CHG", num("other_service_chg")),
+    ]
+    total = sum(v for _, v in rows[3:])  # Stamp duty + reg fee + DHC + soc trf + other + service
+    # Client-facing "total" as shown in the image is sum of gov charges + service charges
+    return rows, total
+
+
+def _generate_quotation_pdf(payload: dict) -> bytes:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+    from reportlab.lib.units import mm
+    stream = io.BytesIO()
+    doc = SimpleDocTemplate(stream, pagesize=A4, leftMargin=18*mm, rightMargin=18*mm, topMargin=18*mm, bottomMargin=18*mm)
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle("t", parent=styles["Title"], fontSize=18, textColor=colors.HexColor("#0F4C81"), alignment=1)
+    sub_style = ParagraphStyle("s", parent=styles["Normal"], fontSize=10, textColor=colors.grey, alignment=1)
+    label_style = ParagraphStyle("l", parent=styles["Normal"], fontSize=10, textColor=colors.HexColor("#0F4C81"), spaceBefore=6)
+    body_style = ParagraphStyle("b", parent=styles["Normal"], fontSize=10, leading=13)
+    party = payload.get("party_first_name") or payload.get("party_second_name") or "CLIENT"
+    prop = payload.get("property_address", "")
+    elements = [
+        Paragraph("QUOTATION", title_style),
+        Paragraph("Property Hubs Group", sub_style),
+        Spacer(1, 8),
+        Paragraph(f"<b>Client:</b> {party}", body_style),
+        Paragraph(f"<b>Property:</b> {prop}", body_style),
+        Paragraph(f"<b>Date:</b> {payload.get('agreement_date') or datetime.now(timezone.utc).strftime('%d-%b-%Y')}", body_style),
+        Spacer(1, 12),
+    ]
+    rows, total = _quotation_rows(payload)
+    data = [["PARTICULARS", "AMOUNT (Rs.)"]]
+    for label, amt in rows:
+        data.append([label, f"{amt:,.2f}"])
+    data.append(["TOTAL (Stamp Duty + Regn + DHC + Society + Other/Service)", f"{total:,.2f}"])
+    tbl = Table(data, colWidths=[110*mm, 55*mm])
+    tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0F4C81")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 10),
+        ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#94a3b8")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, colors.HexColor("#f8fafc")]),
+        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#D4AF37")),
+        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    elements.append(tbl)
+    elements.append(Spacer(1, 16))
+    elements.append(Paragraph("<b>DOCUMENTS REQUIRED</b>", label_style))
+    docs_text = payload.get("documents_required") or DEFAULT_QUOTATION_DOCS
+    for line in docs_text.split("\n"):
+        line = line.strip()
+        if line:
+            elements.append(Paragraph(f"\u2022 {line}", body_style))
+    elements.append(Spacer(1, 18))
+    elements.append(Paragraph("<i>All figures are indicative and subject to final agreement. Government charges may vary at time of registration.</i>", ParagraphStyle("f", parent=styles["Normal"], fontSize=8, textColor=colors.grey)))
+    elements.append(Spacer(1, 22))
+    elements.append(Paragraph("_________________________<br/>Authorised Signatory<br/>Property Hubs Group", body_style))
+    doc.build(elements)
+    stream.seek(0)
+    return stream.getvalue()
+
+
+def _generate_quotation_docx(payload: dict) -> bytes:
+    from docx import Document
+    from docx.shared import Pt, RGBColor, Cm
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+    d = Document()
+    section = d.sections[0]
+    section.left_margin = Cm(2); section.right_margin = Cm(2)
+    title = d.add_paragraph(); title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = title.add_run("QUOTATION"); run.bold = True; run.font.size = Pt(20); run.font.color.rgb = RGBColor(0x0F, 0x4C, 0x81)
+    sub = d.add_paragraph(); sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    sub.add_run("Property Hubs Group").font.size = Pt(10)
+    d.add_paragraph()
+    party = payload.get("party_first_name") or payload.get("party_second_name") or "CLIENT"
+    for label, val in [("Client", party), ("Property", payload.get("property_address", "")), ("Date", payload.get("agreement_date") or datetime.now(timezone.utc).strftime('%d-%b-%Y'))]:
+        p = d.add_paragraph()
+        r = p.add_run(f"{label}: "); r.bold = True
+        p.add_run(val)
+    d.add_paragraph()
+    rows, total = _quotation_rows(payload)
+    table = d.add_table(rows=len(rows) + 2, cols=2)
+    table.style = "Light Grid Accent 1"
+    # Header
+    hdr = table.rows[0].cells
+    for i, txt in enumerate(["PARTICULARS", "AMOUNT (Rs.)"]):
+        p = hdr[i].paragraphs[0]
+        r = p.add_run(txt); r.bold = True
+    for i, (label, amt) in enumerate(rows, start=1):
+        table.rows[i].cells[0].text = label
+        table.rows[i].cells[1].text = f"{amt:,.2f}"
+    total_cells = table.rows[-1].cells
+    tp = total_cells[0].paragraphs[0]; tr = tp.add_run("TOTAL"); tr.bold = True
+    tp2 = total_cells[1].paragraphs[0]; tr2 = tp2.add_run(f"{total:,.2f}"); tr2.bold = True
+    d.add_paragraph()
+    heading = d.add_paragraph()
+    hr = heading.add_run("DOCUMENTS REQUIRED"); hr.bold = True; hr.font.color.rgb = RGBColor(0x0F, 0x4C, 0x81)
+    docs_text = payload.get("documents_required") or DEFAULT_QUOTATION_DOCS
+    for line in docs_text.split("\n"):
+        line = line.strip()
+        if line:
+            d.add_paragraph(line, style="List Bullet")
+    d.add_paragraph()
+    fp = d.add_paragraph(); fr = fp.add_run("All figures are indicative and subject to final agreement. Government charges may vary at time of registration.")
+    fr.italic = True; fr.font.size = Pt(9)
+    d.add_paragraph(); d.add_paragraph(); d.add_paragraph()
+    sig = d.add_paragraph("_________________________\nAuthorised Signatory\nProperty Hubs Group")
+    stream = io.BytesIO(); d.save(stream); stream.seek(0)
+    return stream.getvalue()
+
+
+@api.post("/legal/quotation/preview.pdf")
+async def quotation_preview_pdf(
+    payload: AgreementIn,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+):
+    pdf = _generate_quotation_pdf(payload.model_dump())
+    return StreamingResponse(
+        iter([pdf]),
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'inline; filename="quotation.pdf"'},
+    )
+
+
+@api.post("/legal/quotation/preview.docx")
+async def quotation_preview_docx(
+    payload: AgreementIn,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+):
+    docx_bytes = _generate_quotation_docx(payload.model_dump())
+    return StreamingResponse(
+        iter([docx_bytes]),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": 'attachment; filename="quotation.docx"'},
+    )
+
+
+@api.get("/legal/agreements/{aid}/quotation.pdf")
+async def saved_agreement_quotation_pdf(aid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive"))):
+    try:
+        doc = await db.legal_agreements.find_one({"_id": ObjectId(aid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not doc:
+        raise HTTPException(404, "Not found")
+    pdf = _generate_quotation_pdf(doc)
+    filename = f"quotation_{doc.get('agreement_no', aid)}.pdf"
+    return StreamingResponse(
+        iter([pdf]), media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@api.get("/legal/agreements/{aid}/quotation.docx")
+async def saved_agreement_quotation_docx(aid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive"))):
+    try:
+        doc = await db.legal_agreements.find_one({"_id": ObjectId(aid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not doc:
+        raise HTTPException(404, "Not found")
+    docx_bytes = _generate_quotation_docx(doc)
+    filename = f"quotation_{doc.get('agreement_no', aid)}.docx"
+    return StreamingResponse(
+        iter([docx_bytes]),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+# ---------- Legal share (WhatsApp / public download links) ----------
+SHARED_DIR = ROOT_DIR / "shared_files"
+SHARED_DIR.mkdir(exist_ok=True)
+SHARE_TTL_DAYS = 7
+
+_KIND_MEDIA = {
+    "quotation_pdf": ("application/pdf", ".pdf"),
+    "quotation_docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".docx"),
+    "agreement_pdf": ("application/pdf", ".pdf"),
+}
+
+
+def _public_base_url(request: Request) -> str:
+    # Prefer forwarded host/proto (K8s ingress) so the URL is accessible outside the cluster
+    fwd_proto = request.headers.get("x-forwarded-proto")
+    fwd_host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+    if fwd_host:
+        proto = fwd_proto or ("https" if request.url.scheme in ("https",) else "http")
+        return f"{proto}://{fwd_host}".rstrip("/")
+    return str(request.base_url).rstrip("/")
+
+
+async def _store_shared_file(*, data: bytes, kind: str, filename_hint: str, user: dict) -> dict:
+    if kind not in _KIND_MEDIA:
+        raise HTTPException(400, "Invalid share kind")
+    _, ext = _KIND_MEDIA[kind]
+    token = secrets.token_urlsafe(24)
+    safe_hint = re.sub(r"[^A-Za-z0-9._-]+", "_", (filename_hint or "document").strip()) or "document"
+    stored_name = f"{token}{ext}"
+    path = SHARED_DIR / stored_name
+    path.write_bytes(data)
+    now = datetime.now(timezone.utc)
+    doc = {
+        "token": token,
+        "kind": kind,
+        "filename": f"{safe_hint}{ext}",
+        "path": str(path),
+        "size": len(data),
+        "created_at": now,
+        "expires_at": now + timedelta(days=SHARE_TTL_DAYS),
+        "created_by_id": user.get("id"),
+        "created_by_name": user.get("full_name") or user.get("email"),
+    }
+    await db.shared_files.insert_one(doc)
+    return doc
+
+
+class QuotationShareIn(AgreementIn):
+    share_format: Literal["pdf", "docx"] = "pdf"
+
+
+@api.post("/legal/quotation/share")
+async def share_quotation(
+    payload: QuotationShareIn,
+    request: Request,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+):
+    body = payload.model_dump()
+    fmt = body.pop("share_format", "pdf")
+    if fmt == "docx":
+        data = _generate_quotation_docx(body)
+        kind = "quotation_docx"
+    else:
+        data = _generate_quotation_pdf(body)
+        kind = "quotation_pdf"
+    hint = f"quotation_{(body.get('party_second_name') or body.get('party_first_name') or 'client')}"
+    stored = await _store_shared_file(data=data, kind=kind, filename_hint=hint, user=user)
+    base = _public_base_url(request)
+    return {
+        "share_url": f"{base}/api/legal/shared/{stored['token']}",
+        "token": stored["token"],
+        "filename": stored["filename"],
+        "kind": kind,
+        "expires_at": stored["expires_at"].isoformat(),
+    }
+
+
+class AgreementShareIn(BaseModel):
+    kind: Literal["agreement_pdf", "quotation_pdf", "quotation_docx"] = "agreement_pdf"
+
+
+@api.post("/legal/agreements/{aid}/share")
+async def share_saved_agreement(
+    aid: str,
+    payload: AgreementShareIn,
+    request: Request,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+):
+    try:
+        doc = await db.legal_agreements.find_one({"_id": ObjectId(aid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not doc:
+        raise HTTPException(404, "Not found")
+    doc["id"] = str(doc.pop("_id"))
+    kind = payload.kind
+    if kind == "agreement_pdf":
+        data = generate_agreement_pdf(doc, COMPANY_INFO)
+        hint = f"agreement_{doc.get('agreement_no', aid)}"
+    elif kind == "quotation_pdf":
+        data = _generate_quotation_pdf(doc)
+        hint = f"quotation_{doc.get('agreement_no', aid)}"
+    else:
+        data = _generate_quotation_docx(doc)
+        hint = f"quotation_{doc.get('agreement_no', aid)}"
+    stored = await _store_shared_file(data=data, kind=kind, filename_hint=hint, user=user)
+    base = _public_base_url(request)
+    return {
+        "share_url": f"{base}/api/legal/shared/{stored['token']}",
+        "token": stored["token"],
+        "filename": stored["filename"],
+        "kind": kind,
+        "expires_at": stored["expires_at"].isoformat(),
+    }
+
+
+@api.get("/legal/shared/{token}")
+async def download_shared_file(token: str):
+    """Public download link — no auth. Used for WhatsApp click-to-chat share."""
+    doc = await db.shared_files.find_one({"token": token})
+    if not doc:
+        raise HTTPException(404, "Link expired or not found")
+    exp = doc.get("expires_at")
+    if exp and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp and exp < datetime.now(timezone.utc):
+        raise HTTPException(410, "This share link has expired")
+    path = Path(doc["path"])
+    if not path.exists():
+        raise HTTPException(404, "File no longer available")
+    media_type, _ = _KIND_MEDIA.get(doc.get("kind"), ("application/octet-stream", ""))
+    data = path.read_bytes()
+    return StreamingResponse(
+        iter([data]),
+        media_type=media_type,
+        headers={"Content-Disposition": f'inline; filename="{doc.get("filename", "document")}"'},
     )
 
 
