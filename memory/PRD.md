@@ -70,6 +70,14 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
   - Quotation section: "Calculate on" selector (higher / agreement / government value) → shows live Base value
   - Stamp duty & Regn. fee: 1%–10% dropdown (or Manual %) — auto-computes value from Base × %
   - PDF now prints "(5% of base)" annotation next to the row when % is chosen
+- **Custom Agreement Types + Party Details Quotation PDF (Feb 22)**
+  - New collection `custom_agreement_types` with `{name, slug}` + endpoints `GET/POST/DELETE /api/legal/custom-types`
+  - `AgreementIn.agreement_type: str` (accepts any custom slug e.g. `gift_deed`, `release_deed`, `sale_deed`)
+  - `_next_agreement_no` derives 2-letter prefix from custom name (Gift Deed → `PHG/GD/YYYY/####`)
+  - Frontend: Type dropdown lists built-ins + Saved Types; inline "Add type" input creates & selects a new type immediately
+  - Property section relabelled: `Built-up Area (sq mtr)` + `Ready Reckoner Value (Rs. / sq mtr)`
+  - Auto-compute: `Government value = area × RRV` (live), shown with green "auto" badge
+  - New quotation PDF layout — brand-blue header band, gold accent bars, PURCHASER + SELLER blocks with `1) 2) 3)` lines, DETAILS OF PREMISES block, numbered PARTICULARS table, gold TOTAL row, DOCUMENTS REQ. block, MahaRERA subtitle. Uses Liberation Sans TTF for Unicode bullets. Same structure mirrored in DOCX.
 - Legal.jsx: Client Quotation section inside New Agreement dialog (8 fields + docs list + live total)
 - Endpoints: `POST /api/legal/quotation/preview.pdf|.docx`, `GET /api/legal/agreements/{aid}/quotation.pdf|.docx`
 - **WhatsApp share flow (Feb 22)** — Bug-fixed missing FileText/MessageCircle imports (was crashing Legal.jsx)

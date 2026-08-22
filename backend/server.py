@@ -2853,7 +2853,7 @@ COMPANY_INFO = {
 
 
 class AgreementIn(BaseModel):
-    agreement_type: Literal["sale", "rent", "leave_license", "manual"]
+    agreement_type: str = Field(..., min_length=1)
     party_first_name: str
     party_first_address: Optional[str] = ""
     party_first_pan: Optional[str] = ""
@@ -2864,14 +2864,15 @@ class AgreementIn(BaseModel):
     party_second_mobile: Optional[str] = ""
     property_address: str
     property_type: str = "flat"
-    property_area_sqft: float = 0
+    property_area_sqft: float = 0  # NOTE: stores sq. meters now (labelled sq mtr in UI/PDF)
     property_description: Optional[str] = ""
+    ready_reckoner_value: Optional[float] = 0
     consideration: Optional[float] = 0
     token_amount: Optional[float] = 0
     security_deposit: Optional[float] = 0
     duration_months: Optional[int] = 11
     possession_date: Optional[str] = ""
-    renewal_date: Optional[str] = ""  # ISO date YYYY-MM-DD; used for rent / leave & license reminders
+    renewal_date: Optional[str] = ""
     place: str = "Vasai"
     agreement_date: str
     witness_1: Optional[str] = ""
@@ -2888,7 +2889,6 @@ class AgreementIn(BaseModel):
     society_trf_set: Optional[float] = 0
     other_service_chg: Optional[float] = 0
     documents_required: Optional[str] = ""
-    # Quotation calc controls
     quotation_base: Optional[Literal["agreement_value", "government_value", "higher"]] = "higher"
     stamp_duty_pct: Optional[float] = 0
     regn_fee_pct: Optional[float] = 0
@@ -2902,10 +2902,70 @@ class WorkflowStatusIn(BaseModel):
 
 
 async def _next_agreement_no(a_type: str) -> str:
-    prefix = {"sale": "SA", "rent": "RA", "leave_license": "LL", "manual": "MN"}.get(a_type, "AG")
+    BUILTIN_PREFIX = {"sale": "SA", "rent": "RA", "leave_license": "LL", "manual": "MN"}
+    key = (a_type or "").lower().strip()
+    prefix = BUILTIN_PREFIX.get(key)
+    if not prefix:
+        # derive a 2-3 letter prefix from the custom type name, e.g. "gift_deed" -> "GD"
+        words = [w for w in re.split(r"[^A-Za-z]+", a_type or "") if w]
+        if len(words) >= 2:
+            prefix = (words[0][0] + words[1][0]).upper()
+        elif words:
+            prefix = words[0][:2].upper()
+        else:
+            prefix = "CT"
     year = datetime.now(timezone.utc).year
     count = await db.legal_agreements.count_documents({"agreement_type": a_type}) + 1
     return f"PHG/{prefix}/{year}/{count:04d}"
+
+
+# ---------- Custom agreement types (Gift Deed, Release Deed, etc.) ----------
+class CustomAgreementTypeIn(BaseModel):
+    name: str = Field(..., min_length=2, max_length=60)
+
+
+@api.get("/legal/custom-types")
+async def list_custom_types(user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant"))):
+    docs = await db.custom_agreement_types.find().sort("name", 1).to_list(500)
+    return [{
+        "id": str(d.get("_id")),
+        "name": d.get("name"),
+        "slug": d.get("slug"),
+        "created_at": d.get("created_at").isoformat() if d.get("created_at") else None,
+    } for d in docs]
+
+
+@api.post("/legal/custom-types")
+async def create_custom_type(
+    payload: CustomAgreementTypeIn,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+):
+    name = payload.name.strip()
+    slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+    if not slug:
+        raise HTTPException(400, "Invalid name")
+    existing = await db.custom_agreement_types.find_one({"slug": slug})
+    if existing:
+        return {"id": str(existing["_id"]), "name": existing["name"], "slug": existing["slug"], "existed": True}
+    now = datetime.now(timezone.utc)
+    doc = {
+        "name": name,
+        "slug": slug,
+        "created_at": now,
+        "created_by_id": user.get("id"),
+        "created_by_name": user.get("full_name") or user.get("email"),
+    }
+    res = await db.custom_agreement_types.insert_one(doc)
+    return {"id": str(res.inserted_id), "name": name, "slug": slug, "existed": False}
+
+
+@api.delete("/legal/custom-types/{cid}")
+async def delete_custom_type(cid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "legal"))):
+    try:
+        await db.custom_agreement_types.delete_one({"_id": ObjectId(cid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
 
 
 @api.post("/legal/agreements")
@@ -3126,61 +3186,225 @@ def _quotation_rows(payload: dict):
     return rows, total
 
 
+def _pretty_type_label(t: str) -> str:
+    m = {"sale": "Sale Agreement", "rent": "Rental Agreement", "leave_license": "Leave & License", "manual": "Manual / Custom"}
+    if t in m:
+        return m[t]
+    return (t or "Agreement").replace("_", " ").title()
+
+
+def _split_addr_lines(name: str, addr: str) -> list:
+    """Return up to 3 lines like the source PDF ('1) …', '2) …', '3) …')."""
+    lines = []
+    if name:
+        lines.append(name)
+    if addr:
+        # split on commas / newlines and pack up to 2 more entries
+        parts = [p.strip() for p in re.split(r"[\n,]+", addr) if p.strip()]
+        lines.extend(parts)
+    lines = lines[:3]
+    return [f"{i+1}) {ln}" for i, ln in enumerate(lines)] or ["1) —"]
+
+
 def _generate_quotation_pdf(payload: dict) -> bytes:
     from reportlab.lib.pagesizes import A4
     from reportlab.lib import colors
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
     from reportlab.lib.units import mm
+    from reportlab.lib.enums import TA_CENTER, TA_LEFT
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    # Register Unicode-capable font once (supports ₹, •, en-dash, etc.)
+    _FONT = "PHG"
+    _FONT_BOLD = "PHG-Bold"
+    try:
+        pdfmetrics.getFont(_FONT)
+    except Exception:
+        try:
+            pdfmetrics.registerFont(TTFont(_FONT, "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"))
+            pdfmetrics.registerFont(TTFont(_FONT_BOLD, "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"))
+        except Exception:
+            _FONT = "Helvetica"; _FONT_BOLD = "Helvetica-Bold"
+
+    BRAND = colors.HexColor("#0F4C81")     # deep blue
+    GOLD = colors.HexColor("#D4AF37")      # champagne gold
+    ACCENT_BG = colors.HexColor("#F1F5FB") # soft blue tint
+    ROW_ALT = colors.HexColor("#FAFAF7")   # warm off-white
+
     stream = io.BytesIO()
-    doc = SimpleDocTemplate(stream, pagesize=A4, leftMargin=18*mm, rightMargin=18*mm, topMargin=18*mm, bottomMargin=18*mm)
+    doc = SimpleDocTemplate(stream, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=12*mm, bottomMargin=12*mm)
+
     styles = getSampleStyleSheet()
-    title_style = ParagraphStyle("t", parent=styles["Title"], fontSize=18, textColor=colors.HexColor("#0F4C81"), alignment=1)
-    sub_style = ParagraphStyle("s", parent=styles["Normal"], fontSize=10, textColor=colors.grey, alignment=1)
-    label_style = ParagraphStyle("l", parent=styles["Normal"], fontSize=10, textColor=colors.HexColor("#0F4C81"), spaceBefore=6)
-    body_style = ParagraphStyle("b", parent=styles["Normal"], fontSize=10, leading=13)
-    party = payload.get("party_first_name") or payload.get("party_second_name") or "CLIENT"
-    prop = payload.get("property_address", "")
-    elements = [
-        Paragraph("QUOTATION", title_style),
-        Paragraph("Property Hubs Group", sub_style),
-        Spacer(1, 8),
-        Paragraph(f"<b>Client:</b> {party}", body_style),
-        Paragraph(f"<b>Property:</b> {prop}", body_style),
-        Paragraph(f"<b>Date:</b> {payload.get('agreement_date') or datetime.now(timezone.utc).strftime('%d-%b-%Y')}", body_style),
-        Spacer(1, 12),
-    ]
-    rows, total = _quotation_rows(payload)
-    data = [["PARTICULARS", "AMOUNT (Rs.)"]]
-    for label, amt in rows:
-        data.append([label, f"{amt:,.2f}"])
-    data.append(["TOTAL (Stamp Duty + Regn + DHC + Society + Other/Service)", f"{total:,.2f}"])
-    tbl = Table(data, colWidths=[110*mm, 55*mm])
-    tbl.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0F4C81")),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-        ("FONTSIZE", (0, 0), (-1, -1), 10),
-        ("ALIGN", (1, 0), (1, -1), "RIGHT"),
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#94a3b8")),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, colors.HexColor("#f8fafc")]),
-        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#D4AF37")),
-        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-        ("TOPPADDING", (0, 0), (-1, -1), 8),
+    label = ParagraphStyle("lbl", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=9.5, textColor=colors.white, leading=12)
+    value = ParagraphStyle("val", parent=styles["Normal"], fontName=_FONT, fontSize=10, textColor=colors.HexColor("#0f172a"), leading=13)
+    value_bold = ParagraphStyle("valb", parent=value, fontName=_FONT_BOLD)
+    small = ParagraphStyle("sm", parent=styles["Normal"], fontName=_FONT, fontSize=8.5, textColor=colors.HexColor("#475569"), leading=11)
+    title_style = ParagraphStyle("t", parent=styles["Title"], fontName=_FONT_BOLD, fontSize=22, textColor=colors.white, alignment=TA_CENTER, leading=26)
+    sub_title = ParagraphStyle("st", parent=styles["Normal"], fontName=_FONT, fontSize=10, textColor=GOLD, alignment=TA_CENTER, leading=12)
+    footer = ParagraphStyle("ft", parent=styles["Normal"], fontName=_FONT, fontSize=8, textColor=colors.HexColor("#64748b"), alignment=TA_CENTER)
+
+    # ---------- HEADER BAND ----------
+    header_tbl = Table([
+        [Paragraph("PARTY DETAILS &amp; QUOTATION", title_style)],
+        [Paragraph("PROPERTY HUBS GROUP  ·  MahaRERA A031242502842", sub_title)],
+    ], colWidths=[182*mm])
+    header_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), BRAND),
+        ("TOPPADDING", (0, 0), (-1, 0), 12),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 2),
+        ("TOPPADDING", (0, 1), (-1, 1), 0),
+        ("BOTTOMPADDING", (0, 1), (-1, 1), 10),
+        ("LINEABOVE", (0, 0), (-1, 0), 4, GOLD),
+        ("LINEBELOW", (0, -1), (-1, -1), 4, GOLD),
     ]))
-    elements.append(tbl)
-    elements.append(Spacer(1, 16))
-    elements.append(Paragraph("<b>DOCUMENTS REQUIRED</b>", label_style))
+
+    # ---------- META STRIP ----------
+    a_type = _pretty_type_label(payload.get("agreement_type") or "")
+    a_date = payload.get("agreement_date") or datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    place = payload.get("place") or ""
+    meta_tbl = Table([[
+        Paragraph(f"<b>TYPE OF WORK</b><br/><font size=11 color='#0F4C81'>{a_type}</font>", value),
+        Paragraph(f"<b>DATE</b><br/><font size=11>{a_date}</font>", value),
+        Paragraph(f"<b>PLACE</b><br/><font size=11>{place}</font>", value),
+    ]], colWidths=[70*mm, 55*mm, 57*mm])
+    meta_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), ACCENT_BG),
+        ("BOX", (0, 0), (-1, -1), 0.6, BRAND),
+        ("INNERGRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c7d2fe")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+    ]))
+
+    # ---------- PARTY BLOCK ----------
+    def party_block(role_title: str, name: str, addr: str, mobile: str, pan: str):
+        addr_lines = _split_addr_lines(name, addr)
+        content = "<br/>".join(addr_lines)
+        contact = []
+        if mobile: contact.append(f"Phone: {mobile}")
+        if pan: contact.append(f"PAN: {pan}")
+        contact_line = "   ·   ".join(contact) if contact else ""
+        header_para = Paragraph(f"<b>NAME &amp; ADDRESS</b><br/><font size=8 color='#facc15'>{role_title}</font>", label)
+        body_para = Paragraph(content + (f"<br/><font size=8 color='#475569'>{contact_line}</font>" if contact_line else ""), value)
+        t = Table([[header_para, body_para]], colWidths=[50*mm, 132*mm])
+        t.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (0, 0), BRAND),
+            ("BACKGROUND", (1, 0), (1, 0), colors.white),
+            ("BOX", (0, 0), (-1, -1), 0.6, BRAND),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 10),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+            ("TOPPADDING", (0, 0), (-1, -1), 10),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+        ]))
+        return t
+
+    # ---------- PROPERTY BLOCK ----------
+    prop_addr = payload.get("property_address", "") or ""
+    prop_area = payload.get("property_area_sqft", 0) or 0
+    rrv = payload.get("ready_reckoner_value", 0) or 0
+    prop_lines = []
+    if prop_addr:
+        prop_lines.append(f"<b>Address:</b> {prop_addr}")
+    if prop_area:
+        prop_lines.append(f"<b>Built-up Area:</b> {prop_area:g} sq. mtr")
+    if rrv:
+        prop_lines.append(f"<b>Ready Reckoner Value:</b> Rs. {rrv:,.2f} / sq. mtr")
+    property_tbl = Table([[
+        Paragraph("<b>DETAILS OF PREMISES</b>", label),
+        Paragraph("<br/>".join(prop_lines) or "—", value),
+    ]], colWidths=[50*mm, 132*mm])
+    property_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (0, 0), BRAND),
+        ("BACKGROUND", (1, 0), (1, 0), ACCENT_BG),
+        ("BOX", (0, 0), (-1, -1), 0.6, BRAND),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+        ("TOPPADDING", (0, 0), (-1, -1), 10),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+    ]))
+
+    # ---------- QUOTATION TABLE ----------
+    rows, total = _quotation_rows(payload)
+    q_data = [["#", "PARTICULARS", "AMOUNT (Rs.)"]]
+    for i, (lbl, amt) in enumerate(rows, start=1):
+        q_data.append([str(i), lbl, f"{amt:,.2f}"])
+    q_data.append(["", "TOTAL", f"{total:,.2f}"])
+    q_tbl = Table(q_data, colWidths=[12*mm, 118*mm, 52*mm])
+    q_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), BRAND),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), _FONT_BOLD),
+        ("FONTNAME", (0, 1), (-1, -2), _FONT),
+        ("FONTSIZE", (0, 0), (-1, -1), 10),
+        ("ALIGN", (0, 0), (0, -1), "CENTER"),
+        ("ALIGN", (2, 0), (2, -1), "RIGHT"),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c7d2fe")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, ROW_ALT]),
+        ("BACKGROUND", (0, -1), (-1, -1), GOLD),
+        ("FONTNAME", (0, -1), (-1, -1), _FONT_BOLD),
+        ("TEXTCOLOR", (0, -1), (-1, -1), BRAND),
+        ("FONTSIZE", (0, -1), (-1, -1), 12),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    total_hint = Paragraph(
+        f"<font size=8 color='#64748b'>Total = Stamp Duty + Regn. Fee + DHC + Society Trf. Set + Other &amp; Service Chg</font>",
+        small,
+    )
+
+    # ---------- DOCUMENTS REQ. ----------
     docs_text = payload.get("documents_required") or DEFAULT_QUOTATION_DOCS
-    for line in docs_text.split("\n"):
-        line = line.strip()
-        if line:
-            elements.append(Paragraph(f"\u2022 {line}", body_style))
-    elements.append(Spacer(1, 18))
-    elements.append(Paragraph("<i>All figures are indicative and subject to final agreement. Government charges may vary at time of registration.</i>", ParagraphStyle("f", parent=styles["Normal"], fontSize=8, textColor=colors.grey)))
-    elements.append(Spacer(1, 22))
-    elements.append(Paragraph("_________________________<br/>Authorised Signatory<br/>Property Hubs Group", body_style))
+    doc_bullets = [f"•  {ln.strip()}" for ln in docs_text.split("\n") if ln.strip()]
+    docs_para = Paragraph("<br/>".join(doc_bullets), value)
+    docs_tbl = Table([[
+        Paragraph("<b>DOCUMENTS REQ.</b>", label),
+        docs_para,
+    ]], colWidths=[50*mm, 132*mm])
+    docs_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (0, 0), BRAND),
+        ("BACKGROUND", (1, 0), (1, 0), colors.white),
+        ("BOX", (0, 0), (-1, -1), 0.6, BRAND),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+        ("TOPPADDING", (0, 0), (-1, -1), 10),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+    ]))
+
+    # ---------- ASSEMBLE ----------
+    elements = [
+        header_tbl, Spacer(1, 8),
+        meta_tbl, Spacer(1, 8),
+        party_block(
+            "PURCHASER",
+            payload.get("party_second_name") or "—",
+            payload.get("party_second_address", ""),
+            payload.get("party_second_mobile", ""),
+            payload.get("party_second_pan", ""),
+        ),
+        Spacer(1, 6),
+        party_block(
+            "SELLER",
+            payload.get("party_first_name") or "—",
+            payload.get("party_first_address", ""),
+            payload.get("party_first_mobile", ""),
+            payload.get("party_first_pan", ""),
+        ),
+        Spacer(1, 8),
+        property_tbl, Spacer(1, 12),
+        q_tbl, Spacer(1, 4),
+        total_hint, Spacer(1, 12),
+        docs_tbl, Spacer(1, 16),
+        Paragraph("All figures are indicative and subject to final agreement. Government charges may vary at time of registration.", footer),
+        Spacer(1, 22),
+        Paragraph("_______________________________<br/><b>Authorised Signatory</b><br/>Property Hubs Group", value_bold),
+    ]
     doc.build(elements)
     stream.seek(0)
     return stream.getvalue()
@@ -3188,51 +3412,137 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
 
 def _generate_quotation_docx(payload: dict) -> bytes:
     from docx import Document
-    from docx.shared import Pt, RGBColor, Cm
+    from docx.shared import Pt, RGBColor, Cm, Inches
     from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.enum.table import WD_ALIGN_VERTICAL
     from docx.oxml.ns import qn
     from docx.oxml import OxmlElement
+
+    BRAND_RGB = RGBColor(0x0F, 0x4C, 0x81)
+    BRAND_HEX = "0F4C81"
+    GOLD_HEX = "D4AF37"
+    ACCENT_HEX = "F1F5FB"
+    ROW_ALT_HEX = "FAFAF7"
+
+    def _shade(cell, hex_color):
+        tc_pr = cell._tc.get_or_add_tcPr()
+        shd = OxmlElement("w:shd")
+        shd.set(qn("w:val"), "clear")
+        shd.set(qn("w:color"), "auto")
+        shd.set(qn("w:fill"), hex_color)
+        tc_pr.append(shd)
+
     d = Document()
     section = d.sections[0]
-    section.left_margin = Cm(2); section.right_margin = Cm(2)
-    title = d.add_paragraph(); title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = title.add_run("QUOTATION"); run.bold = True; run.font.size = Pt(20); run.font.color.rgb = RGBColor(0x0F, 0x4C, 0x81)
-    sub = d.add_paragraph(); sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    sub.add_run("Property Hubs Group").font.size = Pt(10)
+    section.left_margin = Cm(1.6); section.right_margin = Cm(1.6)
+    section.top_margin = Cm(1.2); section.bottom_margin = Cm(1.2)
+
+    # Header band
+    hdr_tbl = d.add_table(rows=1, cols=1)
+    hdr_cell = hdr_tbl.rows[0].cells[0]
+    _shade(hdr_cell, BRAND_HEX)
+    p1 = hdr_cell.paragraphs[0]; p1.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r1 = p1.add_run("PARTY DETAILS & QUOTATION"); r1.bold = True; r1.font.size = Pt(20); r1.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    p2 = hdr_cell.add_paragraph(); p2.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r2 = p2.add_run("PROPERTY HUBS GROUP  ·  MahaRERA A031242502842"); r2.font.size = Pt(10); r2.font.color.rgb = RGBColor(0xD4, 0xAF, 0x37)
     d.add_paragraph()
-    party = payload.get("party_first_name") or payload.get("party_second_name") or "CLIENT"
-    for label, val in [("Client", party), ("Property", payload.get("property_address", "")), ("Date", payload.get("agreement_date") or datetime.now(timezone.utc).strftime('%d-%b-%Y'))]:
-        p = d.add_paragraph()
-        r = p.add_run(f"{label}: "); r.bold = True
-        p.add_run(val)
+
+    # Meta strip
+    a_type = _pretty_type_label(payload.get("agreement_type") or "")
+    a_date = payload.get("agreement_date") or datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    place = payload.get("place") or ""
+    meta_tbl = d.add_table(rows=1, cols=3)
+    for cell, (heading, val) in zip(meta_tbl.rows[0].cells, [("TYPE OF WORK", a_type), ("DATE", a_date), ("PLACE", place)]):
+        _shade(cell, ACCENT_HEX)
+        hp = cell.paragraphs[0]; hr = hp.add_run(heading); hr.bold = True; hr.font.size = Pt(9); hr.font.color.rgb = BRAND_RGB
+        vp = cell.add_paragraph(); vr = vp.add_run(val); vr.font.size = Pt(11); vr.font.color.rgb = BRAND_RGB
     d.add_paragraph()
+
+    # Party blocks
+    def add_party(role, name, addr, mobile, pan):
+        t = d.add_table(rows=1, cols=2)
+        t.columns[0].width = Cm(4); t.columns[1].width = Cm(13)
+        left = t.rows[0].cells[0]; right = t.rows[0].cells[1]
+        _shade(left, BRAND_HEX); _shade(right, "FFFFFF")
+        lp = left.paragraphs[0]
+        r = lp.add_run("NAME & ADDRESS"); r.bold = True; r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF); r.font.size = Pt(10)
+        rp = left.add_paragraph(); rr = rp.add_run(role); rr.font.color.rgb = RGBColor(0xD4, 0xAF, 0x37); rr.font.size = Pt(9)
+        addr_lines = _split_addr_lines(name, addr)
+        for line in addr_lines:
+            p = right.paragraphs[0] if line == addr_lines[0] else right.add_paragraph()
+            r = p.add_run(line); r.font.size = Pt(10)
+        contact = []
+        if mobile: contact.append(f"Phone: {mobile}")
+        if pan: contact.append(f"PAN: {pan}")
+        if contact:
+            cp = right.add_paragraph()
+            cr = cp.add_run("  ·  ".join(contact)); cr.font.size = Pt(9); cr.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+        d.add_paragraph()
+
+    add_party("PURCHASER", payload.get("party_second_name") or "—", payload.get("party_second_address", ""), payload.get("party_second_mobile", ""), payload.get("party_second_pan", ""))
+    add_party("SELLER", payload.get("party_first_name") or "—", payload.get("party_first_address", ""), payload.get("party_first_mobile", ""), payload.get("party_first_pan", ""))
+
+    # Property block
+    prop_tbl = d.add_table(rows=1, cols=2)
+    lc = prop_tbl.rows[0].cells[0]; rc = prop_tbl.rows[0].cells[1]
+    _shade(lc, BRAND_HEX); _shade(rc, ACCENT_HEX)
+    lp = lc.paragraphs[0]; r = lp.add_run("DETAILS OF PREMISES"); r.bold = True; r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF); r.font.size = Pt(10)
+    prop_lines = []
+    if payload.get("property_address"): prop_lines.append(("Address", payload["property_address"]))
+    if payload.get("property_area_sqft"): prop_lines.append(("Built-up Area", f"{float(payload['property_area_sqft']):g} sq. mtr"))
+    if payload.get("ready_reckoner_value"): prop_lines.append(("Ready Reckoner Value", f"Rs. {float(payload['ready_reckoner_value']):,.2f} / sq. mtr"))
+    for i, (k, v) in enumerate(prop_lines):
+        p = rc.paragraphs[0] if i == 0 else rc.add_paragraph()
+        kr = p.add_run(f"{k}: "); kr.bold = True; kr.font.size = Pt(10)
+        vr = p.add_run(v); vr.font.size = Pt(10)
+    d.add_paragraph()
+
+    # Quotation table
     rows, total = _quotation_rows(payload)
-    table = d.add_table(rows=len(rows) + 2, cols=2)
-    table.style = "Light Grid Accent 1"
-    # Header
+    table = d.add_table(rows=len(rows) + 2, cols=3)
     hdr = table.rows[0].cells
-    for i, txt in enumerate(["PARTICULARS", "AMOUNT (Rs.)"]):
+    for i, txt in enumerate(["#", "PARTICULARS", "AMOUNT (Rs.)"]):
+        _shade(hdr[i], BRAND_HEX)
         p = hdr[i].paragraphs[0]
-        r = p.add_run(txt); r.bold = True
+        r = p.add_run(txt); r.bold = True; r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF); r.font.size = Pt(10)
     for i, (label, amt) in enumerate(rows, start=1):
-        table.rows[i].cells[0].text = label
-        table.rows[i].cells[1].text = f"{amt:,.2f}"
+        row = table.rows[i]
+        if i % 2 == 0:
+            for c in row.cells: _shade(c, ROW_ALT_HEX)
+        row.cells[0].text = str(i)
+        row.cells[1].text = label
+        row.cells[2].text = f"{amt:,.2f}"
+    # Total row (gold)
     total_cells = table.rows[-1].cells
-    tp = total_cells[0].paragraphs[0]; tr = tp.add_run("TOTAL"); tr.bold = True
-    tp2 = total_cells[1].paragraphs[0]; tr2 = tp2.add_run(f"{total:,.2f}"); tr2.bold = True
+    for c in total_cells: _shade(c, GOLD_HEX)
+    tc0 = total_cells[0].paragraphs[0]; tc0.add_run("").bold = True
+    tc1 = total_cells[1].paragraphs[0]; r1 = tc1.add_run("TOTAL"); r1.bold = True; r1.font.color.rgb = BRAND_RGB; r1.font.size = Pt(12)
+    tc2 = total_cells[2].paragraphs[0]; r2 = tc2.add_run(f"{total:,.2f}"); r2.bold = True; r2.font.color.rgb = BRAND_RGB; r2.font.size = Pt(12)
+    hint = d.add_paragraph()
+    hr = hint.add_run("Total = Stamp Duty + Regn. Fee + DHC + Society Trf. Set + Other & Service Chg")
+    hr.italic = True; hr.font.size = Pt(8); hr.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
     d.add_paragraph()
-    heading = d.add_paragraph()
-    hr = heading.add_run("DOCUMENTS REQUIRED"); hr.bold = True; hr.font.color.rgb = RGBColor(0x0F, 0x4C, 0x81)
+
+    # Documents block
+    docs_tbl = d.add_table(rows=1, cols=2)
+    dlc = docs_tbl.rows[0].cells[0]; drc = docs_tbl.rows[0].cells[1]
+    _shade(dlc, BRAND_HEX); _shade(drc, "FFFFFF")
+    dp = dlc.paragraphs[0]; r = dp.add_run("DOCUMENTS REQ."); r.bold = True; r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF); r.font.size = Pt(10)
     docs_text = payload.get("documents_required") or DEFAULT_QUOTATION_DOCS
-    for line in docs_text.split("\n"):
-        line = line.strip()
-        if line:
-            d.add_paragraph(line, style="List Bullet")
+    doc_lines = [ln.strip() for ln in docs_text.split("\n") if ln.strip()]
+    for i, ln in enumerate(doc_lines):
+        p = drc.paragraphs[0] if i == 0 else drc.add_paragraph()
+        r = p.add_run(f"• {ln}"); r.font.size = Pt(10)
     d.add_paragraph()
-    fp = d.add_paragraph(); fr = fp.add_run("All figures are indicative and subject to final agreement. Government charges may vary at time of registration.")
-    fr.italic = True; fr.font.size = Pt(9)
-    d.add_paragraph(); d.add_paragraph(); d.add_paragraph()
-    sig = d.add_paragraph("_________________________\nAuthorised Signatory\nProperty Hubs Group")
+    fp = d.add_paragraph(); fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    fr = fp.add_run("All figures are indicative and subject to final agreement. Government charges may vary at time of registration.")
+    fr.italic = True; fr.font.size = Pt(9); fr.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+    d.add_paragraph(); d.add_paragraph()
+    sig = d.add_paragraph()
+    sr = sig.add_run("_______________________________"); sr.font.size = Pt(10)
+    sig2 = d.add_paragraph(); sr2 = sig2.add_run("Authorised Signatory"); sr2.bold = True; sr2.font.size = Pt(10)
+    sig3 = d.add_paragraph(); sr3 = sig3.add_run("Property Hubs Group"); sr3.font.size = Pt(10)
+
     stream = io.BytesIO(); d.save(stream); stream.seek(0)
     return stream.getvalue()
 

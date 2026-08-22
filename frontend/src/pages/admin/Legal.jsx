@@ -20,7 +20,7 @@ const EMPTY = {
   agreement_type: "sale",
   party_first_name: "", party_first_address: "", party_first_pan: "", party_first_mobile: "",
   party_second_name: "", party_second_address: "", party_second_pan: "", party_second_mobile: "",
-  property_address: "", property_type: "flat", property_area_sqft: 0, property_description: "",
+  property_address: "", property_type: "flat", property_area_sqft: 0, property_description: "", ready_reckoner_value: 0,
   consideration: 0, token_amount: 0, security_deposit: 0, duration_months: 11, possession_date: "", renewal_date: "",
   place: "Vasai, Palghar", agreement_date: TODAY, witness_1: "", witness_2: "", custom_terms: "",
   workflow_status: "new",
@@ -29,8 +29,9 @@ const EMPTY = {
   quotation_base: "higher", stamp_duty_pct: 0, regn_fee_pct: 0,
 };
 
-const TYPE_LABEL = { sale: "Sale Agreement", rent: "Rental Agreement", leave_license: "Leave & License", manual: "Manual / Custom" };
+const BUILTIN_TYPES = { sale: "Sale Agreement", rent: "Rental Agreement", leave_license: "Leave & License", manual: "Manual / Custom" };
 const PCT_OPTIONS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const prettyType = (t, customTypes = []) => BUILTIN_TYPES[t] || (customTypes.find((c) => c.slug === t)?.name) || (t || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
 const WORKFLOW_STEPS = ["new", "in_progress", "completed", "delivered"];
 const WORKFLOW_LABEL = { new: "New", in_progress: "In progress", completed: "Completed", delivered: "Delivered" };
@@ -47,6 +48,9 @@ export default function AdminLegal() {
   const allowedView = user && ["super_admin", "admin", "manager", "legal", "document_executive", "accountant"].includes(user.role);
 
   const [items, setItems] = useState([]);
+  const [customTypes, setCustomTypes] = useState([]);
+  const [newCustomType, setNewCustomType] = useState("");
+  const [savingCustomType, setSavingCustomType] = useState(false);
   const [typeFilter, setTypeFilter] = useState("all");
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState(EMPTY);
@@ -112,7 +116,42 @@ export default function AdminLegal() {
     } catch { setItems([]); }
   };
 
+  const loadCustomTypes = async () => {
+    if (!allowedView) return;
+    try {
+      const { data } = await api.get("/legal/custom-types");
+      setCustomTypes(data || []);
+    } catch { setCustomTypes([]); }
+  };
+
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [typeFilter, allowedView]);
+  useEffect(() => { loadCustomTypes(); /* eslint-disable-next-line */ }, [allowedView]);
+
+  // Auto-compute Government Value = Built-up Area (sq mtr) × Ready Reckoner Value
+  useEffect(() => {
+    const area = Number(form.property_area_sqft) || 0;
+    const rrv = Number(form.ready_reckoner_value) || 0;
+    if (area > 0 && rrv > 0) {
+      const gv = Math.round(area * rrv * 100) / 100;
+      setForm((f) => (Number(f.government_value) === gv ? f : { ...f, government_value: gv }));
+    }
+    // eslint-disable-next-line
+  }, [form.property_area_sqft, form.ready_reckoner_value]);
+
+  const saveCustomType = async () => {
+    const name = newCustomType.trim();
+    if (name.length < 2) { toast.error("Enter a name (min 2 characters)"); return; }
+    setSavingCustomType(true);
+    try {
+      const { data } = await api.post("/legal/custom-types", { name });
+      toast.success(data.existed ? `Already exists — selected "${data.name}"` : `"${data.name}" added to types`);
+      await loadCustomTypes();
+      setForm((f) => ({ ...f, agreement_type: data.slug }));
+      setNewCustomType("");
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Failed to save type");
+    } finally { setSavingCustomType(false); }
+  };
 
   const submit = async (e) => {
     e.preventDefault();
@@ -126,6 +165,7 @@ export default function AdminLegal() {
       const payload = {
         ...form,
         property_area_sqft: Number(form.property_area_sqft) || 0,
+        ready_reckoner_value: Number(form.ready_reckoner_value) || 0,
         consideration: Number(form.consideration) || 0,
         token_amount: Number(form.token_amount) || 0,
         security_deposit: Number(form.security_deposit) || 0,
@@ -170,6 +210,8 @@ export default function AdminLegal() {
 
   const quotationPayload = () => ({
     ...form,
+    property_area_sqft: Number(form.property_area_sqft) || 0,
+    ready_reckoner_value: Number(form.ready_reckoner_value) || 0,
     consideration: Number(form.consideration) || 0,
     token_amount: Number(form.token_amount) || 0,
     agreement_value: Number(form.agreement_value) || 0,
@@ -304,7 +346,7 @@ export default function AdminLegal() {
               return (
               <tr key={a.id} className="border-t border-border hover:bg-muted/30" data-testid={`agreement-row-${a.id}`}>
                 <td className="px-4 py-3 font-mono text-xs">{a.agreement_no}</td>
-                <td className="px-4 py-3"><span className="text-xs uppercase tracking-widest bg-brand-50 text-brand px-2 py-0.5 rounded">{TYPE_LABEL[a.agreement_type] || a.agreement_type}</span></td>
+                <td className="px-4 py-3"><span className="text-xs uppercase tracking-widest bg-brand-50 text-brand px-2 py-0.5 rounded">{prettyType(a.agreement_type, customTypes)}</span></td>
                 <td className="px-4 py-3"><div className="font-medium">{a.party_first_name}</div><div className="text-xs text-muted-foreground">↔ {a.party_second_name}</div></td>
                 <td className="px-4 py-3 max-w-xs truncate">{a.property_address}</td>
                 <td className="px-4 py-3 font-medium">{formatCurrency(a.consideration)}{a.agreement_type !== "sale" && <span className="text-xs text-muted-foreground">/mo</span>}</td>
@@ -395,8 +437,27 @@ export default function AdminLegal() {
                     <SelectItem value="rent">Rental Agreement</SelectItem>
                     <SelectItem value="leave_license">Leave &amp; License</SelectItem>
                     <SelectItem value="manual" data-testid="a-type-manual">Manual / Custom</SelectItem>
+                    {customTypes.length > 0 && (
+                      <div className="px-2 pt-2 pb-1 text-[10px] uppercase tracking-widest text-muted-foreground">Saved types</div>
+                    )}
+                    {customTypes.map((c) => (
+                      <SelectItem key={c.id} value={c.slug} data-testid={`a-type-custom-${c.slug}`}>{c.name}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
+                <div className="mt-2 flex gap-2">
+                  <Input
+                    placeholder="Add type (e.g. Gift Deed)"
+                    value={newCustomType}
+                    onChange={(e) => setNewCustomType(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); saveCustomType(); } }}
+                    className="text-xs h-8"
+                    data-testid="a-type-add-input"
+                  />
+                  <Button type="button" size="sm" variant="outline" onClick={saveCustomType} disabled={savingCustomType || newCustomType.trim().length < 2} data-testid="a-type-add-btn">
+                    <Plus size={12} className="mr-1" />Save
+                  </Button>
+                </div>
               </div>
               <div><Label>Agreement Date</Label><Input type="date" required value={form.agreement_date} onChange={(e) => setForm({ ...form, agreement_date: e.target.value })} data-testid="a-date" /></div>
               <div><Label>Place of execution</Label><Input required value={form.place} onChange={(e) => setForm({ ...form, place: e.target.value })} data-testid="a-place" /></div>
@@ -432,8 +493,8 @@ export default function AdminLegal() {
                     <SelectContent>{["flat","villa","plot","office","shop","warehouse","agricultural","residential","commercial"].map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
                   </Select>
                 </div>
-                <div><Label>Built-up Area (sqft)</Label><Input type="number" value={form.property_area_sqft} onChange={(e) => setForm({ ...form, property_area_sqft: e.target.value })} /></div>
-                <div className="md:col-span-2"><Label>Description</Label><Input value={form.property_description} onChange={(e) => setForm({ ...form, property_description: e.target.value })} /></div>
+                <div><Label>Built-up Area <span className="text-muted-foreground text-xs">(sq mtr)</span></Label><Input type="number" step="any" value={form.property_area_sqft} onChange={(e) => setForm({ ...form, property_area_sqft: e.target.value })} data-testid="a-area" /></div>
+                <div className="md:col-span-2"><Label>Ready Reckoner Value <span className="text-muted-foreground text-xs">(Rs. / sq mtr)</span></Label><Input type="number" step="any" value={form.ready_reckoner_value} onChange={(e) => setForm({ ...form, ready_reckoner_value: e.target.value })} placeholder="e.g. 72000" data-testid="a-rrv" /></div>
               </div>
             </div>
 
@@ -452,7 +513,7 @@ export default function AdminLegal() {
               <div className="grid md:grid-cols-3 gap-3">
                 <div><Label className="text-xs">Agreement value (Rs.)</Label><Input type="number" value={form.agreement_value} onChange={(e) => setForm({ ...form, agreement_value: e.target.value })} data-testid="q-agreement" /></div>
                 <div><Label className="text-xs">Downpayment (Rs.)</Label><Input type="number" value={form.downpayment} onChange={(e) => setForm({ ...form, downpayment: e.target.value })} data-testid="q-downpayment" /></div>
-                <div><Label className="text-xs">Government value (Rs.)</Label><Input type="number" value={form.government_value} onChange={(e) => setForm({ ...form, government_value: e.target.value })} data-testid="q-govvalue" /></div>
+                <div><Label className="text-xs">Government value (Rs.) {(Number(form.property_area_sqft) > 0 && Number(form.ready_reckoner_value) > 0) && <span className="text-brand text-[10px]">· auto (area × RRV)</span>}</Label><Input type="number" value={form.government_value} onChange={(e) => setForm({ ...form, government_value: e.target.value })} data-testid="q-govvalue" /></div>
                 <div className="md:col-span-3 rounded-lg bg-brand-50 border border-brand/20 p-3">
                   <div className="flex items-center justify-between gap-3 flex-wrap">
                     <div>
