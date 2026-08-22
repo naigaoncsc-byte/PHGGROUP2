@@ -1367,6 +1367,129 @@ async def delete_todo_category(name: str, user: dict = Depends(require_role("sup
     return {"ok": True}
 
 
+PRIORITY_SORT_KEY = {"now": 0, "very_high": 1, "high": 2, "medium": 3, "low": 4}
+
+
+async def _todos_for_export(user: dict, start_date: Optional[str], end_date: Optional[str], status: Optional[str]):
+    q = {"$or": [{"user_id": user["id"]}, {"delegate_to": user["id"]}]}
+    if status and status != "all":
+        if status == "done":
+            q["done"] = True
+        else:
+            q["status"] = status
+    docs = await db.todos.find(q).limit(5000).to_list(5000)
+    # Date filter by due_date OR created_at
+    def in_range(t):
+        d = t.get("due_date") or (t.get("created_at", "") or "")[:10]
+        if start_date and d and d < start_date: return False
+        if end_date and d and d > end_date: return False
+        return True
+    docs = [t for t in docs if in_range(t)]
+    docs.sort(key=lambda t: (
+        1 if t.get("done") else 0,
+        PRIORITY_SORT_KEY.get(t.get("priority", "medium"), 3),
+        t.get("due_date") or "9999-12-31",
+    ))
+    return docs
+
+
+@api.get("/todos/export.xlsx")
+async def export_todos_xlsx(
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    status: Optional[str] = "all",
+    user: dict = Depends(get_current_user),
+):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    docs = await _todos_for_export(user, start_date, end_date, status)
+    wb = Workbook(); ws = wb.active; ws.title = "Tasks"
+    headers = ["Task", "Description", "Due date", "Priority", "Status", "Category", "Delegate", "Created"]
+    ws.append(headers)
+    hf = Font(bold=True, color="FFFFFF"); hfill = PatternFill("solid", fgColor="0F4C81")
+    for c in ws[1]:
+        c.font = hf; c.fill = hfill; c.alignment = Alignment(horizontal="left")
+    for t in docs:
+        ws.append([
+            t.get("text", ""),
+            t.get("description", ""),
+            t.get("due_date", ""),
+            (t.get("priority", "medium") or "").replace("_", " ").title(),
+            "Done" if t.get("done") else (t.get("status", "not_started") or "").replace("_", " ").title(),
+            t.get("category", ""),
+            t.get("delegate_to_name") or "Self",
+            (t.get("created_at", "") or "")[:10],
+        ])
+    for col_idx, width in enumerate([46, 40, 12, 12, 14, 18, 22, 12], start=1):
+        ws.column_dimensions[chr(64 + col_idx)].width = width
+    stream = io.BytesIO(); wb.save(stream); stream.seek(0)
+    label = f"{start_date or 'all'}_{end_date or 'all'}_{status or 'all'}"
+    return StreamingResponse(
+        stream,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="tasks_{label}.xlsx"'},
+    )
+
+
+@api.get("/todos/export.pdf")
+async def export_todos_pdf(
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    status: Optional[str] = "all",
+    user: dict = Depends(get_current_user),
+):
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+    from reportlab.lib.units import mm
+    docs = await _todos_for_export(user, start_date, end_date, status)
+    stream = io.BytesIO()
+    doc = SimpleDocTemplate(stream, pagesize=landscape(A4), leftMargin=12*mm, rightMargin=12*mm, topMargin=12*mm, bottomMargin=12*mm)
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle("t", parent=styles["Title"], fontSize=16, textColor=colors.HexColor("#0F4C81"))
+    sub_style = ParagraphStyle("s", parent=styles["Normal"], fontSize=9, textColor=colors.grey)
+    ellipsis = "\u2026"; arrow = "\u2192"
+    label = f"Range: {start_date or ellipsis} {arrow} {end_date or ellipsis} | Status: {status or 'all'}"
+    elements = [
+        Paragraph("Task Tracker Report", title_style),
+        Paragraph(f"Property Hubs Group \u00b7 {label} \u00b7 Generated {datetime.now(timezone.utc).strftime('%d-%b-%Y %H:%M UTC')} \u00b7 By {user.get('name','')}", sub_style),
+        Spacer(1, 8),
+    ]
+    header = ["Task", "Due", "Priority", "Status", "Category", "Delegate"]
+    data = [header]
+    for t in docs:
+        data.append([
+            (t.get("text", "") or "")[:60],
+            t.get("due_date", "") or "-",
+            (t.get("priority", "medium") or "").replace("_", " ").title(),
+            "Done" if t.get("done") else (t.get("status", "not_started") or "").replace("_", " ").title(),
+            (t.get("category", "") or "")[:18],
+            (t.get("delegate_to_name") or "Self")[:18],
+        ])
+    if len(data) == 1:
+        data.append(["No tasks found for this filter.", "", "", "", "", ""])
+    table = Table(data, repeatRows=1, colWidths=[95*mm, 22*mm, 25*mm, 25*mm, 32*mm, 32*mm])
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0F4C81")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
+        ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#cbd5e1")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+    ]))
+    elements.append(table)
+    doc.build(elements)
+    stream.seek(0)
+    label_f = f"{start_date or 'all'}_{end_date or 'all'}_{status or 'all'}"
+    return StreamingResponse(
+        stream, media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="tasks_{label_f}.pdf"'},
+    )
+
+
 class TodoIn(BaseModel):
     text: str  # kept for backward compat = task title
     done: bool = False

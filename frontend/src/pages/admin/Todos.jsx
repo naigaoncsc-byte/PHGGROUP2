@@ -8,10 +8,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Plus, Trash2, CheckCircle2, Pencil, LayoutDashboard, ListTodo, Flame, AlertTriangle, User, CalendarClock } from "lucide-react";
+import { Plus, Trash2, CheckCircle2, Pencil, LayoutDashboard, ListTodo, Flame, AlertTriangle, User, CalendarClock, FileSpreadsheet, FileText, Download } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Cell } from "recharts";
 import DatePicker from "@/components/DatePicker";
+import { BACKEND_URL } from "@/lib/api";
 
 const PRIORITIES = ["low", "medium", "high", "very_high", "now"];
 const PRIORITY_META = {
@@ -24,6 +25,7 @@ const PRIORITY_META = {
 const STATUSES = ["not_started", "in_progress", "done"];
 const STATUS_LABEL = { not_started: "Not Started", in_progress: "In Progress", done: "Done" };
 const DEFAULT_CATEGORIES = ["Personal", "Office Work", "Sales", "Legal", "Finance", "Other"];
+const PRIORITY_ORDER = { now: 0, very_high: 1, high: 2, medium: 3, low: 4 };
 const EMPTY = { text: "", description: "", priority: "medium", status: "not_started", category: "Personal", delegate_to: "", delegate_to_name: "", due_date: "" };
 
 export default function AdminTodos() {
@@ -40,6 +42,24 @@ export default function AdminTodos() {
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
   const [newCat, setNewCat] = useState("");
+  const [reportRange, setReportRange] = useState({ start: "", end: "", status: "all" });
+
+  const downloadReport = async (kind) => {
+    const params = new URLSearchParams();
+    if (reportRange.start) params.set("start_date", reportRange.start);
+    if (reportRange.end) params.set("end_date", reportRange.end);
+    if (reportRange.status) params.set("status", reportRange.status);
+    const url = `${BACKEND_URL}/api/todos/export.${kind}?${params}`;
+    const res = await fetch(url, { credentials: "include" });
+    if (!res.ok) { toast.error(`Export failed (${res.status})`); return; }
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `tasks_${reportRange.start || "all"}_${reportRange.end || "all"}_${reportRange.status}.${kind === "xlsx" ? "xlsx" : "pdf"}`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast.success(`${kind.toUpperCase()} downloaded`);
+  };
 
   const load = async () => {
     const { data } = await api.get("/todos");
@@ -87,7 +107,7 @@ export default function AdminTodos() {
   };
 
   const filtered = useMemo(() => {
-    return items.filter((t) => {
+    const list = items.filter((t) => {
       if (filter.priority !== "all" && (t.priority || "medium") !== filter.priority) return false;
       if (filter.status !== "all" && (t.status || (t.done ? "done" : "not_started")) !== filter.status) return false;
       if (filter.category !== "all" && (t.category || "Personal") !== filter.category) return false;
@@ -97,6 +117,16 @@ export default function AdminTodos() {
       }
       if (search.trim() && !(`${t.text} ${t.description || ""} ${t.delegate_to_name || ""}`).toLowerCase().includes(search.trim().toLowerCase())) return false;
       return true;
+    });
+    // Sort: incomplete first, then by priority (Now → Very High → High → Medium → Low), then earliest due date
+    return list.sort((a, b) => {
+      if (!!a.done !== !!b.done) return a.done ? 1 : -1;
+      const pa = PRIORITY_ORDER[a.priority || "medium"] ?? 3;
+      const pb = PRIORITY_ORDER[b.priority || "medium"] ?? 3;
+      if (pa !== pb) return pa - pb;
+      const da = a.due_date || "9999-12-31";
+      const db = b.due_date || "9999-12-31";
+      return da.localeCompare(db);
     });
   }, [items, filter, search]);
 
@@ -201,6 +231,40 @@ export default function AdminTodos() {
                 {staff.map((s) => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
               </SelectContent>
             </Select>
+          </div>
+
+          <div className="rounded-xl border border-border bg-gradient-to-br from-brand-50/50 to-gold/10 p-4 flex flex-wrap items-end gap-3" data-testid="report-panel">
+            <div className="flex items-center gap-2 mr-2">
+              <Download size={14} className="text-brand" />
+              <div>
+                <div className="text-[10px] uppercase tracking-[0.24em] text-brand">Generate report</div>
+                <div className="text-xs text-muted-foreground">Date-wise export · Not Started / In Progress / Done</div>
+              </div>
+            </div>
+            <div>
+              <Label className="text-xs">From</Label>
+              <DatePicker value={reportRange.start} onChange={(v) => setReportRange({ ...reportRange, start: v })} testid="report-start" />
+            </div>
+            <div>
+              <Label className="text-xs">To</Label>
+              <DatePicker value={reportRange.end} onChange={(v) => setReportRange({ ...reportRange, end: v })} testid="report-end" />
+            </div>
+            <div>
+              <Label className="text-xs">Status</Label>
+              <Select value={reportRange.status} onValueChange={(v) => setReportRange({ ...reportRange, status: v })}>
+                <SelectTrigger className="w-40" data-testid="report-status"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All statuses</SelectItem>
+                  <SelectItem value="not_started">Not Started</SelectItem>
+                  <SelectItem value="in_progress">In Progress</SelectItem>
+                  <SelectItem value="done">Done</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex gap-2 ml-auto">
+              <Button size="sm" variant="outline" onClick={() => downloadReport("xlsx")} data-testid="export-xlsx"><FileSpreadsheet size={13} className="mr-1" />Excel</Button>
+              <Button size="sm" variant="outline" onClick={() => downloadReport("pdf")} data-testid="export-pdf"><FileText size={13} className="mr-1" />PDF</Button>
+            </div>
           </div>
 
           <div className="rounded-xl border border-border bg-card overflow-x-auto">
