@@ -2853,20 +2853,20 @@ COMPANY_INFO = {
 
 
 class AgreementIn(BaseModel):
-    agreement_type: Literal["sale", "rent", "leave_license"]
+    agreement_type: Literal["sale", "rent", "leave_license", "manual"]
     party_first_name: str
-    party_first_address: str
+    party_first_address: Optional[str] = ""
     party_first_pan: Optional[str] = ""
     party_first_mobile: Optional[str] = ""
     party_second_name: str
-    party_second_address: str
+    party_second_address: Optional[str] = ""
     party_second_pan: Optional[str] = ""
     party_second_mobile: Optional[str] = ""
     property_address: str
     property_type: str = "flat"
     property_area_sqft: float = 0
     property_description: Optional[str] = ""
-    consideration: float
+    consideration: Optional[float] = 0
     token_amount: Optional[float] = 0
     security_deposit: Optional[float] = 0
     duration_months: Optional[int] = 11
@@ -2888,6 +2888,10 @@ class AgreementIn(BaseModel):
     society_trf_set: Optional[float] = 0
     other_service_chg: Optional[float] = 0
     documents_required: Optional[str] = ""
+    # Quotation calc controls
+    quotation_base: Optional[Literal["agreement_value", "government_value", "higher"]] = "higher"
+    stamp_duty_pct: Optional[float] = 0
+    regn_fee_pct: Optional[float] = 0
 
 
 WORKFLOW_ORDER = ["new", "in_progress", "completed", "delivered"]
@@ -2898,7 +2902,7 @@ class WorkflowStatusIn(BaseModel):
 
 
 async def _next_agreement_no(a_type: str) -> str:
-    prefix = {"sale": "SA", "rent": "RA", "leave_license": "LL"}.get(a_type, "AG")
+    prefix = {"sale": "SA", "rent": "RA", "leave_license": "LL", "manual": "MN"}.get(a_type, "AG")
     year = datetime.now(timezone.utc).year
     count = await db.legal_agreements.count_documents({"agreement_type": a_type}) + 1
     return f"PHG/{prefix}/{year}/{count:04d}"
@@ -3082,17 +3086,37 @@ DEFAULT_QUOTATION_DOCS = (
 )
 
 
+def _quotation_base_value(payload: dict) -> float:
+    def num(k):
+        v = payload.get(k, 0) or 0
+        try: return float(v)
+        except Exception: return 0.0
+    av = num("agreement_value")
+    gv = num("government_value")
+    mode = (payload.get("quotation_base") or "higher").lower()
+    if mode == "agreement_value":
+        return av
+    if mode == "government_value":
+        return gv
+    return max(av, gv)
+
+
 def _quotation_rows(payload: dict):
     def num(k):
         v = payload.get(k, 0) or 0
         try: return float(v)
         except Exception: return 0.0
+    base = _quotation_base_value(payload)
+    sd_pct = num("stamp_duty_pct")
+    rg_pct = num("regn_fee_pct")
+    stamp_duty = round(base * sd_pct / 100.0, 2) if sd_pct > 0 else num("stamp_duty")
+    regn_fee = round(base * rg_pct / 100.0, 2) if rg_pct > 0 else num("regn_fee")
     rows = [
         ("AGREEMENT VALUE", num("agreement_value")),
         ("DOWNPAYMENT", num("downpayment")),
         ("GOVERMENT VALUE", num("government_value")),
-        ("STAMP DUTY", num("stamp_duty")),
-        ("REGN. FEE", num("regn_fee")),
+        ("STAMP DUTY" + (f"  ({sd_pct:g}% of base)" if sd_pct > 0 else ""), stamp_duty),
+        ("REGN. FEE" + (f"  ({rg_pct:g}% of base)" if rg_pct > 0 else ""), regn_fee),
         ("DHC", num("dhc")),
         ("SOCIETY TRF. SET", num("society_trf_set")),
         ("OTHER & SERVICE CHG", num("other_service_chg")),

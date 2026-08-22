@@ -64,6 +64,22 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
   - Frontend: "WhatsApp" button in Quotation section + WhatsApp icon in each agreement row
   - Small dialog: +91 prefix, 10-digit phone (pre-filled from Party 2 mobile), PDF/Word toggle
   - Click → generates share link, opens `wa.me/91<num>?text=<message with link>` in new tab
+- **Agreement form simplification (Feb 22)**
+  - Added `"manual"` agreement_type (prefix PHG/MN/YYYY/####) — for saving without any type-specific rules
+  - Removed Commercial terms + Witness 1/2 sections; addresses / consideration now all optional server-side
+  - Quotation section: "Calculate on" selector (higher / agreement / government value) → shows live Base value
+  - Stamp duty & Regn. fee: 1%–10% dropdown (or Manual %) — auto-computes value from Base × %
+  - PDF now prints "(5% of base)" annotation next to the row when % is chosen
+- Legal.jsx: Client Quotation section inside New Agreement dialog (8 fields + docs list + live total)
+- Endpoints: `POST /api/legal/quotation/preview.pdf|.docx`, `GET /api/legal/agreements/{aid}/quotation.pdf|.docx`
+- **WhatsApp share flow (Feb 22)** — Bug-fixed missing FileText/MessageCircle imports (was crashing Legal.jsx)
+  - Backend: `shared_files` mongo collection + `/app/backend/shared_files/` disk storage (7-day TTL)
+  - `POST /api/legal/quotation/share {share_format: pdf|docx}` → returns public share URL
+  - `POST /api/legal/agreements/{aid}/share {kind: agreement_pdf|quotation_pdf|quotation_docx}`
+  - `GET /api/legal/shared/{token}` — **no auth**; K8s-ingress-aware base URL via x-forwarded-host
+  - Frontend: "WhatsApp" button in Quotation section + WhatsApp icon in each agreement row
+  - Small dialog: +91 prefix, 10-digit phone (pre-filled from Party 2 mobile), PDF/Word toggle
+  - Click → generates share link, opens `wa.me/91<num>?text=<message with link>` in new tab
   - Verified end-to-end via curl: PDF 3045B, DOCX 37KB, agreement PDF 6037B, public link works without cookie
 
 ## Personas

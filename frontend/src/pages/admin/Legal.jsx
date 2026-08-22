@@ -13,7 +13,6 @@ import { toast, Toaster } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { API } from "@/lib/api";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
-import DatePicker from "@/components/DatePicker";
 
 const TODAY = new Date().toISOString().slice(0, 10);
 
@@ -27,9 +26,11 @@ const EMPTY = {
   workflow_status: "new",
   agreement_value: 0, downpayment: 0, government_value: 0, stamp_duty: 0, regn_fee: 0, dhc: 0, society_trf_set: 0, other_service_chg: 0,
   documents_required: "PAN CARD / ADHAR CARD COPY\nPHOTO\nSHARE CERTIFICATE\nSOC. MAINTENANCE BILL & SOC CERTIFICATE\nELECTRICITY BILL\nPROPERTY TAX\nASSESSMENT CERTIFICATE\nLOAN OUTSTANDING STATEMENT",
+  quotation_base: "higher", stamp_duty_pct: 0, regn_fee_pct: 0,
 };
 
-const TYPE_LABEL = { sale: "Sale Agreement", rent: "Rental Agreement", leave_license: "Leave & License" };
+const TYPE_LABEL = { sale: "Sale Agreement", rent: "Rental Agreement", leave_license: "Leave & License", manual: "Manual / Custom" };
+const PCT_OPTIONS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 const WORKFLOW_STEPS = ["new", "in_progress", "completed", "delivered"];
 const WORKFLOW_LABEL = { new: "New", in_progress: "In progress", completed: "Completed", delivered: "Delivered" };
@@ -129,6 +130,12 @@ export default function AdminLegal() {
         token_amount: Number(form.token_amount) || 0,
         security_deposit: Number(form.security_deposit) || 0,
         duration_months: Number(form.duration_months) || 11,
+        // Persist resolved quotation values so tables/PDFs stay consistent
+        stamp_duty: computedStampDuty,
+        regn_fee: computedRegnFee,
+        stamp_duty_pct: Number(form.stamp_duty_pct) || 0,
+        regn_fee_pct: Number(form.regn_fee_pct) || 0,
+        quotation_base: form.quotation_base || "higher",
       };
       const { data } = await api.post("/legal/agreements", payload);
       toast.success(`Agreement created — ${data.agreement_no}`);
@@ -173,7 +180,28 @@ export default function AdminLegal() {
     dhc: Number(form.dhc) || 0,
     society_trf_set: Number(form.society_trf_set) || 0,
     other_service_chg: Number(form.other_service_chg) || 0,
+    quotation_base: form.quotation_base || "higher",
+    stamp_duty_pct: Number(form.stamp_duty_pct) || 0,
+    regn_fee_pct: Number(form.regn_fee_pct) || 0,
   });
+
+  // Base value used for percentage-based stamp duty / regn fee calc
+  const baseValue = (() => {
+    const av = Number(form.agreement_value) || 0;
+    const gv = Number(form.government_value) || 0;
+    if (form.quotation_base === "agreement_value") return av;
+    if (form.quotation_base === "government_value") return gv;
+    return Math.max(av, gv);
+  })();
+
+  // Auto-computed values when % is chosen (otherwise use raw stamp_duty / regn_fee input)
+  const computedStampDuty = (Number(form.stamp_duty_pct) || 0) > 0
+    ? Math.round((baseValue * (Number(form.stamp_duty_pct) || 0)) / 100 * 100) / 100
+    : (Number(form.stamp_duty) || 0);
+  const computedRegnFee = (Number(form.regn_fee_pct) || 0) > 0
+    ? Math.round((baseValue * (Number(form.regn_fee_pct) || 0)) / 100 * 100) / 100
+    : (Number(form.regn_fee) || 0);
+  const quotationTotal = computedStampDuty + computedRegnFee + (Number(form.dhc) || 0) + (Number(form.society_trf_set) || 0) + (Number(form.other_service_chg) || 0);
 
   const generateQuotation = async (kind) => {
     try {
@@ -220,8 +248,6 @@ export default function AdminLegal() {
       <p className="text-muted-foreground mt-2">The Legal module is available to Super Admin, Admin, Manager, Legal, Document Executive and Accountant roles.</p>
     </div>
   );
-
-  const isRent = form.agreement_type !== "sale";
 
   return (
     <div className="space-y-6">
@@ -368,6 +394,7 @@ export default function AdminLegal() {
                     <SelectItem value="sale">Sale Agreement</SelectItem>
                     <SelectItem value="rent">Rental Agreement</SelectItem>
                     <SelectItem value="leave_license">Leave &amp; License</SelectItem>
+                    <SelectItem value="manual" data-testid="a-type-manual">Manual / Custom</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -376,22 +403,22 @@ export default function AdminLegal() {
             </div>
 
             <div className="rounded-lg border border-border p-4 bg-muted/30">
-              <div className="text-xs uppercase tracking-widest text-brand mb-3">Party 1 · {form.agreement_type === "sale" ? "Seller" : "Licensor / Landlord (Owner)"}</div>
+              <div className="text-xs uppercase tracking-widest text-brand mb-3">Party 1 · {form.agreement_type === "sale" ? "Seller" : (form.agreement_type === "manual" ? "First Party" : "Licensor / Landlord (Owner)")}</div>
               <div className="grid md:grid-cols-2 gap-3">
                 <div><Label>Full name</Label><Input required value={form.party_first_name} onChange={(e) => setForm({ ...form, party_first_name: e.target.value })} data-testid="a-p1-name" /></div>
-                <div><Label>Mobile <span className="text-muted-foreground text-xs">(10 digits)</span></Label><PhoneInput required={false} value={form.party_first_mobile} onChange={(v) => setForm({ ...form, party_first_mobile: v })} data-testid="a-p1-mobile" /></div>
+                <div><Label>Mobile <span className="text-muted-foreground text-xs">(optional, 10 digits)</span></Label><PhoneInput required={false} value={form.party_first_mobile} onChange={(v) => setForm({ ...form, party_first_mobile: v })} data-testid="a-p1-mobile" /></div>
                 <div><Label>PAN (optional)</Label><Input value={form.party_first_pan} onChange={(e) => setForm({ ...form, party_first_pan: e.target.value })} data-testid="a-p1-pan" /></div>
-                <div className="md:col-span-2"><Label>Address</Label><Textarea rows={2} required value={form.party_first_address} onChange={(e) => setForm({ ...form, party_first_address: e.target.value })} /></div>
+                <div className="md:col-span-2"><Label>Address <span className="text-muted-foreground text-xs">(optional)</span></Label><Textarea rows={2} value={form.party_first_address} onChange={(e) => setForm({ ...form, party_first_address: e.target.value })} /></div>
               </div>
             </div>
 
             <div className="rounded-lg border border-border p-4 bg-muted/30">
-              <div className="text-xs uppercase tracking-widest text-brand mb-3">Party 2 · {form.agreement_type === "sale" ? "Purchaser" : "Licensee / Tenant"}</div>
+              <div className="text-xs uppercase tracking-widest text-brand mb-3">Party 2 · {form.agreement_type === "sale" ? "Purchaser" : (form.agreement_type === "manual" ? "Second Party" : "Licensee / Tenant")}</div>
               <div className="grid md:grid-cols-2 gap-3">
                 <div><Label>Full name</Label><Input required value={form.party_second_name} onChange={(e) => setForm({ ...form, party_second_name: e.target.value })} data-testid="a-p2-name" /></div>
-                <div><Label>Mobile <span className="text-muted-foreground text-xs">(10 digits)</span></Label><PhoneInput required={false} value={form.party_second_mobile} onChange={(v) => setForm({ ...form, party_second_mobile: v })} data-testid="a-p2-mobile" /></div>
+                <div><Label>Mobile <span className="text-muted-foreground text-xs">(optional, 10 digits)</span></Label><PhoneInput required={false} value={form.party_second_mobile} onChange={(v) => setForm({ ...form, party_second_mobile: v })} data-testid="a-p2-mobile" /></div>
                 <div><Label>PAN (optional)</Label><Input value={form.party_second_pan} onChange={(e) => setForm({ ...form, party_second_pan: e.target.value })} data-testid="a-p2-pan" /></div>
-                <div className="md:col-span-2"><Label>Address</Label><Textarea rows={2} required value={form.party_second_address} onChange={(e) => setForm({ ...form, party_second_address: e.target.value })} /></div>
+                <div className="md:col-span-2"><Label>Address <span className="text-muted-foreground text-xs">(optional)</span></Label><Textarea rows={2} value={form.party_second_address} onChange={(e) => setForm({ ...form, party_second_address: e.target.value })} /></div>
               </div>
             </div>
 
@@ -410,45 +437,8 @@ export default function AdminLegal() {
               </div>
             </div>
 
-            <div className="rounded-lg border border-border p-4">
-              <div className="text-xs uppercase tracking-widest text-brand mb-3">Commercial terms</div>
-              <div className="grid md:grid-cols-3 gap-3">
-                <div><Label>{isRent ? "Monthly Rent (₹)" : "Sale Price (₹)"}</Label><Input type="number" required value={form.consideration} onChange={(e) => setForm({ ...form, consideration: e.target.value })} data-testid="a-consideration" /></div>
-                <div><Label>Token amount (₹) <span className="text-muted-foreground text-xs">optional</span></Label><Input type="number" min={0} value={form.token_amount} onChange={(e) => setForm({ ...form, token_amount: e.target.value })} placeholder="Advance / booking token" data-testid="a-token" /></div>
-                {isRent && <div><Label>Security Deposit (₹)</Label><Input type="number" value={form.security_deposit} onChange={(e) => setForm({ ...form, security_deposit: e.target.value })} /></div>}
-                {isRent && <div><Label>Duration (months)</Label><Input type="number" value={form.duration_months} onChange={(e) => setForm({ ...form, duration_months: e.target.value })} /></div>}
-                <div><Label>{isRent ? "Possession start" : "Possession date"}</Label><Input value={form.possession_date} onChange={(e) => setForm({ ...form, possession_date: e.target.value })} placeholder="e.g. 01-Mar-2026" /></div>
-                {isRent && (
-                  <div className="md:col-span-2">
-                    <Label>Renewal / Expiry date <span className="text-muted-foreground text-xs">(dashboard reminder 1 month before)</span></Label>
-                    <DatePicker
-                      value={form.renewal_date}
-                      onChange={(v) => setForm({ ...form, renewal_date: v })}
-                      placeholder="Pick renewal date"
-                      testid="a-renewal"
-                      disablePast
-                    />
-                  </div>
-                )}
-                <div>
-                  <Label>Workflow status <span className="text-muted-foreground text-xs">(forward only — cannot be reverted)</span></Label>
-                  <Select value={form.workflow_status || "new"} onValueChange={(v) => setForm({ ...form, workflow_status: v })}>
-                    <SelectTrigger data-testid="a-workflow-status"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {WORKFLOW_STEPS.map((k) => <SelectItem key={k} value={k} data-testid={`a-workflow-${k}`}>{WORKFLOW_LABEL[k]}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid md:grid-cols-2 gap-3">
-              <div><Label>Witness 1</Label><Input value={form.witness_1} onChange={(e) => setForm({ ...form, witness_1: e.target.value })} /></div>
-              <div><Label>Witness 2</Label><Input value={form.witness_2} onChange={(e) => setForm({ ...form, witness_2: e.target.value })} /></div>
-            </div>
-
             <div className="rounded-lg border border-gold/40 bg-gold/5 p-4" data-testid="quotation-section">
-              <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
                 <div>
                   <div className="text-[10px] uppercase tracking-widest text-gold-dark">Client quotation</div>
                   <div className="text-xs text-muted-foreground">Fill in the breakdown, then generate a PDF or Word doc to share with the client.</div>
@@ -463,11 +453,69 @@ export default function AdminLegal() {
                 <div><Label className="text-xs">Agreement value (Rs.)</Label><Input type="number" value={form.agreement_value} onChange={(e) => setForm({ ...form, agreement_value: e.target.value })} data-testid="q-agreement" /></div>
                 <div><Label className="text-xs">Downpayment (Rs.)</Label><Input type="number" value={form.downpayment} onChange={(e) => setForm({ ...form, downpayment: e.target.value })} data-testid="q-downpayment" /></div>
                 <div><Label className="text-xs">Government value (Rs.)</Label><Input type="number" value={form.government_value} onChange={(e) => setForm({ ...form, government_value: e.target.value })} data-testid="q-govvalue" /></div>
-                <div><Label className="text-xs">Stamp duty (Rs.)</Label><Input type="number" value={form.stamp_duty} onChange={(e) => setForm({ ...form, stamp_duty: e.target.value })} data-testid="q-stampduty" /></div>
-                <div><Label className="text-xs">Regn. fee (Rs.)</Label><Input type="number" value={form.regn_fee} onChange={(e) => setForm({ ...form, regn_fee: e.target.value })} data-testid="q-regnfee" /></div>
+                <div className="md:col-span-3 rounded-lg bg-brand-50 border border-brand/20 p-3">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <div>
+                      <Label className="text-xs">Calculate stamp duty &amp; regn. on</Label>
+                      <div className="text-[10px] text-muted-foreground">Pick which value to use as base for the % calculation.</div>
+                    </div>
+                    <div className="min-w-[220px]">
+                      <Select value={form.quotation_base || "higher"} onValueChange={(v) => setForm({ ...form, quotation_base: v })}>
+                        <SelectTrigger data-testid="q-base"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="higher" data-testid="q-base-higher">Higher of Agreement / Govt value</SelectItem>
+                          <SelectItem value="agreement_value" data-testid="q-base-agreement">Agreement value</SelectItem>
+                          <SelectItem value="government_value" data-testid="q-base-government">Government value</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[10px] uppercase tracking-widest text-brand">Base value</div>
+                      <div className="font-display text-xl text-brand" data-testid="q-base-value">₹ {baseValue.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</div>
+                    </div>
+                  </div>
+                </div>
+                <div className="md:col-span-2">
+                  <Label className="text-xs">Stamp duty (Rs.)</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      type="number"
+                      value={(Number(form.stamp_duty_pct) || 0) > 0 ? computedStampDuty : form.stamp_duty}
+                      disabled={(Number(form.stamp_duty_pct) || 0) > 0}
+                      onChange={(e) => setForm({ ...form, stamp_duty: e.target.value })}
+                      data-testid="q-stampduty"
+                      className={(Number(form.stamp_duty_pct) || 0) > 0 ? "bg-muted" : ""}
+                    />
+                    <Select value={String(form.stamp_duty_pct || 0)} onValueChange={(v) => setForm({ ...form, stamp_duty_pct: Number(v) })}>
+                      <SelectTrigger className="w-[110px]" data-testid="q-stampduty-pct"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {PCT_OPTIONS.map((p) => <SelectItem key={p} value={String(p)} data-testid={`q-stampduty-pct-${p}`}>{p === 0 ? "Manual %" : `${p}%`}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+                <div>
+                  <Label className="text-xs">Regn. fee (Rs.)</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      type="number"
+                      value={(Number(form.regn_fee_pct) || 0) > 0 ? computedRegnFee : form.regn_fee}
+                      disabled={(Number(form.regn_fee_pct) || 0) > 0}
+                      onChange={(e) => setForm({ ...form, regn_fee: e.target.value })}
+                      data-testid="q-regnfee"
+                      className={(Number(form.regn_fee_pct) || 0) > 0 ? "bg-muted" : ""}
+                    />
+                    <Select value={String(form.regn_fee_pct || 0)} onValueChange={(v) => setForm({ ...form, regn_fee_pct: Number(v) })}>
+                      <SelectTrigger className="w-[110px]" data-testid="q-regnfee-pct"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {PCT_OPTIONS.map((p) => <SelectItem key={p} value={String(p)} data-testid={`q-regnfee-pct-${p}`}>{p === 0 ? "Manual %" : `${p}%`}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
                 <div><Label className="text-xs">DHC (Rs.)</Label><Input type="number" value={form.dhc} onChange={(e) => setForm({ ...form, dhc: e.target.value })} data-testid="q-dhc" /></div>
                 <div><Label className="text-xs">Society trf. set (Rs.)</Label><Input type="number" value={form.society_trf_set} onChange={(e) => setForm({ ...form, society_trf_set: e.target.value })} data-testid="q-soctrf" /></div>
-                <div className="md:col-span-2"><Label className="text-xs">Other & service chg (Rs.)</Label><Input type="number" value={form.other_service_chg} onChange={(e) => setForm({ ...form, other_service_chg: e.target.value })} data-testid="q-other" /></div>
+                <div><Label className="text-xs">Other &amp; service chg (Rs.)</Label><Input type="number" value={form.other_service_chg} onChange={(e) => setForm({ ...form, other_service_chg: e.target.value })} data-testid="q-other" /></div>
               </div>
               <div className="grid gap-2 mt-3 md:grid-cols-2 items-end">
                 <div>
@@ -476,10 +524,10 @@ export default function AdminLegal() {
                 </div>
                 <div className="rounded-lg bg-white p-3 border border-border">
                   <div className="text-[10px] uppercase tracking-widest text-brand mb-1">Quotation total</div>
-                  <div className="font-display text-2xl text-brand">
-                    ₹ {(Number(form.stamp_duty || 0) + Number(form.regn_fee || 0) + Number(form.dhc || 0) + Number(form.society_trf_set || 0) + Number(form.other_service_chg || 0)).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                  <div className="font-display text-2xl text-brand" data-testid="q-total">
+                    ₹ {quotationTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                   </div>
-                  <div className="text-[10px] text-muted-foreground mt-1">Sum of stamp duty + regn + DHC + society + other/service</div>
+                  <div className="text-[10px] text-muted-foreground mt-1">Stamp duty + regn + DHC + society + other/service</div>
                 </div>
               </div>
             </div>
