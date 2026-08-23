@@ -3228,13 +3228,14 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         except Exception:
             _FONT = "Helvetica"; _FONT_BOLD = "Helvetica-Bold"
 
-    BRAND = colors.HexColor("#EA580C")     # warm orange-600 (primary)
-    BRAND_SOFT = colors.HexColor("#F97316") # orange-500 (secondary bands)
-    GOLD = colors.HexColor("#FBBF24")       # amber-400 for accents
-    ACCENT_BG = colors.HexColor("#FFF7ED")  # orange-50 tint
-    ROW_ALT = colors.HexColor("#FFEDD5")    # orange-100 alt rows
-    INNER_LINE = colors.HexColor("#FED7AA") # orange-200 grid lines
-    DEEP_TEXT = colors.HexColor("#7C2D12")  # orange-900 for strong text
+    BRAND = colors.HexColor("#EA580C")      # orange-600 — for header bands (contrast for white text)
+    BRAND_SOFT = colors.HexColor("#FDBA74")  # orange-300 — light peach accent
+    GOLD = colors.HexColor("#F59E0B")        # amber-500 (brighter)
+    GOLD_SOFT = colors.HexColor("#FCD34D")   # amber-300
+    ACCENT_BG = colors.HexColor("#FFFBEB")   # very light warm cream
+    ROW_ALT = colors.HexColor("#FEF3C7")     # amber-100 warm
+    INNER_LINE = colors.HexColor("#FDBA74")  # orange-300 grid
+    DEEP_TEXT = colors.HexColor("#7C2D12")   # orange-900 strong text
 
     stream = io.BytesIO()
     doc = SimpleDocTemplate(stream, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=12*mm, bottomMargin=12*mm)
@@ -3247,7 +3248,10 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     title_style = ParagraphStyle("t", parent=styles["Title"], fontName=_FONT_BOLD, fontSize=13, textColor=colors.white, alignment=TA_CENTER, leading=16)
     company_style = ParagraphStyle("co", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=24, textColor=colors.white, alignment=TA_CENTER, leading=28)
     sub_title = ParagraphStyle("st", parent=styles["Normal"], fontName=_FONT, fontSize=9.5, textColor=GOLD, alignment=TA_CENTER, leading=12)
-    contact_style = ParagraphStyle("ct", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=9, textColor=BRAND, alignment=TA_CENTER, leading=12)
+    contact_style = ParagraphStyle("ct", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=9, textColor=DEEP_TEXT, alignment=TA_CENTER, leading=12)
+    branch_lbl = ParagraphStyle("bl", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=10, textColor=BRAND, alignment=TA_CENTER, leading=12)
+    branch_num = ParagraphStyle("bn", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=15, textColor=DEEP_TEXT, alignment=TA_CENTER, leading=17)
+    branch_email = ParagraphStyle("be", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=11, textColor=DEEP_TEXT, alignment=TA_CENTER, leading=13)
     footer = ParagraphStyle("ft", parent=styles["Normal"], fontName=_FONT, fontSize=8, textColor=colors.HexColor("#64748b"), alignment=TA_CENTER)
 
     # ---------- HEADER BAND (company name first, big; then "Party Details") ----------
@@ -3268,16 +3272,28 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         ("LINEBELOW", (0, -1), (-1, -1), 4, GOLD),
     ]))
 
-    # ---------- CONTACT STRIP ----------
-    contact_tbl = Table([
-        [Paragraph("MOBILE  ·  NAIGAON EAST — 9209463396   |   PALGHAR EAST — 9225390911", contact_style)],
-    ], colWidths=[182*mm])
+    # ---------- CONTACT STRIP (2 branches with big bold mobile + email) ----------
+    def _branch_cell(label, mobile, email):
+        return Paragraph(
+            f"<font color='#EA580C'><b>{label}</b></font><br/>"
+            f"<font size=15 color='#7C2D12'><b>Mobile:  {mobile}</b></font><br/>"
+            f"<font size=11 color='#7C2D12'><b>Email:  {email}</b></font>",
+            branch_lbl,
+        )
+    contact_tbl = Table([[
+        _branch_cell("NAIGAON EAST BRANCH", "9209463396", "shreesamarthnaigaon@gmail.com"),
+        _branch_cell("PALGHAR EAST BRANCH", "9225390911", "shreesamarthpalghar@gmail.com"),
+    ]], colWidths=[91*mm, 91*mm])
     contact_tbl.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), GOLD),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-        ("LINEABOVE", (0, 0), (-1, 0), 0.6, BRAND),
-        ("LINEBELOW", (0, -1), (-1, -1), 0.6, BRAND),
+        ("BACKGROUND", (0, 0), (-1, -1), GOLD_SOFT),
+        ("BOX", (0, 0), (-1, -1), 0.8, BRAND),
+        ("LINEBETWEEN", (0, 0), (-1, -1), 1.2, BRAND),
+        ("LINEBELOW", (0, 0), (-1, -1), 3, GOLD),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 12),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 12),
+        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
     ]))
 
     # ---------- META STRIP (full width) ----------
@@ -3564,13 +3580,20 @@ def _generate_quotation_docx(payload: dict) -> bytes:
     p3 = hdr_cell.add_paragraph(); p3.alignment = WD_ALIGN_PARAGRAPH.CENTER
     r3 = p3.add_run("Party Details"); r3.bold = True; r3.font.size = Pt(13); r3.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
 
-    # Contact strip (gold)
-    contact_tbl = d.add_table(rows=1, cols=1)
-    contact_cell = contact_tbl.rows[0].cells[0]
-    _shade(contact_cell, GOLD_HEX)
-    cp = contact_cell.paragraphs[0]; cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    cr = cp.add_run("MOBILE  ·  NAIGAON EAST — 9209463396   |   PALGHAR EAST — 9225390911")
-    cr.bold = True; cr.font.size = Pt(9); cr.font.color.rgb = BRAND_RGB
+    # Contact strip (2 branches — big bold mobile + email each)
+    contact_tbl = d.add_table(rows=1, cols=2)
+    for ci, (label, mobile, email) in enumerate([
+        ("NAIGAON EAST BRANCH", "9209463396", "shreesamarthnaigaon@gmail.com"),
+        ("PALGHAR EAST BRANCH", "9225390911", "shreesamarthpalghar@gmail.com"),
+    ]):
+        cell = contact_tbl.rows[0].cells[ci]
+        _shade(cell, "FCD34D")  # amber-300 lighter
+        pl = cell.paragraphs[0]; pl.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        rl = pl.add_run(label); rl.bold = True; rl.font.size = Pt(10); rl.font.color.rgb = BRAND_RGB
+        pm = cell.add_paragraph(); pm.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        rm = pm.add_run(f"Mobile:  {mobile}"); rm.bold = True; rm.font.size = Pt(15); rm.font.color.rgb = DEEP_TEXT_RGB
+        pe = cell.add_paragraph(); pe.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        re_ = pe.add_run(f"Email:  {email}"); re_.bold = True; re_.font.size = Pt(11); re_.font.color.rgb = DEEP_TEXT_RGB
     d.add_paragraph()
 
     # Meta strip
