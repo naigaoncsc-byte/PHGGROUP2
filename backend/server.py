@@ -3228,10 +3228,13 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         except Exception:
             _FONT = "Helvetica"; _FONT_BOLD = "Helvetica-Bold"
 
-    BRAND = colors.HexColor("#0F4C81")     # deep blue
-    GOLD = colors.HexColor("#D4AF37")      # champagne gold
-    ACCENT_BG = colors.HexColor("#F1F5FB") # soft blue tint
-    ROW_ALT = colors.HexColor("#FAFAF7")   # warm off-white
+    BRAND = colors.HexColor("#EA580C")     # warm orange-600 (primary)
+    BRAND_SOFT = colors.HexColor("#F97316") # orange-500 (secondary bands)
+    GOLD = colors.HexColor("#FBBF24")       # amber-400 for accents
+    ACCENT_BG = colors.HexColor("#FFF7ED")  # orange-50 tint
+    ROW_ALT = colors.HexColor("#FFEDD5")    # orange-100 alt rows
+    INNER_LINE = colors.HexColor("#FED7AA") # orange-200 grid lines
+    DEEP_TEXT = colors.HexColor("#7C2D12")  # orange-900 for strong text
 
     stream = io.BytesIO()
     doc = SimpleDocTemplate(stream, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=12*mm, bottomMargin=12*mm)
@@ -3282,14 +3285,14 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     a_date = payload.get("agreement_date") or datetime.now(timezone.utc).strftime('%Y-%m-%d')
     place = payload.get("place") or ""
     meta_tbl = Table([[
-        Paragraph(f"<b>TYPE OF WORK</b><br/><font size=11 color='#0F4C81'>{a_type}</font>", value),
+        Paragraph(f"<b>TYPE OF WORK</b><br/><font size=11 color='#EA580C'>{a_type}</font>", value),
         Paragraph(f"<b>DATE</b><br/><font size=11>{a_date}</font>", value),
         Paragraph(f"<b>PLACE</b><br/><font size=11>{place}</font>", value),
     ]], colWidths=[70*mm, 55*mm, 57*mm])
     meta_tbl.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), ACCENT_BG),
         ("BOX", (0, 0), (-1, -1), 0.6, BRAND),
-        ("INNERGRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c7d2fe")),
+        ("INNERGRID", (0, 0), (-1, -1), 0.4, INNER_LINE),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("LEFTPADDING", (0, 0), (-1, -1), 8),
         ("RIGHTPADDING", (0, 0), (-1, -1), 8),
@@ -3300,24 +3303,40 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
 
     # ---------- OUR LEGAL SERVICES (text block replaces ad image) ----------
     LEGAL_SERVICES = [
+        "Stamp Duty Registration",
+        "Deed of Documents",
         "Sale Agreement",
         "Registered Rent Agreement",
+        "Online Leave & License Agreement",
         "Partnership Deed",
         "Gift Deed",
         "Release Deed",
         "Will Deed",
         "Power of Attorney",
-        "Notice of Intimation (NOI)",
+        "N.O.I. (Notice of Intimation)",
         "Newspaper Notification",
+        "Gumasta License",
+        "Udyam Aadhaar",
+        "Food License",
+        "MSEB Meter Transfer",
+        "Property Tax Transfer",
+        "Passport",
+        "PAN Card",
         "Income Tax Return (ITR) Filing",
         "Trust Registration",
         "Society Registration",
+        "P.C.C. (Police Clearance Certificate)",
+        "Gazette (For Name Change)",
+        "Domicile Certificate",
+        "Income Certificate",
+        "Non-Creamy Layer Certificate",
+        "Senior Citizen Certificate",
         "Home Visit Service Available",
     ]
-    ls_heading = ParagraphStyle("lsh", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=11, textColor=colors.white, alignment=TA_CENTER, leading=14)
+    ls_heading = ParagraphStyle("lsh", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=12, textColor=colors.white, alignment=TA_CENTER, leading=15)
     ls_sub = ParagraphStyle("lssub", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=9, textColor=GOLD, alignment=TA_CENTER, leading=12)
-    ls_item = ParagraphStyle("lsi", parent=styles["Normal"], fontName=_FONT, fontSize=9.5, textColor=colors.HexColor("#0f172a"), leading=12)
-    ls_web = ParagraphStyle("lsw", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=10, textColor=BRAND, alignment=TA_CENTER, leading=12)
+    ls_item = ParagraphStyle("lsi", parent=styles["Normal"], fontName=_FONT, fontSize=9.5, textColor=DEEP_TEXT, leading=14)
+    ls_web = ParagraphStyle("lsw", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=11, textColor=DEEP_TEXT, alignment=TA_CENTER, leading=13)
 
     # Header row + banner
     ls_header = Table([
@@ -3326,33 +3345,45 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     ], colWidths=[182*mm])
     ls_header.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), BRAND),
-        ("TOPPADDING", (0, 0), (-1, 0), 8),
+        ("TOPPADDING", (0, 0), (-1, 0), 9),
         ("BOTTOMPADDING", (0, 0), (-1, 0), 2),
         ("TOPPADDING", (0, 1), (-1, 1), 0),
-        ("BOTTOMPADDING", (0, 1), (-1, 1), 8),
+        ("BOTTOMPADDING", (0, 1), (-1, 1), 9),
+        ("LINEABOVE", (0, 0), (-1, 0), 2, GOLD),
+        ("LINEBELOW", (0, -1), (-1, -1), 2, GOLD),
     ]))
 
-    # Two-column bullet grid (7 + 6)
-    mid = (len(LEGAL_SERVICES) + 1) // 2
-    left_col = "<br/>".join([f"•  {s}" for s in LEGAL_SERVICES[:mid]])
-    right_col = "<br/>".join([f"•  {s}" for s in LEGAL_SERVICES[mid:]])
-    ls_grid = Table([[Paragraph(left_col, ls_item), Paragraph(right_col, ls_item)]], colWidths=[91*mm, 91*mm])
+    # Three-column bullet grid with ➤ arrows for attractive layout
+    per_col = (len(LEGAL_SERVICES) + 2) // 3
+    cols_data = [
+        LEGAL_SERVICES[0:per_col],
+        LEGAL_SERVICES[per_col:2*per_col],
+        LEGAL_SERVICES[2*per_col:],
+    ]
+    def _col_para(items):
+        return Paragraph(
+            "<br/>".join([f"<font color='#EA580C'><b>»</b></font>  {s}" for s in items]),
+            ls_item,
+        )
+    ls_grid = Table([[_col_para(cols_data[0]), _col_para(cols_data[1]), _col_para(cols_data[2])]],
+                    colWidths=[60.66*mm, 60.66*mm, 60.66*mm])
     ls_grid.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), ACCENT_BG),
-        ("BOX", (0, 0), (-1, -1), 0.6, BRAND),
-        ("INNERGRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c7d2fe")),
+        ("BOX", (0, 0), (-1, -1), 0.8, BRAND),
+        ("INNERGRID", (0, 0), (-1, -1), 0.4, INNER_LINE),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 14),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 14),
-        ("TOPPADDING", (0, 0), (-1, -1), 10),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+        ("LEFTPADDING", (0, 0), (-1, -1), 12),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+        ("TOPPADDING", (0, 0), (-1, -1), 12),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 12),
     ]))
 
     ls_website = Table([[Paragraph("Website:  www.sconsultancy.in", ls_web)]], colWidths=[182*mm])
     ls_website.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), GOLD),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+        ("LINEBELOW", (0, 0), (-1, 0), 2, BRAND),
     ]))
 
     # ---------- PARTY BLOCK ----------
@@ -3419,11 +3450,11 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         ("FONTSIZE", (0, 0), (-1, -1), 10),
         ("ALIGN", (0, 0), (0, -1), "CENTER"),
         ("ALIGN", (2, 0), (2, -1), "RIGHT"),
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c7d2fe")),
+        ("GRID", (0, 0), (-1, -1), 0.4, INNER_LINE),
         ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, ROW_ALT]),
         ("BACKGROUND", (0, -1), (-1, -1), GOLD),
         ("FONTNAME", (0, -1), (-1, -1), _FONT_BOLD),
-        ("TEXTCOLOR", (0, -1), (-1, -1), BRAND),
+        ("TEXTCOLOR", (0, -1), (-1, -1), DEEP_TEXT),
         ("FONTSIZE", (0, -1), (-1, -1), 12),
         ("TOPPADDING", (0, 0), (-1, -1), 8),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
@@ -3498,11 +3529,13 @@ def _generate_quotation_docx(payload: dict) -> bytes:
     from docx.oxml.ns import qn
     from docx.oxml import OxmlElement
 
-    BRAND_RGB = RGBColor(0x0F, 0x4C, 0x81)
-    BRAND_HEX = "0F4C81"
-    GOLD_HEX = "D4AF37"
-    ACCENT_HEX = "F1F5FB"
-    ROW_ALT_HEX = "FAFAF7"
+    BRAND_RGB = RGBColor(0xEA, 0x58, 0x0C)
+    GOLD_RGB = RGBColor(0xFB, 0xBF, 0x24)
+    DEEP_TEXT_RGB = RGBColor(0x7C, 0x2D, 0x12)
+    BRAND_HEX = "EA580C"
+    GOLD_HEX = "FBBF24"
+    ACCENT_HEX = "FFF7ED"
+    ROW_ALT_HEX = "FFEDD5"
 
     def _shade(cell, hex_color):
         tc_pr = cell._tc.get_or_add_tcPr()
@@ -3630,10 +3663,18 @@ def _generate_quotation_docx(payload: dict) -> bytes:
 
     # OUR LEGAL SERVICES block
     LEGAL_SERVICES = [
-        "Sale Agreement", "Registered Rent Agreement", "Partnership Deed",
+        "Stamp Duty Registration", "Deed of Documents", "Sale Agreement",
+        "Registered Rent Agreement", "Online Leave & License Agreement", "Partnership Deed",
         "Gift Deed", "Release Deed", "Will Deed", "Power of Attorney",
-        "Notice of Intimation (NOI)", "Newspaper Notification", "Income Tax Return (ITR) Filing",
-        "Trust Registration", "Society Registration", "Home Visit Service Available",
+        "N.O.I. (Notice of Intimation)", "Newspaper Notification",
+        "Gumasta License", "Udyam Aadhaar", "Food License",
+        "MSEB Meter Transfer", "Property Tax Transfer",
+        "Passport", "PAN Card",
+        "Income Tax Return (ITR) Filing", "Trust Registration", "Society Registration",
+        "P.C.C. (Police Clearance Certificate)", "Gazette (For Name Change)",
+        "Domicile Certificate", "Income Certificate",
+        "Non-Creamy Layer Certificate", "Senior Citizen Certificate",
+        "Home Visit Service Available",
     ]
     ls_head_tbl = d.add_table(rows=2, cols=1)
     for c in [ls_head_tbl.rows[0].cells[0], ls_head_tbl.rows[1].cells[0]]:
@@ -3641,21 +3682,21 @@ def _generate_quotation_docx(payload: dict) -> bytes:
     p_h = ls_head_tbl.rows[0].cells[0].paragraphs[0]; p_h.alignment = WD_ALIGN_PARAGRAPH.CENTER
     r_h = p_h.add_run("OUR LEGAL SERVICES"); r_h.bold = True; r_h.font.size = Pt(12); r_h.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
     p_s = ls_head_tbl.rows[1].cells[0].paragraphs[0]; p_s.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r_s = p_s.add_run("ALL TYPES OF STAMP DUTY & REGISTRATION WORK DONE"); r_s.bold = True; r_s.font.size = Pt(9); r_s.font.color.rgb = RGBColor(0xD4, 0xAF, 0x37)
-    ls_grid_tbl = d.add_table(rows=1, cols=2)
-    mid = (len(LEGAL_SERVICES) + 1) // 2
-    lc2 = ls_grid_tbl.rows[0].cells[0]; rc2 = ls_grid_tbl.rows[0].cells[1]
-    _shade(lc2, ACCENT_HEX); _shade(rc2, ACCENT_HEX)
-    for i, s in enumerate(LEGAL_SERVICES[:mid]):
-        p = lc2.paragraphs[0] if i == 0 else lc2.add_paragraph()
-        r = p.add_run(f"•  {s}"); r.font.size = Pt(10)
-    for i, s in enumerate(LEGAL_SERVICES[mid:]):
-        p = rc2.paragraphs[0] if i == 0 else rc2.add_paragraph()
-        r = p.add_run(f"•  {s}"); r.font.size = Pt(10)
+    r_s = p_s.add_run("ALL TYPES OF STAMP DUTY & REGISTRATION WORK DONE"); r_s.bold = True; r_s.font.size = Pt(9); r_s.font.color.rgb = GOLD_RGB
+    ls_grid_tbl = d.add_table(rows=1, cols=3)
+    per_col = (len(LEGAL_SERVICES) + 2) // 3
+    cols_data = [LEGAL_SERVICES[0:per_col], LEGAL_SERVICES[per_col:2*per_col], LEGAL_SERVICES[2*per_col:]]
+    for ci, items in enumerate(cols_data):
+        cell = ls_grid_tbl.rows[0].cells[ci]
+        _shade(cell, ACCENT_HEX)
+        for i, s in enumerate(items):
+            p = cell.paragraphs[0] if i == 0 else cell.add_paragraph()
+            r1 = p.add_run("»  "); r1.bold = True; r1.font.color.rgb = BRAND_RGB; r1.font.size = Pt(10)
+            r2 = p.add_run(s); r2.font.size = Pt(9.5); r2.font.color.rgb = DEEP_TEXT_RGB
     ls_web_tbl = d.add_table(rows=1, cols=1)
     _shade(ls_web_tbl.rows[0].cells[0], GOLD_HEX)
     p_w = ls_web_tbl.rows[0].cells[0].paragraphs[0]; p_w.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r_w = p_w.add_run("Website:  www.sconsultancy.in"); r_w.bold = True; r_w.font.size = Pt(10); r_w.font.color.rgb = BRAND_RGB
+    r_w = p_w.add_run("Website:  www.sconsultancy.in"); r_w.bold = True; r_w.font.size = Pt(10); r_w.font.color.rgb = DEEP_TEXT_RGB
     d.add_paragraph()
 
     fp = d.add_paragraph(); fp.alignment = WD_ALIGN_PARAGRAPH.CENTER

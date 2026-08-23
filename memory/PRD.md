@@ -82,8 +82,13 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
   - **Shree Samarath Consultancy branding + ad image (Feb 23)**
     - PDF title changed to **PARTY DETAILS** with company **SHREE SAMARATH CONSULTANCY** (MahaRERA A031242502842)
     - Gold contact strip: `MOBILE · NAIGAON EAST — 9209463396 | PALGHAR EAST — 9225390911`
-    - Embedded advertisement image `/app/backend/assets/quotation_ad.png` (Legal Services panel) into every quotation PDF/DOCX top-right
     - Signature line updated to "Authorised Signatory · Shree Samarath Consultancy"
+  - **Quotation PDF v3 — Orange theme + expanded services list (Feb 23)**
+    - Full color scheme swap: primary blue → warm orange (`#EA580C`), gold → amber (`#FBBF24`), accent → orange-50, alt rows → orange-100
+    - Header order flipped: **SHREE SAMARATH CONSULTANCY** (big 24pt) on top, MahaRERA in amber, "Party Details" smaller below
+    - Ad image removed
+    - "OUR LEGAL SERVICES" expanded to 29 services across 3 columns with orange `»` arrow bullets — includes Stamp Duty Registration, Deed of Documents, Gumasta License, Udyam Aadhaar, Food License, MSEB Meter Transfer, Property Tax Transfer, Passport, PAN Card, Online L&L Agreement, N.O.I., P.C.C., Gazette, Domicile / Income / Non-Creamy Layer / Senior Citizen certificates, and existing 13 (Sale/Rent/L&L Agreements, Partnership/Gift/Release/Will Deeds, POA, Newspaper Notification, ITR Filing, Trust/Society Registration, Home Visit)
+    - Amber website band: **Website: www.sconsultancy.in**
   - `AgreementIn.agreement_type: str` (accepts any custom slug e.g. `gift_deed`, `release_deed`, `sale_deed`)
   - `_next_agreement_no` derives 2-letter prefix from custom name (Gift Deed → `PHG/GD/YYYY/####`)
   - Frontend: Type dropdown lists built-ins + Saved Types; inline "Add type" input creates & selects a new type immediately
