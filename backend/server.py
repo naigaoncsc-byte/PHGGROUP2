@@ -3228,14 +3228,14 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         except Exception:
             _FONT = "Helvetica"; _FONT_BOLD = "Helvetica-Bold"
 
-    BRAND = colors.HexColor("#4338CA")       # indigo-700 (purple-blue royal) — header bands
-    BRAND_SOFT = colors.HexColor("#7C3AED")   # violet-600 (purple accents)
-    GOLD = colors.HexColor("#A78BFA")         # violet-400 (light purple TOTAL row)
-    GOLD_SOFT = colors.HexColor("#DDD6FE")    # violet-200 (soft contact strip bg)
-    ACCENT_BG = colors.HexColor("#FFFFFF")    # pure white
-    ROW_ALT = colors.HexColor("#F5F3FF")      # violet-50 subtle alt
-    INNER_LINE = colors.HexColor("#C4B5FD")   # violet-300 grid
-    DEEP_TEXT = colors.HexColor("#1E1B4B")    # indigo-950 strong text
+    BRAND = colors.HexColor("#EC4899")       # pink-500 primary (headers)
+    BRAND_SOFT = colors.HexColor("#FB923C")   # orange-400 accent
+    GOLD = colors.HexColor("#FDBA74")         # orange-300 light peach TOTAL row
+    GOLD_SOFT = colors.HexColor("#FFE4E6")    # rose-100 very light pink contact strip
+    ACCENT_BG = colors.HexColor("#FFF1F2")    # rose-50 background
+    ROW_ALT = colors.HexColor("#FFEDD5")      # orange-100 alt rows
+    INNER_LINE = colors.HexColor("#FDA4AF")   # rose-300 grid
+    DEEP_TEXT = colors.HexColor("#831843")    # pink-900 strong text
 
     stream = io.BytesIO()
     doc = SimpleDocTemplate(stream, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=12*mm, bottomMargin=12*mm)
@@ -3275,9 +3275,9 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     # ---------- CONTACT STRIP (2 branches with big bold mobile + email) ----------
     def _branch_cell(label, mobile, email):
         return Paragraph(
-            f"<font color='#4338CA'><b>{label}</b></font><br/>"
-            f"<font size=15 color='#1E1B4B'><b>Mobile:  {mobile}</b></font><br/>"
-            f"<font size=11 color='#1E1B4B'><b>Email:  {email}</b></font>",
+            f"<font color='#EC4899'><b>{label}</b></font><br/>"
+            f"<font size=15 color='#831843'><b>Mobile:  {mobile}</b></font><br/>"
+            f"<font size=11 color='#831843'><b>Email:  {email}</b></font>",
             branch_lbl,
         )
     contact_tbl = Table([[
@@ -3301,7 +3301,7 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     a_date = payload.get("agreement_date") or datetime.now(timezone.utc).strftime('%Y-%m-%d')
     place = payload.get("place") or ""
     meta_tbl = Table([[
-        Paragraph(f"<b>TYPE OF WORK</b><br/><font size=11 color='#4338CA'>{a_type}</font>", value),
+        Paragraph(f"<b>TYPE OF WORK</b><br/><font size=11 color='#EC4899'>{a_type}</font>", value),
         Paragraph(f"<b>DATE</b><br/><font size=11>{a_date}</font>", value),
         Paragraph(f"<b>PLACE</b><br/><font size=11>{place}</font>", value),
     ]], colWidths=[70*mm, 55*mm, 57*mm])
@@ -3378,7 +3378,7 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     ]
     def _col_para(items):
         return Paragraph(
-            "<br/>".join([f"<font color='#7C3AED'><b>»</b></font>  {s}" for s in items]),
+            "<br/>".join([f"<font color='#FB923C'><b>»</b></font>  {s}" for s in items]),
             ls_item,
         )
     ls_grid = Table([[_col_para(cols_data[0]), _col_para(cols_data[1]), _col_para(cols_data[2])]],
@@ -3545,13 +3545,13 @@ def _generate_quotation_docx(payload: dict) -> bytes:
     from docx.oxml.ns import qn
     from docx.oxml import OxmlElement
 
-    BRAND_RGB = RGBColor(0x43, 0x38, 0xCA)
-    GOLD_RGB = RGBColor(0xA7, 0x8B, 0xFA)
-    DEEP_TEXT_RGB = RGBColor(0x1E, 0x1B, 0x4B)
-    BRAND_HEX = "4338CA"
-    GOLD_HEX = "A78BFA"
-    ACCENT_HEX = "FFFFFF"
-    ROW_ALT_HEX = "F5F3FF"
+    BRAND_RGB = RGBColor(0xEC, 0x48, 0x99)
+    GOLD_RGB = RGBColor(0xFD, 0xBA, 0x74)
+    DEEP_TEXT_RGB = RGBColor(0x83, 0x18, 0x43)
+    BRAND_HEX = "EC4899"
+    GOLD_HEX = "FDBA74"
+    ACCENT_HEX = "FFF1F2"
+    ROW_ALT_HEX = "FFEDD5"
 
     def _shade(cell, hex_color):
         tc_pr = cell._tc.get_or_add_tcPr()
@@ -3587,7 +3587,7 @@ def _generate_quotation_docx(payload: dict) -> bytes:
         ("PALGHAR EAST BRANCH", "9225390911", "shreesamarthpalghar@gmail.com"),
     ]):
         cell = contact_tbl.rows[0].cells[ci]
-        _shade(cell, "DDD6FE")  # violet-200 soft purple
+        _shade(cell, "FFE4E6")  # rose-100 very light pink
         pl = cell.paragraphs[0]; pl.alignment = WD_ALIGN_PARAGRAPH.CENTER
         rl = pl.add_run(label); rl.bold = True; rl.font.size = Pt(10); rl.font.color.rgb = BRAND_RGB
         pm = cell.add_paragraph(); pm.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -3782,18 +3782,46 @@ async def list_quotations(
     status: Optional[str] = None,
     user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant")),
 ):
-    q = {}
+    q = {"deleted_at": None}
     if status and status in QUOTATION_STATUSES:
         q["status"] = status
     docs = await db.quotations.find(q).sort("created_at", -1).to_list(500)
     out = []
     for d in docs:
         d["id"] = str(d.pop("_id"))
-        for k in ("created_at", "updated_at"):
+        for k in ("created_at", "updated_at", "deleted_at"):
             if isinstance(d.get(k), datetime):
                 d[k] = d[k].isoformat()
         out.append(d)
     return out
+
+
+@api.get("/legal/quotations/trash")
+async def list_trashed_quotations(user: dict = Depends(require_role("super_admin"))):
+    docs = await db.quotations.find({"deleted_at": {"$ne": None}}).sort("deleted_at", -1).to_list(500)
+    out = []
+    for d in docs:
+        d["id"] = str(d.pop("_id"))
+        for k in ("created_at", "updated_at", "deleted_at"):
+            if isinstance(d.get(k), datetime):
+                d[k] = d[k].isoformat()
+        out.append(d)
+    return out
+
+
+@api.post("/legal/quotations/{qid}/restore")
+async def restore_quotation(qid: str, user: dict = Depends(require_role("super_admin"))):
+    try:
+        r = await db.quotations.update_one(
+            {"_id": ObjectId(qid)},
+            {"$set": {"deleted_at": None, "restored_at": datetime.now(timezone.utc),
+                      "restored_by_id": user.get("id"), "restored_by_name": user.get("full_name") or user.get("email")}},
+        )
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True, "restored": True}
 
 
 @api.get("/legal/quotations/{qid}")
@@ -3856,12 +3884,37 @@ async def update_quotation_status(
 
 
 @api.delete("/legal/quotations/{qid}")
-async def delete_quotation(qid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "legal"))):
+async def delete_quotation(
+    qid: str,
+    permanent: bool = False,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal")),
+):
+    """Soft-delete for regular staff (goes to Super Admin trash).
+    Super Admin can pass ?permanent=true to hard-delete."""
+    role = user.get("role")
+    if permanent and role == "super_admin":
+        try:
+            r = await db.quotations.delete_one({"_id": ObjectId(qid)})
+        except Exception:
+            raise HTTPException(404, "Not found")
+        if r.deleted_count == 0:
+            raise HTTPException(404, "Not found")
+        return {"ok": True, "permanent": True}
+    # Soft delete — moves to trash (Super Admin can restore/permanently delete later)
     try:
-        await db.quotations.delete_one({"_id": ObjectId(qid)})
+        r = await db.quotations.update_one(
+            {"_id": ObjectId(qid)},
+            {"$set": {
+                "deleted_at": datetime.now(timezone.utc),
+                "deleted_by_id": user.get("id"),
+                "deleted_by_name": user.get("full_name") or user.get("email"),
+            }},
+        )
     except Exception:
         raise HTTPException(404, "Not found")
-    return {"ok": True}
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True, "soft": True}
 
 
 @api.get("/legal/quotations/{qid}/pdf")

@@ -83,10 +83,10 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
     - PDF title changed to **PARTY DETAILS** with company **SHREE SAMARATH CONSULTANCY** (MahaRERA A031242502842)
     - Gold contact strip: `MOBILE · NAIGAON EAST — 9209463396 | PALGHAR EAST — 9225390911`
     - Signature line updated to "Authorised Signatory · Shree Samarath Consultancy"
-  - **Quotation PDF v6 — Purple/Blue/White theme + Save-first workflow + Edit (Feb 23)**
-    - Full palette swap to purple/blue on white: indigo-700 `#4338CA` header bands, violet-600 `#7C3AED` accents (»), violet-400 `#A78BFA` TOTAL row, violet-200 `#DDD6FE` contact strip, pure white backgrounds, violet-50 alt rows, indigo-950 `#1E1B4B` deep text
-    - **Save-first workflow** — in New quotation dialog, initially only [Save quotation] + [Close] are shown. Once saved, dialog stays open in edit mode and shows a green "✓ Saved — you can now send to customer" badge alongside PDF · Word · WhatsApp · Update · Close.
-    - **Edit quotation** — new endpoint `PATCH /api/legal/quotations/{qid}` that recomputes total. Quotations table has a new Edit icon; clicking it re-opens the dialog pre-filled with the saved data and dialog title becomes "Edit quotation".
+  - **Quotation PDF v7 — Very light Pink+Orange theme + Soft-Delete Trash (Feb 23)**
+    - Full palette swap to pink+orange pastels: pink-500 `#EC4899` header bands, orange-400 `#FB923C` » accents, orange-300 `#FDBA74` light peach TOTAL row, rose-100 `#FFE4E6` contact strip, rose-50 backgrounds, orange-100 alt rows, pink-900 `#831843` deep text. Soft and elegant.
+    - **Soft delete for quotations** — Any staff DELETE on a quotation now sets `deleted_at` and moves it to a Super Admin trash. Endpoints: `GET /api/legal/quotations/trash` (super_admin only), `POST /api/legal/quotations/{qid}/restore` (super_admin only), `DELETE /api/legal/quotations/{qid}?permanent=true` (super_admin only). Regular list endpoint filters out soft-deleted docs.
+    - Frontend: new **🗑 Trash** tab visible only to Super Admin. Shows quotation no., client, property, total, deleted-by, deleted-at, with **Restore** and permanent-delete actions. Tab counts update after every delete/restore.
   - `AgreementIn.agreement_type: str` (accepts any custom slug e.g. `gift_deed`, `release_deed`, `sale_deed`)
   - `_next_agreement_no` derives 2-letter prefix from custom name (Gift Deed → `PHG/GD/YYYY/####`)
   - Frontend: Type dropdown lists built-ins + Saved Types; inline "Add type" input creates & selects a new type immediately

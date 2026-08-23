@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { Plus, Download, Eye, Trash2, ShieldAlert, ScrollText, FileSignature, Clock, User, FileText, MessageCircle } from "lucide-react";
+import { Plus, Download, Eye, Trash2, ShieldAlert, ScrollText, FileSignature, Clock, User, FileText, MessageCircle, RotateCcw } from "lucide-react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { toast, Toaster } from "sonner";
 import { useAuth } from "@/context/AuthContext";
@@ -44,12 +44,14 @@ const WORKFLOW_STYLE = {
 
 export default function AdminLegal() {
   const { user } = useAuth();
+  const isSuperAdmin = user?.role === "super_admin";
   const allowedCreate = user && ["super_admin", "admin", "manager", "legal", "document_executive"].includes(user.role);
   const allowedView = user && ["super_admin", "admin", "manager", "legal", "document_executive", "accountant"].includes(user.role);
 
   const [items, setItems] = useState([]);
   const [quotations, setQuotations] = useState([]);
-  const [tab, setTab] = useState("agreements"); // 'agreements' | 'quotations'
+  const [trashedQuotations, setTrashedQuotations] = useState([]);
+  const [tab, setTab] = useState("agreements"); // 'agreements' | 'quotations' | 'trash'
   const [customTypes, setCustomTypes] = useState([]);
   const [newCustomType, setNewCustomType] = useState("");
   const [savingCustomType, setSavingCustomType] = useState(false);
@@ -140,8 +142,16 @@ export default function AdminLegal() {
     } catch { setQuotations([]); }
   };
 
+  const loadTrashedQuotations = async () => {
+    if (!isSuperAdmin) return;
+    try {
+      const { data } = await api.get("/legal/quotations/trash");
+      setTrashedQuotations(data || []);
+    } catch { setTrashedQuotations([]); }
+  };
+
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [typeFilter, allowedView]);
-  useEffect(() => { loadCustomTypes(); loadQuotations(); /* eslint-disable-next-line */ }, [allowedView]);
+  useEffect(() => { loadCustomTypes(); loadQuotations(); loadTrashedQuotations(); /* eslint-disable-next-line */ }, [allowedView, isSuperAdmin]);
 
   // Auto-compute Government Value = Built-up Area (sq mtr) × Ready Reckoner Value
   useEffect(() => {
@@ -248,12 +258,31 @@ export default function AdminLegal() {
   };
 
   const deleteSavedQuotation = async (q) => {
-    if (!window.confirm(`Delete quotation ${q.quotation_no}?`)) return;
+    if (!window.confirm(`Move quotation ${q.quotation_no} to trash?`)) return;
     try {
       await api.delete(`/legal/quotations/${q.id}`);
-      toast.success("Quotation deleted");
+      toast.success(isSuperAdmin ? "Moved to Trash — restore from Trash tab anytime" : "Moved to Trash — Super Admin can restore it");
       await loadQuotations();
+      await loadTrashedQuotations();
     } catch (e) { toast.error("Delete failed"); }
+  };
+
+  const restoreTrashedQuotation = async (q) => {
+    try {
+      await api.post(`/legal/quotations/${q.id}/restore`);
+      toast.success(`Restored ${q.quotation_no}`);
+      await loadQuotations();
+      await loadTrashedQuotations();
+    } catch (e) { toast.error("Restore failed"); }
+  };
+
+  const permanentlyDeleteQuotation = async (q) => {
+    if (!window.confirm(`PERMANENTLY delete ${q.quotation_no}? This cannot be undone.`)) return;
+    try {
+      await api.delete(`/legal/quotations/${q.id}?permanent=true`);
+      toast.success("Permanently deleted");
+      await loadTrashedQuotations();
+    } catch (e) { toast.error("Permanent delete failed"); }
   };
 
   const saveCustomType = async () => {
@@ -464,6 +493,15 @@ export default function AdminLegal() {
         >
           <FileText size={14} className="inline mr-1" />Quotations <span className="text-xs opacity-60">({quotations.length})</span>
         </button>
+        {isSuperAdmin && (
+          <button
+            onClick={() => setTab("trash")}
+            className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition ${tab === "trash" ? "border-destructive text-destructive" : "border-transparent text-muted-foreground hover:text-foreground"}`}
+            data-testid="tab-trash"
+          >
+            <Trash2 size={14} className="inline mr-1" />Trash <span className="text-xs opacity-60">({trashedQuotations.length})</span>
+          </button>
+        )}
       </div>
 
       {tab === "agreements" && (
@@ -636,6 +674,55 @@ export default function AdminLegal() {
         </table>
       </div>
       )}
+
+      {tab === "trash" && isSuperAdmin && (
+      <div className="rounded-xl border border-destructive/30 bg-red-50/30 overflow-x-auto" data-testid="trash-table">
+        <div className="p-3 bg-red-50 border-b border-destructive/20 text-xs text-red-800 flex items-center gap-2">
+          <ShieldAlert size={14} className="text-destructive" />
+          <span><b>Super Admin trash</b> — restore or permanently delete quotations that staff have removed.</span>
+        </div>
+        <table className="w-full text-sm min-w-[820px]">
+          <thead className="bg-muted/50 text-xs uppercase tracking-widest text-muted-foreground">
+            <tr>
+              <th className="text-left px-4 py-3">Quotation No.</th>
+              <th className="text-left px-4 py-3">Client</th>
+              <th className="text-left px-4 py-3">Property</th>
+              <th className="text-right px-4 py-3">Total (₹)</th>
+              <th className="text-left px-4 py-3">Deleted by</th>
+              <th className="text-left px-4 py-3">Deleted at</th>
+              <th className="text-right px-4 py-3">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {trashedQuotations.length === 0 && (
+              <tr><td colSpan={7} className="text-center py-10 text-muted-foreground">Trash is empty.</td></tr>
+            )}
+            {trashedQuotations.map((q) => {
+              const deletedAt = q.deleted_at ? new Date(q.deleted_at) : null;
+              return (
+                <tr key={q.id} className="border-t border-border">
+                  <td className="px-4 py-3 font-mono text-xs">{q.quotation_no}</td>
+                  <td className="px-4 py-3">{q.party_second_name}</td>
+                  <td className="px-4 py-3 text-xs text-muted-foreground">{q.property_address}</td>
+                  <td className="px-4 py-3 text-right font-semibold">₹ {(q.quotation_total || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
+                  <td className="px-4 py-3 text-xs">{q.deleted_by_name || "—"}</td>
+                  <td className="px-4 py-3 text-xs text-muted-foreground">{deletedAt ? deletedAt.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—"}</td>
+                  <td className="px-4 py-3 text-right">
+                    <Button variant="outline" size="sm" onClick={() => restoreTrashedQuotation(q)} data-testid={`trash-restore-${q.id}`} className="text-emerald-700 border-emerald-200 hover:bg-emerald-50">
+                      <RotateCcw size={13} className="mr-1" />Restore
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => permanentlyDeleteQuotation(q)} data-testid={`trash-delete-${q.id}`} title="Delete permanently" className="ml-1">
+                      <Trash2 size={14} className="text-destructive" />
+                    </Button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      )}
+
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
