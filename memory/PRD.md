@@ -78,6 +78,13 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
   - Property section relabelled: `Built-up Area (sq mtr)` + `Ready Reckoner Value (Rs. / sq mtr)`
   - Auto-compute: `Government value = area × RRV` (live), shown with green "auto" badge
   - New quotation PDF layout — brand-blue header band, gold accent bars, PURCHASER + SELLER blocks with `1) 2) 3)` lines, DETAILS OF PREMISES block, numbered PARTICULARS table, gold TOTAL row, DOCUMENTS REQ. block, MahaRERA subtitle. Uses Liberation Sans TTF for Unicode bullets. Same structure mirrored in DOCX.
+  - **"New quotation" button** (Feb 23) — added next to "New agreement" on the Legal page. Opens the same dialog in `quotationMode`: title "New quotation", auto-scrolls to the quotation section, footer shows only PDF · Word · WhatsApp · Close (Generate & save hidden), "Additional / custom clauses" hidden.
+  - `AgreementIn.agreement_type: str` (accepts any custom slug e.g. `gift_deed`, `release_deed`, `sale_deed`)
+  - `_next_agreement_no` derives 2-letter prefix from custom name (Gift Deed → `PHG/GD/YYYY/####`)
+  - Frontend: Type dropdown lists built-ins + Saved Types; inline "Add type" input creates & selects a new type immediately
+  - Property section relabelled: `Built-up Area (sq mtr)` + `Ready Reckoner Value (Rs. / sq mtr)`
+  - Auto-compute: `Government value = area × RRV` (live), shown with green "auto" badge
+  - New quotation PDF layout — brand-blue header band, gold accent bars, PURCHASER + SELLER blocks with `1) 2) 3)` lines, DETAILS OF PREMISES block, numbered PARTICULARS table, gold TOTAL row, DOCUMENTS REQ. block, MahaRERA subtitle. Uses Liberation Sans TTF for Unicode bullets. Same structure mirrored in DOCX.
 - Legal.jsx: Client Quotation section inside New Agreement dialog (8 fields + docs list + live total)
 - Endpoints: `POST /api/legal/quotation/preview.pdf|.docx`, `GET /api/legal/agreements/{aid}/quotation.pdf|.docx`
 - **WhatsApp share flow (Feb 22)** — Bug-fixed missing FileText/MessageCircle imports (was crashing Legal.jsx)

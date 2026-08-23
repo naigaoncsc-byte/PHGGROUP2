@@ -53,6 +53,7 @@ export default function AdminLegal() {
   const [savingCustomType, setSavingCustomType] = useState(false);
   const [typeFilter, setTypeFilter] = useState("all");
   const [open, setOpen] = useState(false);
+  const [quotationMode, setQuotationMode] = useState(false);
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -137,6 +138,16 @@ export default function AdminLegal() {
     }
     // eslint-disable-next-line
   }, [form.property_area_sqft, form.ready_reckoner_value]);
+
+  useEffect(() => {
+    if (open && quotationMode) {
+      // Scroll straight to Client Quotation section
+      setTimeout(() => {
+        const el = document.querySelector('[data-testid="quotation-section"]');
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 250);
+    }
+  }, [open, quotationMode]);
 
   const saveCustomType = async () => {
     const name = newCustomType.trim();
@@ -310,9 +321,23 @@ export default function AdminLegal() {
             </TabsList>
           </Tabs>
           {allowedCreate && (
-            <Button onClick={() => { setForm(EMPTY); setOpen(true); }} className="bg-brand text-white hover:bg-brand-600" data-testid="new-agreement-btn">
-              <Plus size={14} className="mr-1" />New agreement
-            </Button>
+            <>
+              <Button
+                onClick={() => { setForm(EMPTY); setQuotationMode(true); setOpen(true); }}
+                className="bg-gold text-brand hover:bg-gold/90"
+                variant="outline"
+                data-testid="new-quotation-btn"
+              >
+                <FileText size={14} className="mr-1" />New quotation
+              </Button>
+              <Button
+                onClick={() => { setForm(EMPTY); setQuotationMode(false); setOpen(true); }}
+                className="bg-brand text-white hover:bg-brand-600"
+                data-testid="new-agreement-btn"
+              >
+                <Plus size={14} className="mr-1" />New agreement
+              </Button>
+            </>
           )}
         </div>
       </div>
@@ -425,7 +450,9 @@ export default function AdminLegal() {
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="font-display text-2xl flex items-center gap-2"><FileSignature size={20} className="text-brand" /> New agreement</DialogTitle>
+            <DialogTitle className="font-display text-2xl flex items-center gap-2">
+              {quotationMode ? <><FileText size={20} className="text-gold-dark" /> New quotation</> : <><FileSignature size={20} className="text-brand" /> New agreement</>}
+            </DialogTitle>
           </DialogHeader>
           <form onSubmit={submit} className="space-y-4" data-testid="agreement-form">
             <div className="grid md:grid-cols-3 gap-3">
@@ -593,11 +620,24 @@ export default function AdminLegal() {
               </div>
             </div>
 
-            <div><Label>Additional / custom clauses (optional)</Label><Textarea rows={3} value={form.custom_terms} onChange={(e) => setForm({ ...form, custom_terms: e.target.value })} placeholder="One clause per line" /></div>
+            {!quotationMode && (
+              <div><Label>Additional / custom clauses (optional)</Label><Textarea rows={3} value={form.custom_terms} onChange={(e) => setForm({ ...form, custom_terms: e.target.value })} placeholder="One clause per line" /></div>
+            )}
 
             <DialogFooter className="gap-2">
-              <Button type="button" variant="outline" onClick={previewPdf} disabled={busy} data-testid="a-preview"><Eye size={14} className="mr-2" />Preview</Button>
-              <Button type="submit" disabled={busy} className="bg-brand text-white hover:bg-brand-600" data-testid="a-submit"><FileSignature size={14} className="mr-2" />{busy ? "Generating…" : "Generate & save"}</Button>
+              {quotationMode ? (
+                <div className="flex gap-2 flex-wrap w-full sm:w-auto sm:ml-auto" data-testid="quotation-footer">
+                  <Button type="button" variant="outline" onClick={() => generateQuotation("pdf")} disabled={busy} data-testid="quotation-footer-pdf"><FileText size={14} className="mr-2" />PDF</Button>
+                  <Button type="button" variant="outline" onClick={() => generateQuotation("docx")} disabled={busy} data-testid="quotation-footer-docx"><Download size={14} className="mr-2" />Word</Button>
+                  <Button type="button" className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={openShareForQuotation} disabled={busy} data-testid="quotation-footer-whatsapp"><MessageCircle size={14} className="mr-2" />WhatsApp</Button>
+                  <Button type="button" variant="ghost" onClick={() => setOpen(false)} data-testid="quotation-footer-close">Close</Button>
+                </div>
+              ) : (
+                <>
+                  <Button type="button" variant="outline" onClick={previewPdf} disabled={busy} data-testid="a-preview"><Eye size={14} className="mr-2" />Preview</Button>
+                  <Button type="submit" disabled={busy} className="bg-brand text-white hover:bg-brand-600" data-testid="a-submit"><FileSignature size={14} className="mr-2" />{busy ? "Generating…" : "Generate & save"}</Button>
+                </>
+              )}
             </DialogFooter>
           </form>
         </DialogContent>
