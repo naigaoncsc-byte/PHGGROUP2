@@ -56,6 +56,8 @@ export default function AdminLegal() {
   const [typeFilter, setTypeFilter] = useState("all");
   const [open, setOpen] = useState(false);
   const [quotationMode, setQuotationMode] = useState(false);
+  const [editingQuotationId, setEditingQuotationId] = useState(null); // null = new, id = editing saved
+  const [dialogDirty, setDialogDirty] = useState(false); // becomes true when form changes after save
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -168,15 +170,56 @@ export default function AdminLegal() {
     setBusy(true);
     try {
       const { data } = await api.post("/legal/quotations", quotationPayload());
-      toast.success(`Quotation saved — ${data.quotation_no}`);
+      toast.success(`Quotation saved — ${data.quotation_no}. You can now share it.`);
       await loadQuotations();
-      setOpen(false);
-      setTab("quotations");
+      setEditingQuotationId(data.id);
+      setDialogDirty(false);
     } catch (e) {
       toast.error(e.response?.data?.detail || "Failed to save quotation");
     } finally {
       setBusy(false);
     }
+  };
+
+  const updateQuotation = async () => {
+    if (!editingQuotationId) return;
+    setBusy(true);
+    try {
+      const { data } = await api.patch(`/legal/quotations/${editingQuotationId}`, quotationPayload());
+      toast.success(`Quotation updated — ${data.quotation_no}`);
+      await loadQuotations();
+      setDialogDirty(false);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Failed to update quotation");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openEditQuotation = (q) => {
+    setForm({
+      ...EMPTY,
+      ...q,
+      // ensure numeric fields are numbers
+      property_area_sqft: q.property_area_sqft || 0,
+      ready_reckoner_value: q.ready_reckoner_value || 0,
+      agreement_value: q.agreement_value || 0,
+      downpayment: q.downpayment || 0,
+      government_value: q.government_value || 0,
+      stamp_duty: q.stamp_duty || 0,
+      regn_fee: q.regn_fee || 0,
+      dhc: q.dhc || 0,
+      society_trf_set: q.society_trf_set || 0,
+      other_service_chg: q.other_service_chg || 0,
+      quotation_base: q.quotation_base || "higher",
+      stamp_duty_pct: q.stamp_duty_pct || 0,
+      regn_fee_pct: q.regn_fee_pct || 0,
+      documents_required: q.documents_required || EMPTY.documents_required,
+    });
+    setQuotationMode(true);
+    setEditingQuotationId(q.id);
+    setDialogDirty(false);
+    setOpen(true);
   };
 
   const updateQuotationStatus = async (qid, status) => {
@@ -387,16 +430,16 @@ export default function AdminLegal() {
           {allowedCreate && (
             <>
               <Button
-                onClick={() => { setForm(EMPTY); setQuotationMode(true); setOpen(true); }}
-                className="bg-gold text-brand hover:bg-gold/90"
-                variant="outline"
+                onClick={() => { setForm(EMPTY); setQuotationMode(true); setEditingQuotationId(null); setDialogDirty(false); setOpen(true); }}
+                className="bg-brand text-white hover:bg-brand-600"
                 data-testid="new-quotation-btn"
               >
                 <FileText size={14} className="mr-1" />New quotation
               </Button>
               <Button
-                onClick={() => { setForm(EMPTY); setQuotationMode(false); setOpen(true); }}
-                className="bg-brand text-white hover:bg-brand-600"
+                onClick={() => { setForm(EMPTY); setQuotationMode(false); setEditingQuotationId(null); setDialogDirty(false); setOpen(true); }}
+                className="bg-brand-soft text-white hover:opacity-90"
+                variant="outline"
                 data-testid="new-agreement-btn"
               >
                 <Plus size={14} className="mr-1" />New agreement
@@ -581,6 +624,7 @@ export default function AdminLegal() {
                     </Select>
                   </td>
                   <td className="px-4 py-3 text-right">
+                    <Button variant="ghost" size="sm" onClick={() => openEditQuotation(q)} data-testid={`q-edit-${q.id}`} title="Edit quotation"><FileSignature size={14} className="text-brand" /></Button>
                     <Button variant="ghost" size="sm" onClick={() => downloadSavedQuotationPdf(q)} data-testid={`q-download-${q.id}`} title="Download PDF"><Download size={14} /></Button>
                     <Button variant="ghost" size="sm" onClick={() => shareSavedQuotationWhatsApp(q)} data-testid={`q-whatsapp-${q.id}`} title="Send on WhatsApp"><MessageCircle size={14} className="text-emerald-600" /></Button>
                     <Button variant="ghost" size="sm" onClick={() => deleteSavedQuotation(q)} data-testid={`q-delete-${q.id}`} title="Delete"><Trash2 size={14} className="text-destructive" /></Button>
@@ -597,7 +641,9 @@ export default function AdminLegal() {
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="font-display text-2xl flex items-center gap-2">
-              {quotationMode ? <><FileText size={20} className="text-gold-dark" /> New quotation</> : <><FileSignature size={20} className="text-brand" /> New agreement</>}
+              {quotationMode
+                ? <><FileText size={20} className="text-brand" /> {editingQuotationId ? "Edit quotation" : "New quotation"}</>
+                : <><FileSignature size={20} className="text-brand" /> New agreement</>}
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={submit} className="space-y-4" data-testid="agreement-form">
@@ -772,12 +818,25 @@ export default function AdminLegal() {
 
             <DialogFooter className="gap-2">
               {quotationMode ? (
-                <div className="flex gap-2 flex-wrap w-full sm:w-auto sm:ml-auto" data-testid="quotation-footer">
-                  <Button type="button" variant="outline" onClick={() => generateQuotation("pdf")} disabled={busy} data-testid="quotation-footer-pdf"><FileText size={14} className="mr-2" />PDF</Button>
-                  <Button type="button" variant="outline" onClick={() => generateQuotation("docx")} disabled={busy} data-testid="quotation-footer-docx"><Download size={14} className="mr-2" />Word</Button>
-                  <Button type="button" className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={openShareForQuotation} disabled={busy} data-testid="quotation-footer-whatsapp"><MessageCircle size={14} className="mr-2" />WhatsApp</Button>
-                  <Button type="button" className="bg-brand text-white hover:bg-brand-600" onClick={saveQuotation} disabled={busy} data-testid="quotation-footer-save"><FileSignature size={14} className="mr-2" />{busy ? "Saving…" : "Save quotation"}</Button>
-                  <Button type="button" variant="ghost" onClick={() => setOpen(false)} data-testid="quotation-footer-close">Close</Button>
+                <div className="flex gap-2 flex-wrap w-full sm:w-auto sm:ml-auto items-center" data-testid="quotation-footer">
+                  {editingQuotationId ? (
+                    <>
+                      <div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2 py-1 mr-auto sm:mr-0" data-testid="quotation-saved-badge">
+                        ✓ Saved — you can now send to customer
+                      </div>
+                      <Button type="button" variant="outline" onClick={() => generateQuotation("pdf")} disabled={busy} data-testid="quotation-footer-pdf"><FileText size={14} className="mr-2" />PDF</Button>
+                      <Button type="button" variant="outline" onClick={() => generateQuotation("docx")} disabled={busy} data-testid="quotation-footer-docx"><Download size={14} className="mr-2" />Word</Button>
+                      <Button type="button" className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={openShareForQuotation} disabled={busy} data-testid="quotation-footer-whatsapp"><MessageCircle size={14} className="mr-2" />WhatsApp</Button>
+                      <Button type="button" className="bg-brand text-white hover:bg-brand-600" onClick={updateQuotation} disabled={busy} data-testid="quotation-footer-update"><FileSignature size={14} className="mr-2" />{busy ? "Updating…" : "Update"}</Button>
+                      <Button type="button" variant="ghost" onClick={() => setOpen(false)} data-testid="quotation-footer-close">Close</Button>
+                    </>
+                  ) : (
+                    <>
+                      <div className="text-xs text-muted-foreground mr-auto">Save first, then share via PDF / Word / WhatsApp</div>
+                      <Button type="button" className="bg-brand text-white hover:bg-brand-600" onClick={saveQuotation} disabled={busy} data-testid="quotation-footer-save"><FileSignature size={14} className="mr-2" />{busy ? "Saving…" : "Save quotation"}</Button>
+                      <Button type="button" variant="ghost" onClick={() => setOpen(false)} data-testid="quotation-footer-close">Close</Button>
+                    </>
+                  )}
                 </div>
               ) : (
                 <>

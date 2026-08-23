@@ -83,11 +83,10 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
     - PDF title changed to **PARTY DETAILS** with company **SHREE SAMARATH CONSULTANCY** (MahaRERA A031242502842)
     - Gold contact strip: `MOBILE · NAIGAON EAST — 9209463396 | PALGHAR EAST — 9225390911`
     - Signature line updated to "Authorised Signatory · Shree Samarath Consultancy"
-  - **Quotation PDF v5 — Warm beige/cream theme + Saved Quotations (Feb 23)**
-    - Full palette swap from orange to warm beige/cream: rich brown `#8B6F47` headers, warm tan `#D4A574` accents, light cream `#FDF8F0` backgrounds, tan-gold `#E5D2B7` contact strip, dark brown `#5D4A2C` text. Matches user's reference picture.
-    - **Saved Quotations** — new `quotations` collection with `quotation_no` (`PHG/QT/YYYY/####`), `status` (draft/sent/accepted/rejected/converted), `quotation_total`, timestamps
-    - Endpoints: `POST /api/legal/quotations` · `GET /api/legal/quotations` · `GET /api/legal/quotations/{qid}` · `PATCH /api/legal/quotations/{qid}/status` · `DELETE /api/legal/quotations/{qid}` · `GET /api/legal/quotations/{qid}/pdf|docx` · `POST /api/legal/quotations/{qid}/share`
-    - Frontend: **Agreements | Quotations** tab switcher at the top of the Legal page. New "Save quotation" button in quotation-mode footer (brand blue, next to PDF/Word/WhatsApp). Quotations table shows quotation number, client, property, total, date, colored status dropdown, and Download/WhatsApp/Delete actions.
+  - **Quotation PDF v6 — Purple/Blue/White theme + Save-first workflow + Edit (Feb 23)**
+    - Full palette swap to purple/blue on white: indigo-700 `#4338CA` header bands, violet-600 `#7C3AED` accents (»), violet-400 `#A78BFA` TOTAL row, violet-200 `#DDD6FE` contact strip, pure white backgrounds, violet-50 alt rows, indigo-950 `#1E1B4B` deep text
+    - **Save-first workflow** — in New quotation dialog, initially only [Save quotation] + [Close] are shown. Once saved, dialog stays open in edit mode and shows a green "✓ Saved — you can now send to customer" badge alongside PDF · Word · WhatsApp · Update · Close.
+    - **Edit quotation** — new endpoint `PATCH /api/legal/quotations/{qid}` that recomputes total. Quotations table has a new Edit icon; clicking it re-opens the dialog pre-filled with the saved data and dialog title becomes "Edit quotation".
   - `AgreementIn.agreement_type: str` (accepts any custom slug e.g. `gift_deed`, `release_deed`, `sale_deed`)
   - `_next_agreement_no` derives 2-letter prefix from custom name (Gift Deed → `PHG/GD/YYYY/####`)
   - Frontend: Type dropdown lists built-ins + Saved Types; inline "Add type" input creates & selects a new type immediately

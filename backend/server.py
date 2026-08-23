@@ -3228,14 +3228,14 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         except Exception:
             _FONT = "Helvetica"; _FONT_BOLD = "Helvetica-Bold"
 
-    BRAND = colors.HexColor("#8B6F47")       # rich brown for header bands (white text reads well)
-    BRAND_SOFT = colors.HexColor("#C9A876")   # medium tan
-    GOLD = colors.HexColor("#D4A574")         # warm tan-gold accent
-    GOLD_SOFT = colors.HexColor("#E5D2B7")    # light beige (matches user's picture)
-    ACCENT_BG = colors.HexColor("#FDF8F0")    # very light cream
-    ROW_ALT = colors.HexColor("#F5EBD9")      # light beige alt rows
-    INNER_LINE = colors.HexColor("#C9A876")   # tan grid
-    DEEP_TEXT = colors.HexColor("#5D4A2C")    # dark brown for strong text
+    BRAND = colors.HexColor("#4338CA")       # indigo-700 (purple-blue royal) — header bands
+    BRAND_SOFT = colors.HexColor("#7C3AED")   # violet-600 (purple accents)
+    GOLD = colors.HexColor("#A78BFA")         # violet-400 (light purple TOTAL row)
+    GOLD_SOFT = colors.HexColor("#DDD6FE")    # violet-200 (soft contact strip bg)
+    ACCENT_BG = colors.HexColor("#FFFFFF")    # pure white
+    ROW_ALT = colors.HexColor("#F5F3FF")      # violet-50 subtle alt
+    INNER_LINE = colors.HexColor("#C4B5FD")   # violet-300 grid
+    DEEP_TEXT = colors.HexColor("#1E1B4B")    # indigo-950 strong text
 
     stream = io.BytesIO()
     doc = SimpleDocTemplate(stream, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=12*mm, bottomMargin=12*mm)
@@ -3275,9 +3275,9 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     # ---------- CONTACT STRIP (2 branches with big bold mobile + email) ----------
     def _branch_cell(label, mobile, email):
         return Paragraph(
-            f"<font color='#8B6F47'><b>{label}</b></font><br/>"
-            f"<font size=15 color='#5D4A2C'><b>Mobile:  {mobile}</b></font><br/>"
-            f"<font size=11 color='#5D4A2C'><b>Email:  {email}</b></font>",
+            f"<font color='#4338CA'><b>{label}</b></font><br/>"
+            f"<font size=15 color='#1E1B4B'><b>Mobile:  {mobile}</b></font><br/>"
+            f"<font size=11 color='#1E1B4B'><b>Email:  {email}</b></font>",
             branch_lbl,
         )
     contact_tbl = Table([[
@@ -3301,7 +3301,7 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     a_date = payload.get("agreement_date") or datetime.now(timezone.utc).strftime('%Y-%m-%d')
     place = payload.get("place") or ""
     meta_tbl = Table([[
-        Paragraph(f"<b>TYPE OF WORK</b><br/><font size=11 color='#8B6F47'>{a_type}</font>", value),
+        Paragraph(f"<b>TYPE OF WORK</b><br/><font size=11 color='#4338CA'>{a_type}</font>", value),
         Paragraph(f"<b>DATE</b><br/><font size=11>{a_date}</font>", value),
         Paragraph(f"<b>PLACE</b><br/><font size=11>{place}</font>", value),
     ]], colWidths=[70*mm, 55*mm, 57*mm])
@@ -3378,7 +3378,7 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     ]
     def _col_para(items):
         return Paragraph(
-            "<br/>".join([f"<font color='#8B6F47'><b>»</b></font>  {s}" for s in items]),
+            "<br/>".join([f"<font color='#7C3AED'><b>»</b></font>  {s}" for s in items]),
             ls_item,
         )
     ls_grid = Table([[_col_para(cols_data[0]), _col_para(cols_data[1]), _col_para(cols_data[2])]],
@@ -3545,13 +3545,13 @@ def _generate_quotation_docx(payload: dict) -> bytes:
     from docx.oxml.ns import qn
     from docx.oxml import OxmlElement
 
-    BRAND_RGB = RGBColor(0x8B, 0x6F, 0x47)
-    GOLD_RGB = RGBColor(0xD4, 0xA5, 0x74)
-    DEEP_TEXT_RGB = RGBColor(0x5D, 0x4A, 0x2C)
-    BRAND_HEX = "8B6F47"
-    GOLD_HEX = "D4A574"
-    ACCENT_HEX = "FDF8F0"
-    ROW_ALT_HEX = "F5EBD9"
+    BRAND_RGB = RGBColor(0x43, 0x38, 0xCA)
+    GOLD_RGB = RGBColor(0xA7, 0x8B, 0xFA)
+    DEEP_TEXT_RGB = RGBColor(0x1E, 0x1B, 0x4B)
+    BRAND_HEX = "4338CA"
+    GOLD_HEX = "A78BFA"
+    ACCENT_HEX = "FFFFFF"
+    ROW_ALT_HEX = "F5F3FF"
 
     def _shade(cell, hex_color):
         tc_pr = cell._tc.get_or_add_tcPr()
@@ -3587,7 +3587,7 @@ def _generate_quotation_docx(payload: dict) -> bytes:
         ("PALGHAR EAST BRANCH", "9225390911", "shreesamarthpalghar@gmail.com"),
     ]):
         cell = contact_tbl.rows[0].cells[ci]
-        _shade(cell, "E5D2B7")  # light beige
+        _shade(cell, "DDD6FE")  # violet-200 soft purple
         pl = cell.paragraphs[0]; pl.alignment = WD_ALIGN_PARAGRAPH.CENTER
         rl = pl.add_run(label); rl.bold = True; rl.font.size = Pt(10); rl.font.color.rgb = BRAND_RGB
         pm = cell.add_paragraph(); pm.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -3809,6 +3809,32 @@ async def get_quotation(qid: str, user: dict = Depends(require_role("super_admin
         if isinstance(d.get(k), datetime):
             d[k] = d[k].isoformat()
     return d
+
+
+@api.patch("/legal/quotations/{qid}")
+async def update_quotation(
+    qid: str,
+    payload: AgreementIn,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+):
+    body = payload.model_dump()
+    _rows, total = _quotation_rows(body)
+    body["quotation_total"] = total
+    body["updated_at"] = datetime.now(timezone.utc)
+    body["updated_by_id"] = user.get("id")
+    body["updated_by_name"] = user.get("full_name") or user.get("email")
+    try:
+        r = await db.quotations.update_one({"_id": ObjectId(qid)}, {"$set": body})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    doc = await db.quotations.find_one({"_id": ObjectId(qid)})
+    doc["id"] = str(doc.pop("_id"))
+    for k in ("created_at", "updated_at"):
+        if isinstance(doc.get(k), datetime):
+            doc[k] = doc[k].isoformat()
+    return doc
 
 
 @api.patch("/legal/quotations/{qid}/status")
