@@ -79,6 +79,11 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
   - Auto-compute: `Government value = area × RRV` (live), shown with green "auto" badge
   - New quotation PDF layout — brand-blue header band, gold accent bars, PURCHASER + SELLER blocks with `1) 2) 3)` lines, DETAILS OF PREMISES block, numbered PARTICULARS table, gold TOTAL row, DOCUMENTS REQ. block, MahaRERA subtitle. Uses Liberation Sans TTF for Unicode bullets. Same structure mirrored in DOCX.
   - **"New quotation" button** (Feb 23) — added next to "New agreement" on the Legal page. Opens the same dialog in `quotationMode`: title "New quotation", auto-scrolls to the quotation section, footer shows only PDF · Word · WhatsApp · Close (Generate & save hidden), "Additional / custom clauses" hidden.
+  - **Shree Samarath Consultancy branding + ad image (Feb 23)**
+    - PDF title changed to **PARTY DETAILS** with company **SHREE SAMARATH CONSULTANCY** (MahaRERA A031242502842)
+    - Gold contact strip: `MOBILE · NAIGAON EAST — 9209463396 | PALGHAR EAST — 9225390911`
+    - Embedded advertisement image `/app/backend/assets/quotation_ad.png` (Legal Services panel) into every quotation PDF/DOCX top-right
+    - Signature line updated to "Authorised Signatory · Shree Samarath Consultancy"
   - `AgreementIn.agreement_type: str` (accepts any custom slug e.g. `gift_deed`, `release_deed`, `sale_deed`)
   - `_next_agreement_no` derives 2-letter prefix from custom name (Gift Deed → `PHG/GD/YYYY/####`)
   - Frontend: Type dropdown lists built-ins + Saved Types; inline "Add type" input creates & selects a new type immediately

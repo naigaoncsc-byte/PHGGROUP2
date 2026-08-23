@@ -3210,7 +3210,7 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     from reportlab.lib.pagesizes import A4
     from reportlab.lib import colors
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image
     from reportlab.lib.units import mm
     from reportlab.lib.enums import TA_CENTER, TA_LEFT
     from reportlab.pdfbase import pdfmetrics
@@ -3242,25 +3242,42 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     value_bold = ParagraphStyle("valb", parent=value, fontName=_FONT_BOLD)
     small = ParagraphStyle("sm", parent=styles["Normal"], fontName=_FONT, fontSize=8.5, textColor=colors.HexColor("#475569"), leading=11)
     title_style = ParagraphStyle("t", parent=styles["Title"], fontName=_FONT_BOLD, fontSize=22, textColor=colors.white, alignment=TA_CENTER, leading=26)
-    sub_title = ParagraphStyle("st", parent=styles["Normal"], fontName=_FONT, fontSize=10, textColor=GOLD, alignment=TA_CENTER, leading=12)
+    company_style = ParagraphStyle("co", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=15, textColor=colors.white, alignment=TA_CENTER, leading=18)
+    sub_title = ParagraphStyle("st", parent=styles["Normal"], fontName=_FONT, fontSize=9.5, textColor=GOLD, alignment=TA_CENTER, leading=12)
+    contact_style = ParagraphStyle("ct", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=9, textColor=BRAND, alignment=TA_CENTER, leading=12)
     footer = ParagraphStyle("ft", parent=styles["Normal"], fontName=_FONT, fontSize=8, textColor=colors.HexColor("#64748b"), alignment=TA_CENTER)
 
     # ---------- HEADER BAND ----------
     header_tbl = Table([
-        [Paragraph("PARTY DETAILS &amp; QUOTATION", title_style)],
-        [Paragraph("PROPERTY HUBS GROUP  ·  MahaRERA A031242502842", sub_title)],
+        [Paragraph("PARTY DETAILS", title_style)],
+        [Paragraph("SHREE SAMARATH CONSULTANCY", company_style)],
+        [Paragraph("MahaRERA A031242502842", sub_title)],
     ], colWidths=[182*mm])
     header_tbl.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), BRAND),
-        ("TOPPADDING", (0, 0), (-1, 0), 12),
+        ("TOPPADDING", (0, 0), (-1, 0), 10),
         ("BOTTOMPADDING", (0, 0), (-1, 0), 2),
         ("TOPPADDING", (0, 1), (-1, 1), 0),
-        ("BOTTOMPADDING", (0, 1), (-1, 1), 10),
+        ("BOTTOMPADDING", (0, 1), (-1, 1), 2),
+        ("TOPPADDING", (0, 2), (-1, 2), 0),
+        ("BOTTOMPADDING", (0, 2), (-1, 2), 8),
         ("LINEABOVE", (0, 0), (-1, 0), 4, GOLD),
         ("LINEBELOW", (0, -1), (-1, -1), 4, GOLD),
     ]))
 
-    # ---------- META STRIP ----------
+    # ---------- CONTACT STRIP ----------
+    contact_tbl = Table([
+        [Paragraph("MOBILE  ·  NAIGAON EAST — 9209463396   |   PALGHAR EAST — 9225390911", contact_style)],
+    ], colWidths=[182*mm])
+    contact_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), GOLD),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("LINEABOVE", (0, 0), (-1, 0), 0.6, BRAND),
+        ("LINEBELOW", (0, -1), (-1, -1), 0.6, BRAND),
+    ]))
+
+    # ---------- AD IMAGE (right side) + META STRIP (left) ----------
     a_type = _pretty_type_label(payload.get("agreement_type") or "")
     a_date = payload.get("agreement_date") or datetime.now(timezone.utc).strftime('%Y-%m-%d')
     place = payload.get("place") or ""
@@ -3268,7 +3285,7 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         Paragraph(f"<b>TYPE OF WORK</b><br/><font size=11 color='#0F4C81'>{a_type}</font>", value),
         Paragraph(f"<b>DATE</b><br/><font size=11>{a_date}</font>", value),
         Paragraph(f"<b>PLACE</b><br/><font size=11>{place}</font>", value),
-    ]], colWidths=[70*mm, 55*mm, 57*mm])
+    ]], colWidths=[45*mm, 40*mm, 35*mm])
     meta_tbl.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), ACCENT_BG),
         ("BOX", (0, 0), (-1, -1), 0.6, BRAND),
@@ -3278,6 +3295,20 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         ("RIGHTPADDING", (0, 0), (-1, -1), 8),
         ("TOPPADDING", (0, 0), (-1, -1), 8),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+    ]))
+
+    # Load ad image if it exists
+    ad_path = ROOT_DIR / "assets" / "quotation_ad.png"
+    ad_cell = ""
+    if ad_path.exists():
+        ad_cell = Image(str(ad_path), width=58*mm, height=42*mm)
+    combined_tbl = Table([[meta_tbl, ad_cell]], colWidths=[120*mm, 62*mm])
+    combined_tbl.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
     ]))
 
     # ---------- PARTY BLOCK ----------
@@ -3379,8 +3410,9 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
 
     # ---------- ASSEMBLE ----------
     elements = [
-        header_tbl, Spacer(1, 8),
-        meta_tbl, Spacer(1, 8),
+        header_tbl,
+        contact_tbl, Spacer(1, 8),
+        combined_tbl, Spacer(1, 8),
         party_block(
             "PURCHASER",
             payload.get("party_second_name") or "—",
@@ -3403,7 +3435,7 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         docs_tbl, Spacer(1, 16),
         Paragraph("All figures are indicative and subject to final agreement. Government charges may vary at time of registration.", footer),
         Spacer(1, 22),
-        Paragraph("_______________________________<br/><b>Authorised Signatory</b><br/>Property Hubs Group", value_bold),
+        Paragraph("_______________________________<br/><b>Authorised Signatory</b><br/>Shree Samarath Consultancy", value_bold),
     ]
     doc.build(elements)
     stream.seek(0)
@@ -3442,10 +3474,27 @@ def _generate_quotation_docx(payload: dict) -> bytes:
     hdr_cell = hdr_tbl.rows[0].cells[0]
     _shade(hdr_cell, BRAND_HEX)
     p1 = hdr_cell.paragraphs[0]; p1.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r1 = p1.add_run("PARTY DETAILS & QUOTATION"); r1.bold = True; r1.font.size = Pt(20); r1.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    r1 = p1.add_run("PARTY DETAILS"); r1.bold = True; r1.font.size = Pt(20); r1.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
     p2 = hdr_cell.add_paragraph(); p2.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r2 = p2.add_run("PROPERTY HUBS GROUP  ·  MahaRERA A031242502842"); r2.font.size = Pt(10); r2.font.color.rgb = RGBColor(0xD4, 0xAF, 0x37)
+    r2 = p2.add_run("SHREE SAMARATH CONSULTANCY"); r2.bold = True; r2.font.size = Pt(14); r2.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    p3 = hdr_cell.add_paragraph(); p3.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r3 = p3.add_run("MahaRERA A031242502842"); r3.font.size = Pt(10); r3.font.color.rgb = RGBColor(0xD4, 0xAF, 0x37)
+
+    # Contact strip (gold)
+    contact_tbl = d.add_table(rows=1, cols=1)
+    contact_cell = contact_tbl.rows[0].cells[0]
+    _shade(contact_cell, GOLD_HEX)
+    cp = contact_cell.paragraphs[0]; cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    cr = cp.add_run("MOBILE  ·  NAIGAON EAST — 9209463396   |   PALGHAR EAST — 9225390911")
+    cr.bold = True; cr.font.size = Pt(9); cr.font.color.rgb = BRAND_RGB
     d.add_paragraph()
+
+    # Ad image (embed centered under contact strip if it exists)
+    ad_path = ROOT_DIR / "assets" / "quotation_ad.png"
+    if ad_path.exists():
+        ad_p = d.add_paragraph(); ad_p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        ad_p.add_run().add_picture(str(ad_path), width=Cm(5.5))
+        d.add_paragraph()
 
     # Meta strip
     a_type = _pretty_type_label(payload.get("agreement_type") or "")
@@ -3541,7 +3590,7 @@ def _generate_quotation_docx(payload: dict) -> bytes:
     sig = d.add_paragraph()
     sr = sig.add_run("_______________________________"); sr.font.size = Pt(10)
     sig2 = d.add_paragraph(); sr2 = sig2.add_run("Authorised Signatory"); sr2.bold = True; sr2.font.size = Pt(10)
-    sig3 = d.add_paragraph(); sr3 = sig3.add_run("Property Hubs Group"); sr3.font.size = Pt(10)
+    sig3 = d.add_paragraph(); sr3 = sig3.add_run("Shree Samarath Consultancy"); sr3.font.size = Pt(10)
 
     stream = io.BytesIO(); d.save(stream); stream.seek(0)
     return stream.getvalue()
