@@ -3241,26 +3241,26 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     value = ParagraphStyle("val", parent=styles["Normal"], fontName=_FONT, fontSize=10, textColor=colors.HexColor("#0f172a"), leading=13)
     value_bold = ParagraphStyle("valb", parent=value, fontName=_FONT_BOLD)
     small = ParagraphStyle("sm", parent=styles["Normal"], fontName=_FONT, fontSize=8.5, textColor=colors.HexColor("#475569"), leading=11)
-    title_style = ParagraphStyle("t", parent=styles["Title"], fontName=_FONT_BOLD, fontSize=22, textColor=colors.white, alignment=TA_CENTER, leading=26)
-    company_style = ParagraphStyle("co", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=15, textColor=colors.white, alignment=TA_CENTER, leading=18)
+    title_style = ParagraphStyle("t", parent=styles["Title"], fontName=_FONT_BOLD, fontSize=13, textColor=colors.white, alignment=TA_CENTER, leading=16)
+    company_style = ParagraphStyle("co", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=24, textColor=colors.white, alignment=TA_CENTER, leading=28)
     sub_title = ParagraphStyle("st", parent=styles["Normal"], fontName=_FONT, fontSize=9.5, textColor=GOLD, alignment=TA_CENTER, leading=12)
     contact_style = ParagraphStyle("ct", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=9, textColor=BRAND, alignment=TA_CENTER, leading=12)
     footer = ParagraphStyle("ft", parent=styles["Normal"], fontName=_FONT, fontSize=8, textColor=colors.HexColor("#64748b"), alignment=TA_CENTER)
 
-    # ---------- HEADER BAND ----------
+    # ---------- HEADER BAND (company name first, big; then "Party Details") ----------
     header_tbl = Table([
-        [Paragraph("PARTY DETAILS", title_style)],
         [Paragraph("SHREE SAMARATH CONSULTANCY", company_style)],
         [Paragraph("MahaRERA A031242502842", sub_title)],
+        [Paragraph("Party Details", title_style)],
     ], colWidths=[182*mm])
     header_tbl.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), BRAND),
-        ("TOPPADDING", (0, 0), (-1, 0), 10),
-        ("BOTTOMPADDING", (0, 0), (-1, 0), 2),
+        ("TOPPADDING", (0, 0), (-1, 0), 12),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 0),
         ("TOPPADDING", (0, 1), (-1, 1), 0),
-        ("BOTTOMPADDING", (0, 1), (-1, 1), 2),
+        ("BOTTOMPADDING", (0, 1), (-1, 1), 6),
         ("TOPPADDING", (0, 2), (-1, 2), 0),
-        ("BOTTOMPADDING", (0, 2), (-1, 2), 8),
+        ("BOTTOMPADDING", (0, 2), (-1, 2), 10),
         ("LINEABOVE", (0, 0), (-1, 0), 4, GOLD),
         ("LINEBELOW", (0, -1), (-1, -1), 4, GOLD),
     ]))
@@ -3277,7 +3277,7 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         ("LINEBELOW", (0, -1), (-1, -1), 0.6, BRAND),
     ]))
 
-    # ---------- AD IMAGE (right side) + META STRIP (left) ----------
+    # ---------- META STRIP (full width) ----------
     a_type = _pretty_type_label(payload.get("agreement_type") or "")
     a_date = payload.get("agreement_date") or datetime.now(timezone.utc).strftime('%Y-%m-%d')
     place = payload.get("place") or ""
@@ -3285,7 +3285,7 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         Paragraph(f"<b>TYPE OF WORK</b><br/><font size=11 color='#0F4C81'>{a_type}</font>", value),
         Paragraph(f"<b>DATE</b><br/><font size=11>{a_date}</font>", value),
         Paragraph(f"<b>PLACE</b><br/><font size=11>{place}</font>", value),
-    ]], colWidths=[45*mm, 40*mm, 35*mm])
+    ]], colWidths=[70*mm, 55*mm, 57*mm])
     meta_tbl.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), ACCENT_BG),
         ("BOX", (0, 0), (-1, -1), 0.6, BRAND),
@@ -3296,19 +3296,63 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         ("TOPPADDING", (0, 0), (-1, -1), 8),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
     ]))
+    combined_tbl = meta_tbl  # backwards-compat alias
 
-    # Load ad image if it exists
-    ad_path = ROOT_DIR / "assets" / "quotation_ad.png"
-    ad_cell = ""
-    if ad_path.exists():
-        ad_cell = Image(str(ad_path), width=58*mm, height=42*mm)
-    combined_tbl = Table([[meta_tbl, ad_cell]], colWidths=[120*mm, 62*mm])
-    combined_tbl.setStyle(TableStyle([
+    # ---------- OUR LEGAL SERVICES (text block replaces ad image) ----------
+    LEGAL_SERVICES = [
+        "Sale Agreement",
+        "Registered Rent Agreement",
+        "Partnership Deed",
+        "Gift Deed",
+        "Release Deed",
+        "Will Deed",
+        "Power of Attorney",
+        "Notice of Intimation (NOI)",
+        "Newspaper Notification",
+        "Income Tax Return (ITR) Filing",
+        "Trust Registration",
+        "Society Registration",
+        "Home Visit Service Available",
+    ]
+    ls_heading = ParagraphStyle("lsh", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=11, textColor=colors.white, alignment=TA_CENTER, leading=14)
+    ls_sub = ParagraphStyle("lssub", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=9, textColor=GOLD, alignment=TA_CENTER, leading=12)
+    ls_item = ParagraphStyle("lsi", parent=styles["Normal"], fontName=_FONT, fontSize=9.5, textColor=colors.HexColor("#0f172a"), leading=12)
+    ls_web = ParagraphStyle("lsw", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=10, textColor=BRAND, alignment=TA_CENTER, leading=12)
+
+    # Header row + banner
+    ls_header = Table([
+        [Paragraph("OUR LEGAL SERVICES", ls_heading)],
+        [Paragraph("ALL TYPES OF STAMP DUTY &amp; REGISTRATION WORK DONE", ls_sub)],
+    ], colWidths=[182*mm])
+    ls_header.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), BRAND),
+        ("TOPPADDING", (0, 0), (-1, 0), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 2),
+        ("TOPPADDING", (0, 1), (-1, 1), 0),
+        ("BOTTOMPADDING", (0, 1), (-1, 1), 8),
+    ]))
+
+    # Two-column bullet grid (7 + 6)
+    mid = (len(LEGAL_SERVICES) + 1) // 2
+    left_col = "<br/>".join([f"•  {s}" for s in LEGAL_SERVICES[:mid]])
+    right_col = "<br/>".join([f"•  {s}" for s in LEGAL_SERVICES[mid:]])
+    ls_grid = Table([[Paragraph(left_col, ls_item), Paragraph(right_col, ls_item)]], colWidths=[91*mm, 91*mm])
+    ls_grid.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), ACCENT_BG),
+        ("BOX", (0, 0), (-1, -1), 0.6, BRAND),
+        ("INNERGRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c7d2fe")),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-        ("TOPPADDING", (0, 0), (-1, -1), 0),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+        ("LEFTPADDING", (0, 0), (-1, -1), 14),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 14),
+        ("TOPPADDING", (0, 0), (-1, -1), 10),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+    ]))
+
+    ls_website = Table([[Paragraph("Website:  www.sconsultancy.in", ls_web)]], colWidths=[182*mm])
+    ls_website.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), GOLD),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
     ]))
 
     # ---------- PARTY BLOCK ----------
@@ -3433,6 +3477,10 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         q_tbl, Spacer(1, 4),
         total_hint, Spacer(1, 12),
         docs_tbl, Spacer(1, 16),
+        ls_header,
+        ls_grid,
+        ls_website,
+        Spacer(1, 12),
         Paragraph("All figures are indicative and subject to final agreement. Government charges may vary at time of registration.", footer),
         Spacer(1, 22),
         Paragraph("_______________________________<br/><b>Authorised Signatory</b><br/>Shree Samarath Consultancy", value_bold),
@@ -3473,12 +3521,15 @@ def _generate_quotation_docx(payload: dict) -> bytes:
     hdr_tbl = d.add_table(rows=1, cols=1)
     hdr_cell = hdr_tbl.rows[0].cells[0]
     _shade(hdr_cell, BRAND_HEX)
+    # Company name (big, first)
     p1 = hdr_cell.paragraphs[0]; p1.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r1 = p1.add_run("PARTY DETAILS"); r1.bold = True; r1.font.size = Pt(20); r1.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    r1 = p1.add_run("SHREE SAMARATH CONSULTANCY"); r1.bold = True; r1.font.size = Pt(22); r1.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    # MahaRERA in gold
     p2 = hdr_cell.add_paragraph(); p2.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r2 = p2.add_run("SHREE SAMARATH CONSULTANCY"); r2.bold = True; r2.font.size = Pt(14); r2.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    r2 = p2.add_run("MahaRERA A031242502842"); r2.font.size = Pt(10); r2.font.color.rgb = RGBColor(0xD4, 0xAF, 0x37)
+    # "Party Details" smaller, below
     p3 = hdr_cell.add_paragraph(); p3.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r3 = p3.add_run("MahaRERA A031242502842"); r3.font.size = Pt(10); r3.font.color.rgb = RGBColor(0xD4, 0xAF, 0x37)
+    r3 = p3.add_run("Party Details"); r3.bold = True; r3.font.size = Pt(13); r3.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
 
     # Contact strip (gold)
     contact_tbl = d.add_table(rows=1, cols=1)
@@ -3488,13 +3539,6 @@ def _generate_quotation_docx(payload: dict) -> bytes:
     cr = cp.add_run("MOBILE  ·  NAIGAON EAST — 9209463396   |   PALGHAR EAST — 9225390911")
     cr.bold = True; cr.font.size = Pt(9); cr.font.color.rgb = BRAND_RGB
     d.add_paragraph()
-
-    # Ad image (embed centered under contact strip if it exists)
-    ad_path = ROOT_DIR / "assets" / "quotation_ad.png"
-    if ad_path.exists():
-        ad_p = d.add_paragraph(); ad_p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-        ad_p.add_run().add_picture(str(ad_path), width=Cm(5.5))
-        d.add_paragraph()
 
     # Meta strip
     a_type = _pretty_type_label(payload.get("agreement_type") or "")
@@ -3583,6 +3627,37 @@ def _generate_quotation_docx(payload: dict) -> bytes:
         p = drc.paragraphs[0] if i == 0 else drc.add_paragraph()
         r = p.add_run(f"• {ln}"); r.font.size = Pt(10)
     d.add_paragraph()
+
+    # OUR LEGAL SERVICES block
+    LEGAL_SERVICES = [
+        "Sale Agreement", "Registered Rent Agreement", "Partnership Deed",
+        "Gift Deed", "Release Deed", "Will Deed", "Power of Attorney",
+        "Notice of Intimation (NOI)", "Newspaper Notification", "Income Tax Return (ITR) Filing",
+        "Trust Registration", "Society Registration", "Home Visit Service Available",
+    ]
+    ls_head_tbl = d.add_table(rows=2, cols=1)
+    for c in [ls_head_tbl.rows[0].cells[0], ls_head_tbl.rows[1].cells[0]]:
+        _shade(c, BRAND_HEX)
+    p_h = ls_head_tbl.rows[0].cells[0].paragraphs[0]; p_h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r_h = p_h.add_run("OUR LEGAL SERVICES"); r_h.bold = True; r_h.font.size = Pt(12); r_h.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    p_s = ls_head_tbl.rows[1].cells[0].paragraphs[0]; p_s.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r_s = p_s.add_run("ALL TYPES OF STAMP DUTY & REGISTRATION WORK DONE"); r_s.bold = True; r_s.font.size = Pt(9); r_s.font.color.rgb = RGBColor(0xD4, 0xAF, 0x37)
+    ls_grid_tbl = d.add_table(rows=1, cols=2)
+    mid = (len(LEGAL_SERVICES) + 1) // 2
+    lc2 = ls_grid_tbl.rows[0].cells[0]; rc2 = ls_grid_tbl.rows[0].cells[1]
+    _shade(lc2, ACCENT_HEX); _shade(rc2, ACCENT_HEX)
+    for i, s in enumerate(LEGAL_SERVICES[:mid]):
+        p = lc2.paragraphs[0] if i == 0 else lc2.add_paragraph()
+        r = p.add_run(f"•  {s}"); r.font.size = Pt(10)
+    for i, s in enumerate(LEGAL_SERVICES[mid:]):
+        p = rc2.paragraphs[0] if i == 0 else rc2.add_paragraph()
+        r = p.add_run(f"•  {s}"); r.font.size = Pt(10)
+    ls_web_tbl = d.add_table(rows=1, cols=1)
+    _shade(ls_web_tbl.rows[0].cells[0], GOLD_HEX)
+    p_w = ls_web_tbl.rows[0].cells[0].paragraphs[0]; p_w.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r_w = p_w.add_run("Website:  www.sconsultancy.in"); r_w.bold = True; r_w.font.size = Pt(10); r_w.font.color.rgb = BRAND_RGB
+    d.add_paragraph()
+
     fp = d.add_paragraph(); fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
     fr = fp.add_run("All figures are indicative and subject to final agreement. Government charges may vary at time of registration.")
     fr.italic = True; fr.font.size = Pt(9); fr.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
