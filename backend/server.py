@@ -3228,14 +3228,14 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         except Exception:
             _FONT = "Helvetica"; _FONT_BOLD = "Helvetica-Bold"
 
-    BRAND = colors.HexColor("#EA580C")      # orange-600 — for header bands (contrast for white text)
-    BRAND_SOFT = colors.HexColor("#FDBA74")  # orange-300 — light peach accent
-    GOLD = colors.HexColor("#F59E0B")        # amber-500 (brighter)
-    GOLD_SOFT = colors.HexColor("#FCD34D")   # amber-300
-    ACCENT_BG = colors.HexColor("#FFFBEB")   # very light warm cream
-    ROW_ALT = colors.HexColor("#FEF3C7")     # amber-100 warm
-    INNER_LINE = colors.HexColor("#FDBA74")  # orange-300 grid
-    DEEP_TEXT = colors.HexColor("#7C2D12")   # orange-900 strong text
+    BRAND = colors.HexColor("#8B6F47")       # rich brown for header bands (white text reads well)
+    BRAND_SOFT = colors.HexColor("#C9A876")   # medium tan
+    GOLD = colors.HexColor("#D4A574")         # warm tan-gold accent
+    GOLD_SOFT = colors.HexColor("#E5D2B7")    # light beige (matches user's picture)
+    ACCENT_BG = colors.HexColor("#FDF8F0")    # very light cream
+    ROW_ALT = colors.HexColor("#F5EBD9")      # light beige alt rows
+    INNER_LINE = colors.HexColor("#C9A876")   # tan grid
+    DEEP_TEXT = colors.HexColor("#5D4A2C")    # dark brown for strong text
 
     stream = io.BytesIO()
     doc = SimpleDocTemplate(stream, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=12*mm, bottomMargin=12*mm)
@@ -3275,9 +3275,9 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     # ---------- CONTACT STRIP (2 branches with big bold mobile + email) ----------
     def _branch_cell(label, mobile, email):
         return Paragraph(
-            f"<font color='#EA580C'><b>{label}</b></font><br/>"
-            f"<font size=15 color='#7C2D12'><b>Mobile:  {mobile}</b></font><br/>"
-            f"<font size=11 color='#7C2D12'><b>Email:  {email}</b></font>",
+            f"<font color='#8B6F47'><b>{label}</b></font><br/>"
+            f"<font size=15 color='#5D4A2C'><b>Mobile:  {mobile}</b></font><br/>"
+            f"<font size=11 color='#5D4A2C'><b>Email:  {email}</b></font>",
             branch_lbl,
         )
     contact_tbl = Table([[
@@ -3301,7 +3301,7 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     a_date = payload.get("agreement_date") or datetime.now(timezone.utc).strftime('%Y-%m-%d')
     place = payload.get("place") or ""
     meta_tbl = Table([[
-        Paragraph(f"<b>TYPE OF WORK</b><br/><font size=11 color='#EA580C'>{a_type}</font>", value),
+        Paragraph(f"<b>TYPE OF WORK</b><br/><font size=11 color='#8B6F47'>{a_type}</font>", value),
         Paragraph(f"<b>DATE</b><br/><font size=11>{a_date}</font>", value),
         Paragraph(f"<b>PLACE</b><br/><font size=11>{place}</font>", value),
     ]], colWidths=[70*mm, 55*mm, 57*mm])
@@ -3378,7 +3378,7 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
     ]
     def _col_para(items):
         return Paragraph(
-            "<br/>".join([f"<font color='#EA580C'><b>»</b></font>  {s}" for s in items]),
+            "<br/>".join([f"<font color='#8B6F47'><b>»</b></font>  {s}" for s in items]),
             ls_item,
         )
     ls_grid = Table([[_col_para(cols_data[0]), _col_para(cols_data[1]), _col_para(cols_data[2])]],
@@ -3545,13 +3545,13 @@ def _generate_quotation_docx(payload: dict) -> bytes:
     from docx.oxml.ns import qn
     from docx.oxml import OxmlElement
 
-    BRAND_RGB = RGBColor(0xEA, 0x58, 0x0C)
-    GOLD_RGB = RGBColor(0xFB, 0xBF, 0x24)
-    DEEP_TEXT_RGB = RGBColor(0x7C, 0x2D, 0x12)
-    BRAND_HEX = "EA580C"
-    GOLD_HEX = "FBBF24"
-    ACCENT_HEX = "FFF7ED"
-    ROW_ALT_HEX = "FFEDD5"
+    BRAND_RGB = RGBColor(0x8B, 0x6F, 0x47)
+    GOLD_RGB = RGBColor(0xD4, 0xA5, 0x74)
+    DEEP_TEXT_RGB = RGBColor(0x5D, 0x4A, 0x2C)
+    BRAND_HEX = "8B6F47"
+    GOLD_HEX = "D4A574"
+    ACCENT_HEX = "FDF8F0"
+    ROW_ALT_HEX = "F5EBD9"
 
     def _shade(cell, hex_color):
         tc_pr = cell._tc.get_or_add_tcPr()
@@ -3587,7 +3587,7 @@ def _generate_quotation_docx(payload: dict) -> bytes:
         ("PALGHAR EAST BRANCH", "9225390911", "shreesamarthpalghar@gmail.com"),
     ]):
         cell = contact_tbl.rows[0].cells[ci]
-        _shade(cell, "FCD34D")  # amber-300 lighter
+        _shade(cell, "E5D2B7")  # light beige
         pl = cell.paragraphs[0]; pl.alignment = WD_ALIGN_PARAGRAPH.CENTER
         rl = pl.add_run(label); rl.bold = True; rl.font.size = Pt(10); rl.font.color.rgb = BRAND_RGB
         pm = cell.add_paragraph(); pm.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -3733,6 +3733,171 @@ def _generate_quotation_docx(payload: dict) -> bytes:
 
     stream = io.BytesIO(); d.save(stream); stream.seek(0)
     return stream.getvalue()
+
+
+# ---------- Saved Quotations (persist quotation with quotation_no + status) ----------
+QUOTATION_STATUSES = ["draft", "sent", "accepted", "rejected", "converted"]
+
+
+async def _next_quotation_no() -> str:
+    year = datetime.now(timezone.utc).year
+    count = await db.quotations.count_documents({}) + 1
+    return f"PHG/QT/{year}/{count:04d}"
+
+
+class QuotationStatusIn(BaseModel):
+    status: Literal["draft", "sent", "accepted", "rejected", "converted"]
+
+
+@api.post("/legal/quotations")
+async def create_quotation(
+    payload: AgreementIn,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+):
+    body = payload.model_dump()
+    qn = await _next_quotation_no()
+    now = datetime.now(timezone.utc)
+    # Compute stored total (matches PDF total logic)
+    _rows, total = _quotation_rows(body)
+    doc = {
+        **body,
+        "quotation_no": qn,
+        "status": "draft",
+        "quotation_total": total,
+        "created_at": now,
+        "updated_at": now,
+        "created_by_id": user.get("id"),
+        "created_by_name": user.get("full_name") or user.get("email"),
+    }
+    res = await db.quotations.insert_one(doc)
+    doc["id"] = str(res.inserted_id); doc.pop("_id", None)
+    for k in ("created_at", "updated_at"):
+        if isinstance(doc.get(k), datetime):
+            doc[k] = doc[k].isoformat()
+    return doc
+
+
+@api.get("/legal/quotations")
+async def list_quotations(
+    status: Optional[str] = None,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant")),
+):
+    q = {}
+    if status and status in QUOTATION_STATUSES:
+        q["status"] = status
+    docs = await db.quotations.find(q).sort("created_at", -1).to_list(500)
+    out = []
+    for d in docs:
+        d["id"] = str(d.pop("_id"))
+        for k in ("created_at", "updated_at"):
+            if isinstance(d.get(k), datetime):
+                d[k] = d[k].isoformat()
+        out.append(d)
+    return out
+
+
+@api.get("/legal/quotations/{qid}")
+async def get_quotation(qid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant"))):
+    try:
+        d = await db.quotations.find_one({"_id": ObjectId(qid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not d:
+        raise HTTPException(404, "Not found")
+    d["id"] = str(d.pop("_id"))
+    for k in ("created_at", "updated_at"):
+        if isinstance(d.get(k), datetime):
+            d[k] = d[k].isoformat()
+    return d
+
+
+@api.patch("/legal/quotations/{qid}/status")
+async def update_quotation_status(
+    qid: str,
+    payload: QuotationStatusIn,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+):
+    try:
+        r = await db.quotations.update_one(
+            {"_id": ObjectId(qid)},
+            {"$set": {"status": payload.status, "updated_at": datetime.now(timezone.utc)}},
+        )
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True, "status": payload.status}
+
+
+@api.delete("/legal/quotations/{qid}")
+async def delete_quotation(qid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "legal"))):
+    try:
+        await db.quotations.delete_one({"_id": ObjectId(qid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+@api.get("/legal/quotations/{qid}/pdf")
+async def download_saved_quotation_pdf(qid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive"))):
+    try:
+        d = await db.quotations.find_one({"_id": ObjectId(qid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not d:
+        raise HTTPException(404, "Not found")
+    pdf = _generate_quotation_pdf(d)
+    filename = f"quotation_{d.get('quotation_no', qid).replace('/', '_')}.pdf"
+    return StreamingResponse(iter([pdf]), media_type="application/pdf",
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@api.get("/legal/quotations/{qid}/docx")
+async def download_saved_quotation_docx(qid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive"))):
+    try:
+        d = await db.quotations.find_one({"_id": ObjectId(qid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not d:
+        raise HTTPException(404, "Not found")
+    docx = _generate_quotation_docx(d)
+    filename = f"quotation_{d.get('quotation_no', qid).replace('/', '_')}.docx"
+    return StreamingResponse(iter([docx]),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+class SavedQuotationShareIn(BaseModel):
+    kind: Literal["quotation_pdf", "quotation_docx"] = "quotation_pdf"
+
+
+@api.post("/legal/quotations/{qid}/share")
+async def share_saved_quotation(
+    qid: str,
+    payload: SavedQuotationShareIn,
+    request: Request,
+    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+):
+    try:
+        d = await db.quotations.find_one({"_id": ObjectId(qid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not d:
+        raise HTTPException(404, "Not found")
+    if payload.kind == "quotation_docx":
+        data = _generate_quotation_docx(d)
+    else:
+        data = _generate_quotation_pdf(d)
+    hint = f"quotation_{d.get('quotation_no', qid).replace('/', '_')}"
+    stored = await _store_shared_file(data=data, kind=payload.kind, filename_hint=hint, user=user)
+    base = _public_base_url(request)
+    return {
+        "share_url": f"{base}/api/legal/shared/{stored['token']}",
+        "token": stored["token"],
+        "filename": stored["filename"],
+        "kind": payload.kind,
+        "expires_at": stored["expires_at"].isoformat(),
+    }
 
 
 @api.post("/legal/quotation/preview.pdf")

@@ -48,6 +48,8 @@ export default function AdminLegal() {
   const allowedView = user && ["super_admin", "admin", "manager", "legal", "document_executive", "accountant"].includes(user.role);
 
   const [items, setItems] = useState([]);
+  const [quotations, setQuotations] = useState([]);
+  const [tab, setTab] = useState("agreements"); // 'agreements' | 'quotations'
   const [customTypes, setCustomTypes] = useState([]);
   const [newCustomType, setNewCustomType] = useState("");
   const [savingCustomType, setSavingCustomType] = useState(false);
@@ -88,14 +90,17 @@ export default function AdminLegal() {
       let res;
       if (shareCtx.source === "quotation") {
         res = await api.post("/legal/quotation/share", { ...quotationPayload(), share_format: shareFormat });
+      } else if (shareCtx.source === "saved_quotation") {
+        const kind = shareFormat === "docx" ? "quotation_docx" : "quotation_pdf";
+        res = await api.post(`/legal/quotations/${shareCtx.quotationId}/share`, { kind });
       } else {
         const kind = shareFormat === "docx" ? "quotation_docx" : "agreement_pdf";
         res = await api.post(`/legal/agreements/${shareCtx.agreementId}/share`, { kind });
       }
       const url = res.data.share_url;
-      const label = shareCtx.source === "quotation"
-        ? `Hi, please find your property quotation from Property Hubs Group here:\n${url}\n\nRegards,\nProperty Hubs Group`
-        : `Hi, please find your ${shareCtx.title} from Property Hubs Group here:\n${url}\n\nRegards,\nProperty Hubs Group`;
+      const label = (shareCtx.source === "quotation" || shareCtx.source === "saved_quotation")
+        ? `Hi, please find your quotation from Shree Samarath Consultancy here:\n${url}\n\nRegards,\nShree Samarath Consultancy`
+        : `Hi, please find your ${shareCtx.title} from Shree Samarath Consultancy here:\n${url}\n\nRegards,\nShree Samarath Consultancy`;
       const wa = `https://wa.me/${waNumber}?text=${encodeURIComponent(label)}`;
       window.open(wa, "_blank", "noopener");
       toast.success("Opening WhatsApp — the link is copied in the message.");
@@ -125,8 +130,16 @@ export default function AdminLegal() {
     } catch { setCustomTypes([]); }
   };
 
+  const loadQuotations = async () => {
+    if (!allowedView) return;
+    try {
+      const { data } = await api.get("/legal/quotations");
+      setQuotations(data || []);
+    } catch { setQuotations([]); }
+  };
+
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [typeFilter, allowedView]);
-  useEffect(() => { loadCustomTypes(); /* eslint-disable-next-line */ }, [allowedView]);
+  useEffect(() => { loadCustomTypes(); loadQuotations(); /* eslint-disable-next-line */ }, [allowedView]);
 
   // Auto-compute Government Value = Built-up Area (sq mtr) × Ready Reckoner Value
   useEffect(() => {
@@ -148,6 +161,57 @@ export default function AdminLegal() {
       }, 250);
     }
   }, [open, quotationMode]);
+
+  const saveQuotation = async () => {
+    if (!form.party_first_name || !form.party_second_name) { toast.error("Enter both party names"); return; }
+    if (!form.property_address) { toast.error("Enter property address"); return; }
+    setBusy(true);
+    try {
+      const { data } = await api.post("/legal/quotations", quotationPayload());
+      toast.success(`Quotation saved — ${data.quotation_no}`);
+      await loadQuotations();
+      setOpen(false);
+      setTab("quotations");
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Failed to save quotation");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const updateQuotationStatus = async (qid, status) => {
+    try {
+      await api.patch(`/legal/quotations/${qid}/status`, { status });
+      toast.success(`Status updated to ${status}`);
+      await loadQuotations();
+    } catch (e) { toast.error(e.response?.data?.detail || "Failed to update"); }
+  };
+
+  const downloadSavedQuotationPdf = async (q) => {
+    try {
+      const res = await api.get(`/legal/quotations/${q.id}/pdf`, { responseType: "blob" });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement("a"); a.href = url; a.download = `${q.quotation_no.replace(/\//g, "_")}.pdf`; a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) { toast.error("Download failed"); }
+  };
+
+  const shareSavedQuotationWhatsApp = (q) => {
+    const def = (q.party_second_mobile || q.party_first_mobile || "").replace(/\D/g, "").slice(-10);
+    setSharePhone(def);
+    setShareFormat("pdf");
+    setShareCtx({ source: "saved_quotation", quotationId: q.id, quotationNo: q.quotation_no, clientName: q.party_second_name, title: `Quotation ${q.quotation_no}` });
+    setShareOpen(true);
+  };
+
+  const deleteSavedQuotation = async (q) => {
+    if (!window.confirm(`Delete quotation ${q.quotation_no}?`)) return;
+    try {
+      await api.delete(`/legal/quotations/${q.id}`);
+      toast.success("Quotation deleted");
+      await loadQuotations();
+    } catch (e) { toast.error("Delete failed"); }
+  };
 
   const saveCustomType = async () => {
     const name = newCustomType.trim();
@@ -342,6 +406,24 @@ export default function AdminLegal() {
         </div>
       </div>
 
+      <div className="mb-4 flex gap-2 border-b border-border" data-testid="legal-section-tabs">
+        <button
+          onClick={() => setTab("agreements")}
+          className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition ${tab === "agreements" ? "border-brand text-brand" : "border-transparent text-muted-foreground hover:text-foreground"}`}
+          data-testid="tab-agreements"
+        >
+          <FileSignature size={14} className="inline mr-1" />Agreements <span className="text-xs opacity-60">({items.length})</span>
+        </button>
+        <button
+          onClick={() => setTab("quotations")}
+          className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition ${tab === "quotations" ? "border-brand text-brand" : "border-transparent text-muted-foreground hover:text-foreground"}`}
+          data-testid="tab-quotations"
+        >
+          <FileText size={14} className="inline mr-1" />Quotations <span className="text-xs opacity-60">({quotations.length})</span>
+        </button>
+      </div>
+
+      {tab === "agreements" && (
       <div className="rounded-xl border border-border bg-card overflow-x-auto">
         <table className="w-full text-sm min-w-[820px]">
           <thead className="bg-muted/50 text-xs uppercase tracking-widest text-muted-foreground">
@@ -446,6 +528,70 @@ export default function AdminLegal() {
           </tbody>
         </table>
       </div>
+      )}
+
+      {tab === "quotations" && (
+      <div className="rounded-xl border border-border bg-card overflow-x-auto" data-testid="quotations-table">
+        <table className="w-full text-sm min-w-[820px]">
+          <thead className="bg-muted/50 text-xs uppercase tracking-widest text-muted-foreground">
+            <tr>
+              <th className="text-left px-4 py-3">Quotation No.</th>
+              <th className="text-left px-4 py-3">Client</th>
+              <th className="text-left px-4 py-3">Property</th>
+              <th className="text-right px-4 py-3">Total (₹)</th>
+              <th className="text-left px-4 py-3">Date</th>
+              <th className="text-left px-4 py-3">Status</th>
+              <th className="text-right px-4 py-3">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {quotations.length === 0 && (
+              <tr><td colSpan={7} className="text-center py-10 text-muted-foreground">
+                No quotations saved yet. Click <b>New quotation</b> then <b>Save quotation</b> to persist one.
+              </td></tr>
+            )}
+            {quotations.map((q) => {
+              const created = q.created_at ? new Date(q.created_at) : null;
+              const statusColor = {
+                draft: "bg-slate-100 text-slate-700 border-slate-200",
+                sent: "bg-blue-100 text-blue-700 border-blue-200",
+                accepted: "bg-emerald-100 text-emerald-700 border-emerald-200",
+                rejected: "bg-red-100 text-red-700 border-red-200",
+                converted: "bg-brand-50 text-brand border-brand/20",
+              }[q.status] || "bg-slate-100 text-slate-700";
+              return (
+                <tr key={q.id} className="border-t border-border">
+                  <td className="px-4 py-3 font-mono text-xs">{q.quotation_no}</td>
+                  <td className="px-4 py-3">{q.party_second_name}<div className="text-[10px] text-muted-foreground">{q.party_second_mobile}</div></td>
+                  <td className="px-4 py-3 text-xs text-muted-foreground">{q.property_address}</td>
+                  <td className="px-4 py-3 text-right font-semibold">₹ {(q.quotation_total || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
+                  <td className="px-4 py-3 text-xs text-muted-foreground">{created ? created.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—"}</td>
+                  <td className="px-4 py-3">
+                    <Select value={q.status} onValueChange={(v) => updateQuotationStatus(q.id, v)}>
+                      <SelectTrigger className={`h-7 text-[10px] uppercase tracking-widest border ${statusColor}`} data-testid={`q-status-${q.id}`}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="draft">Draft</SelectItem>
+                        <SelectItem value="sent">Sent</SelectItem>
+                        <SelectItem value="accepted">Accepted</SelectItem>
+                        <SelectItem value="rejected">Rejected</SelectItem>
+                        <SelectItem value="converted">Converted</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    <Button variant="ghost" size="sm" onClick={() => downloadSavedQuotationPdf(q)} data-testid={`q-download-${q.id}`} title="Download PDF"><Download size={14} /></Button>
+                    <Button variant="ghost" size="sm" onClick={() => shareSavedQuotationWhatsApp(q)} data-testid={`q-whatsapp-${q.id}`} title="Send on WhatsApp"><MessageCircle size={14} className="text-emerald-600" /></Button>
+                    <Button variant="ghost" size="sm" onClick={() => deleteSavedQuotation(q)} data-testid={`q-delete-${q.id}`} title="Delete"><Trash2 size={14} className="text-destructive" /></Button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      )}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
@@ -630,6 +776,7 @@ export default function AdminLegal() {
                   <Button type="button" variant="outline" onClick={() => generateQuotation("pdf")} disabled={busy} data-testid="quotation-footer-pdf"><FileText size={14} className="mr-2" />PDF</Button>
                   <Button type="button" variant="outline" onClick={() => generateQuotation("docx")} disabled={busy} data-testid="quotation-footer-docx"><Download size={14} className="mr-2" />Word</Button>
                   <Button type="button" className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={openShareForQuotation} disabled={busy} data-testid="quotation-footer-whatsapp"><MessageCircle size={14} className="mr-2" />WhatsApp</Button>
+                  <Button type="button" className="bg-brand text-white hover:bg-brand-600" onClick={saveQuotation} disabled={busy} data-testid="quotation-footer-save"><FileSignature size={14} className="mr-2" />{busy ? "Saving…" : "Save quotation"}</Button>
                   <Button type="button" variant="ghost" onClick={() => setOpen(false)} data-testid="quotation-footer-close">Close</Button>
                 </div>
               ) : (

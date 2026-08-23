@@ -83,13 +83,11 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
     - PDF title changed to **PARTY DETAILS** with company **SHREE SAMARATH CONSULTANCY** (MahaRERA A031242502842)
     - Gold contact strip: `MOBILE · NAIGAON EAST — 9209463396 | PALGHAR EAST — 9225390911`
     - Signature line updated to "Authorised Signatory · Shree Samarath Consultancy"
-  - **Quotation PDF v4 — Lighter theme + Branch contact cards (Feb 23)**
-    - Palette softened: amber-50 backgrounds, amber-100 alt rows, orange-300 grid lines, amber-500 gold accents (brighter/lighter than v3)
-    - **Contact strip redesigned** into two branch cards side-by-side on an amber background:
-      - **NAIGAON EAST BRANCH** — Mobile: **9209463396** (15pt bold) · Email: **shreesamarthnaigaon@gmail.com** (11pt bold)
-      - **PALGHAR EAST BRANCH** — Mobile: **9225390911** (15pt bold) · Email: **shreesamarthpalghar@gmail.com** (11pt bold)
-    - Both branch cards separated by an orange divider with amber-500 shadow band underneath
-    - Mirrored in DOCX (2-column table, same big bold mobile + email per branch)
+  - **Quotation PDF v5 — Warm beige/cream theme + Saved Quotations (Feb 23)**
+    - Full palette swap from orange to warm beige/cream: rich brown `#8B6F47` headers, warm tan `#D4A574` accents, light cream `#FDF8F0` backgrounds, tan-gold `#E5D2B7` contact strip, dark brown `#5D4A2C` text. Matches user's reference picture.
+    - **Saved Quotations** — new `quotations` collection with `quotation_no` (`PHG/QT/YYYY/####`), `status` (draft/sent/accepted/rejected/converted), `quotation_total`, timestamps
+    - Endpoints: `POST /api/legal/quotations` · `GET /api/legal/quotations` · `GET /api/legal/quotations/{qid}` · `PATCH /api/legal/quotations/{qid}/status` · `DELETE /api/legal/quotations/{qid}` · `GET /api/legal/quotations/{qid}/pdf|docx` · `POST /api/legal/quotations/{qid}/share`
+    - Frontend: **Agreements | Quotations** tab switcher at the top of the Legal page. New "Save quotation" button in quotation-mode footer (brand blue, next to PDF/Word/WhatsApp). Quotations table shows quotation number, client, property, total, date, colored status dropdown, and Download/WhatsApp/Delete actions.
   - `AgreementIn.agreement_type: str` (accepts any custom slug e.g. `gift_deed`, `release_deed`, `sale_deed`)
   - `_next_agreement_no` derives 2-letter prefix from custom name (Gift Deed → `PHG/GD/YYYY/####`)
   - Frontend: Type dropdown lists built-ins + Saved Types; inline "Add type" input creates & selects a new type immediately
