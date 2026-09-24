@@ -33,6 +33,8 @@ import AdminSiteVisits from "@/pages/admin/SiteVisits";
 import AdminAttendance from "@/pages/admin/Attendance";
 import AdminLeaves from "@/pages/admin/Leaves";
 import Settings from "@/pages/admin/Settings";
+import AdminBills from "@/pages/admin/Bills";
+import AdminBillForm from "@/pages/admin/BillForm";
 
 export default function App() {
   return (
@@ -70,6 +72,9 @@ export default function App() {
               <Route path="meetings" element={<AdminMeetings />} />
               <Route path="notes" element={<AdminNotes />} />
               <Route path="legal" element={<AdminLegal />} />
+              <Route path="bills" element={<AdminBills />} />
+              <Route path="bills/new" element={<AdminBillForm />} />
+              <Route path="bills/:id/edit" element={<AdminBillForm />} />
               <Route path="permissions" element={<AdminPermissions />} />
               <Route path="whatsapp-templates" element={<WhatsAppTemplates />} />
               <Route path="users" element={<AdminUsers />} />

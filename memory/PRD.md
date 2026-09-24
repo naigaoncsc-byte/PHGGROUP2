@@ -93,6 +93,18 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
   - Property section relabelled: `Built-up Area (sq mtr)` + `Ready Reckoner Value (Rs. / sq mtr)`
   - Auto-compute: `Government value = area × RRV` (live), shown with green "auto" badge
   - New quotation PDF layout — brand-blue header band, gold accent bars, PURCHASER + SELLER blocks with `1) 2) 3)` lines, DETAILS OF PREMISES block, numbered PARTICULARS table, gold TOTAL row, DOCUMENTS REQ. block, MahaRERA subtitle. Uses Liberation Sans TTF for Unicode bullets. Same structure mirrored in DOCX.
+
+### Sep 2026 (this fork — Sale Bill / Invoice Module + Object Storage)
+- **Emergent Object Storage migration** — `shared_files` no longer written to pod disk. `_store_shared_file` uploads bytes via `_put_object` (session-scoped storage_key from `/objstore/api/v1/storage/init`, lazy + startup init, 404 → force re-init once). `GET /api/legal/shared/{token}` serves from object storage with legacy local-disk fallback. `EMERGENT_LLM_KEY` added to backend/.env.
+- **Company Settings DB** — `db.settings {_id:"company"}` with company_name, office_address, mobile, email, website, rera_number, bill_terms. Endpoints `GET/PATCH /settings/company`. Nothing hard-coded on bills — header reads from this. Frontend: `CompanySettingsCard` on `/admin/settings`.
+- **Sale Bill / Invoice module** (`bills` collection, `PH/SALE/YYYY/####` auto-number with manual override):
+  - Endpoints: `POST/GET/PATCH/DELETE /api/bills`, `GET /api/bills/{id}`, `POST /api/bills/{id}/duplicate`, `GET /api/bills/{id}/pdf`, `POST /api/bills/preview-pdf`, `POST /api/bills/{id}/share` (WhatsApp public link)
+  - Filters on list: customer, builder, project, flat, bill_no, date_from/date_to, payment_status
+  - Server-enforced auto-calc `_bill_compute`: brokerage_amt = %×agreement, final_payable = brokerage+doc+other+tax−discount, balance_amount = total−booking−down−loan, balance_due = final−received, payment_status auto (paid/partially_paid/unpaid)
+  - Professional A4 PDF `_generate_bill_pdf`: navy/gold Property Hubs header (name, Real Estate Consultant, MahaRERA, contact line from settings), BILL/INVOICE meta strip, Customer/Builder/Property/Transaction section tables, PARTICULARS charges table with gold FINAL PAYABLE row, PAYMENT details with status, triple-RERA info line, T&C block (from company settings), 3-way signature row (Customer / Company Stamp / Authorized Signatory)
+  - Frontend: `/admin/bills` (history list + filters + 7 row actions: View/Edit/Duplicate/Print/Download/WhatsApp/Delete), `/admin/bills/new` + `/admin/bills/:id/edit` (full-page form with live auto-calc fields, Preview/Save/Print/Download/WhatsApp buttons, `?view=1` read-only mode), sidebar nav "Sale Bill / Invoice" added to AdminLayout
+  - Verified: bill_no PH/SALE/2026/0001-0003, brokerage 1%×55L=55,000, final 79,900, status auto partially_paid→paid, filters, duplicate, PDF 2-page render, public share URL works without auth via object storage
+
 - Legal.jsx: Client Quotation section inside New Agreement dialog (8 fields + docs list + live total)
 - Endpoints: `POST /api/legal/quotation/preview.pdf|.docx`, `GET /api/legal/agreements/{aid}/quotation.pdf|.docx`
 - **WhatsApp share flow (Feb 22)** — Bug-fixed missing FileText/MessageCircle imports (was crashing Legal.jsx)

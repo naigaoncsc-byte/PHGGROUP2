@@ -6,6 +6,7 @@ import { Copy, Facebook, Instagram, Mail, Webhook, Check } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import ChangePasswordCard from "@/components/ChangePasswordCard";
 import SystemSettingsCard from "@/components/SystemSettingsCard";
+import CompanySettingsCard from "@/components/CompanySettingsCard";
 
 function EndpointRow({ label, path, icon: Icon, hint, testKey }) {
   const url = `${API}${path}`;
@@ -66,6 +67,8 @@ export default function Settings() {
           <div className="text-sm text-muted-foreground mt-1">Office · Vasai, Palghar</div>
         </div>
       </div>
+
+      <CompanySettingsCard />
 
       <SystemSettingsCard />
 

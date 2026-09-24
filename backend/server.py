@@ -4039,9 +4039,57 @@ async def saved_agreement_quotation_docx(aid: str, user: dict = Depends(require_
 
 
 # ---------- Legal share (WhatsApp / public download links) ----------
+# Files live in Emergent Object Storage (no pod-local disk), backed by `shared_files` mongo docs.
 SHARED_DIR = ROOT_DIR / "shared_files"
-SHARED_DIR.mkdir(exist_ok=True)
 SHARE_TTL_DAYS = 7
+
+# --- Emergent Object Storage client (session-scoped key, init once) ---
+import requests as _requests
+
+_STORAGE_BASE = (os.environ.get("INTEGRATION_PROXY_URL") or "").strip() or "https://integrations.emergentagent.com"
+_STORAGE_URL = _STORAGE_BASE.rstrip("/") + "/objstore/api/v1/storage"
+_STORAGE_APP = "hub-real-estate"
+_storage_key = None
+
+
+def _init_storage(force: bool = False) -> str:
+    global _storage_key
+    if _storage_key and not force:
+        return _storage_key
+    resp = _requests.post(f"{_STORAGE_URL}/init", json={"emergent_key": os.environ.get("EMERGENT_LLM_KEY")}, timeout=30)
+    resp.raise_for_status()
+    _storage_key = resp.json()["storage_key"]
+    return _storage_key
+
+
+def _put_object(path: str, data: bytes, content_type: str) -> dict:
+    key = _init_storage()
+    resp = _requests.put(
+        f"{_STORAGE_URL}/objects/{path}",
+        headers={"X-Storage-Key": key, "Content-Type": content_type},
+        data=data, timeout=120,
+    )
+    if resp.status_code == 404:
+        # storage key may have gone inactive mid-session — re-init once and retry
+        key = _init_storage(force=True)
+        resp = _requests.put(
+            f"{_STORAGE_URL}/objects/{path}",
+            headers={"X-Storage-Key": key, "Content-Type": content_type},
+            data=data, timeout=120,
+        )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _get_object(path: str) -> tuple:
+    key = _init_storage()
+    resp = _requests.get(f"{_STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=60)
+    if resp.status_code == 404:
+        key = _init_storage(force=True)
+        resp = _requests.get(f"{_STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=60)
+    resp.raise_for_status()
+    return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
+
 
 _KIND_MEDIA = {
     "quotation_pdf": ("application/pdf", ".pdf"),
@@ -4063,19 +4111,19 @@ def _public_base_url(request: Request) -> str:
 async def _store_shared_file(*, data: bytes, kind: str, filename_hint: str, user: dict) -> dict:
     if kind not in _KIND_MEDIA:
         raise HTTPException(400, "Invalid share kind")
-    _, ext = _KIND_MEDIA[kind]
+    media_type, ext = _KIND_MEDIA[kind]
     token = secrets.token_urlsafe(24)
     safe_hint = re.sub(r"[^A-Za-z0-9._-]+", "_", (filename_hint or "document").strip()) or "document"
-    stored_name = f"{token}{ext}"
-    path = SHARED_DIR / stored_name
-    path.write_bytes(data)
+    storage_path = f"{_STORAGE_APP}/shared/{token}{ext}"
+    result = _put_object(storage_path, data, media_type)
     now = datetime.now(timezone.utc)
     doc = {
         "token": token,
         "kind": kind,
         "filename": f"{safe_hint}{ext}",
-        "path": str(path),
-        "size": len(data),
+        "storage_path": result["path"],
+        "size": result.get("size", len(data)),
+        "is_deleted": False,
         "created_at": now,
         "expires_at": now + timedelta(days=SHARE_TTL_DAYS),
         "created_by_id": user.get("id"),
@@ -4158,18 +4206,22 @@ async def share_saved_agreement(
 async def download_shared_file(token: str):
     """Public download link — no auth. Used for WhatsApp click-to-chat share."""
     doc = await db.shared_files.find_one({"token": token})
-    if not doc:
+    if not doc or doc.get("is_deleted"):
         raise HTTPException(404, "Link expired or not found")
     exp = doc.get("expires_at")
     if exp and exp.tzinfo is None:
         exp = exp.replace(tzinfo=timezone.utc)
     if exp and exp < datetime.now(timezone.utc):
         raise HTTPException(410, "This share link has expired")
-    path = Path(doc["path"])
-    if not path.exists():
-        raise HTTPException(404, "File no longer available")
     media_type, _ = _KIND_MEDIA.get(doc.get("kind"), ("application/octet-stream", ""))
-    data = path.read_bytes()
+    if doc.get("storage_path"):
+        data, _ = _get_object(doc["storage_path"])
+    else:
+        # legacy local-disk file fallback (pre-migration shares)
+        path = Path(doc.get("path", ""))
+        if not path.exists():
+            raise HTTPException(404, "File no longer available")
+        data = path.read_bytes()
     return StreamingResponse(
         iter([data]),
         media_type=media_type,
@@ -4382,6 +4434,13 @@ async def seed_demo_properties():
 async def startup():
     await db.users.create_index("email", unique=True)
     await db.login_attempts.create_index("identifier")
+    await db.bills.create_index("bill_no", unique=True)
+    await db.bills.create_index([("bill_date", -1)])
+    await db.bills.create_index("customer_name")
+    try:
+        _init_storage()
+    except Exception as e:
+        logging.warning(f"Object storage init failed (will retry on first use): {e}")
     await db.properties.create_index("city")
     await db.properties.create_index("listing_type")
     await db.leads.create_index("stage")
@@ -5564,6 +5623,603 @@ async def update_settings(p: SettingsIn, user: dict = Depends(require_role("supe
     payload["updated_at"] = now_iso()
     await db.settings.update_one({"_id": "system"}, {"$set": payload}, upsert=True)
     return {"ok": True, **payload}
+
+
+
+# ============================================================
+# SALE BILL / INVOICE MODULE (Property Hubs → Sale Bill / Invoice)
+# ============================================================
+
+# ---------- Company profile (from Admin Company Settings — never hard-coded in bills) ----------
+class CompanyProfileIn(BaseModel):
+    company_name: Optional[str] = None
+    office_address: Optional[str] = None
+    mobile: Optional[str] = None
+    email: Optional[str] = None
+    website: Optional[str] = None
+    rera_number: Optional[str] = None
+    bill_terms: Optional[str] = None
+
+
+DEFAULT_BILL_TERMS = (
+    "1. This bill/invoice is issued towards our professional services (brokerage/documentation) for the above transaction.\n"
+    "2. Amounts once paid towards brokerage/service charges are non-refundable.\n"
+    "3. Stamp duty, registration fee and other government charges are payable by the purchaser directly.\n"
+    "4. This is a computer-generated bill and does not require a physical signature.\n"
+    "5. Subject to Palghar jurisdiction only."
+)
+
+
+async def _get_company_profile() -> dict:
+    doc = await db.settings.find_one({"_id": "company"}) or {}
+    return {
+        "company_name": doc.get("company_name") or "PROPERTY HUBS",
+        "office_address": doc.get("office_address") or COMPANY_INFO.get("address", ""),
+        "mobile": doc.get("mobile") or COMPANY_INFO.get("phone", ""),
+        "email": doc.get("email") or COMPANY_INFO.get("email", ""),
+        "website": doc.get("website") or "www.propertyhubs.in",
+        "rera_number": doc.get("rera_number") or COMPANY_INFO.get("rera", ""),
+        "bill_terms": doc.get("bill_terms") or DEFAULT_BILL_TERMS,
+    }
+
+
+@api.get("/settings/company")
+async def get_company_profile(user: dict = Depends(get_current_user)):
+    return await _get_company_profile()
+
+
+@api.patch("/settings/company")
+async def update_company_profile(p: CompanyProfileIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    payload = {k: v for k, v in p.model_dump().items() if v is not None}
+    if not payload:
+        return {"ok": True, **(await _get_company_profile())}
+    payload["updated_at"] = now_iso()
+    payload["updated_by_name"] = user.get("name") or user.get("email")
+    await db.settings.update_one({"_id": "company"}, {"$set": payload}, upsert=True)
+    return {"ok": True, **(await _get_company_profile())}
+
+
+# ---------- Bill model ----------
+class BillIn(BaseModel):
+    bill_no: Optional[str] = None  # auto-generated PH/SALE/YYYY/####; admin may override
+    bill_date: Optional[str] = None  # YYYY-MM-DD, default today
+    # Builder / Developer
+    builder_name: Optional[str] = ""
+    builder_company: Optional[str] = ""
+    project_name: Optional[str] = ""
+    builder_rera: Optional[str] = ""
+    builder_address: Optional[str] = ""
+    builder_mobile: Optional[str] = ""
+    builder_email: Optional[str] = ""
+    builder_gst: Optional[str] = ""
+    # Customer / Purchaser
+    customer_name: str
+    joint_purchaser_name: Optional[str] = ""
+    customer_mobile: Optional[str] = ""
+    customer_email: Optional[str] = ""
+    customer_address: Optional[str] = ""
+    customer_pan: Optional[str] = ""
+    # Property
+    building_wing: Optional[str] = ""
+    flat_number: Optional[str] = ""
+    floor: Optional[str] = ""
+    flat_type: Optional[str] = ""
+    carpet_area: Optional[float] = 0
+    property_address: Optional[str] = ""
+    project_rera: Optional[str] = ""
+    # Transaction
+    sale_booking_date: Optional[str] = ""
+    agreement_date: Optional[str] = ""
+    agreement_regn_number: Optional[str] = ""
+    total_agreement_value: Optional[float] = 0
+    booking_amount: Optional[float] = 0
+    down_payment: Optional[float] = 0
+    loan_amount: Optional[float] = 0
+    balance_amount: Optional[float] = 0  # auto: total - booking - down - loan
+    bank_name: Optional[str] = ""
+    # Brokerage / Service charges
+    brokerage_pct: Optional[float] = 0
+    brokerage_amount: Optional[float] = 0
+    documentation_charges: Optional[float] = 0
+    other_charges: Optional[float] = 0
+    discount: Optional[float] = 0
+    tax_gst: Optional[float] = 0
+    final_payable: Optional[float] = 0  # auto: brokerage + doc + other + tax - discount
+    # Payment
+    amount_received: Optional[float] = 0
+    payment_date: Optional[str] = ""
+    payment_mode: Optional[str] = ""  # Cash/UPI/NEFT/RTGS/Cheque/Bank Transfer
+    transaction_ref: Optional[str] = ""
+    balance_due: Optional[float] = 0  # auto: final_payable - amount_received
+    payment_status: Optional[str] = "unpaid"  # paid / partially_paid / unpaid (auto)
+    remarks: Optional[str] = ""
+    terms: Optional[str] = None  # default from company settings
+
+
+def _num(v):
+    try:
+        return float(v or 0)
+    except Exception:
+        return 0.0
+
+
+def _bill_compute(body: dict) -> dict:
+    """Server-side auto-calculations — always enforced."""
+    brokerage_pct = _num(body.get("brokerage_pct"))
+    total_val = _num(body.get("total_agreement_value"))
+    brokerage_amt = _num(body.get("brokerage_amount"))
+    if brokerage_pct > 0:
+        brokerage_amt = round(total_val * brokerage_pct / 100.0, 2)
+    doc_c = _num(body.get("documentation_charges"))
+    other_c = _num(body.get("other_charges"))
+    discount = _num(body.get("discount"))
+    tax = _num(body.get("tax_gst"))
+    final_payable = max(0.0, round(brokerage_amt + doc_c + other_c + tax - discount, 2))
+    booking = _num(body.get("booking_amount"))
+    down = _num(body.get("down_payment"))
+    loan = _num(body.get("loan_amount"))
+    balance_amount = round(total_val - booking - down - loan, 2)
+    received = _num(body.get("amount_received"))
+    balance_due = round(final_payable - received, 2)
+    if final_payable > 0:
+        if received >= final_payable:
+            status = "paid"
+        elif received > 0:
+            status = "partially_paid"
+        else:
+            status = "unpaid"
+    else:
+        status = "unpaid"
+    body.update({
+        "brokerage_amount": brokerage_amt,
+        "final_payable": final_payable,
+        "balance_amount": balance_amount,
+        "balance_due": balance_due,
+        "payment_status": status,
+    })
+    return body
+
+
+async def _next_bill_no() -> str:
+    year = datetime.now(timezone.utc).year
+    count = await db.bills.count_documents({}) + 1
+    return f"PH/SALE/{year}/{count:04d}"
+
+
+BILL_ROLES_VIEW = ("super_admin", "admin", "manager", "accountant", "legal", "document_executive")
+BILL_ROLES_EDIT = ("super_admin", "admin", "manager", "accountant")
+
+
+def _bill_out(d: dict) -> dict:
+    d["id"] = str(d.pop("_id"))
+    for k in ("created_at", "updated_at"):
+        if isinstance(d.get(k), datetime):
+            d[k] = d[k].isoformat()
+    return d
+
+
+@api.post("/bills")
+async def create_bill(payload: BillIn, user: dict = Depends(require_role(*BILL_ROLES_EDIT))):
+    body = payload.model_dump()
+    if not body.get("bill_no"):
+        body["bill_no"] = await _next_bill_no()
+    else:
+        existing = await db.bills.find_one({"bill_no": body["bill_no"]})
+        if existing:
+            raise HTTPException(400, "Bill number already exists")
+    if not body.get("bill_date"):
+        body["bill_date"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if not body.get("terms"):
+        body["terms"] = (await _get_company_profile())["bill_terms"]
+    body = _bill_compute(body)
+    now = datetime.now(timezone.utc)
+    body["created_at"] = now
+    body["updated_at"] = now
+    body["created_by_id"] = user.get("id")
+    body["created_by_name"] = user.get("name") or user.get("email")
+    res = await db.bills.insert_one(body)
+    body["id"] = str(res.inserted_id)
+    body.pop("_id", None)
+    return _bill_out({**body, "_id": res.inserted_id})
+
+
+@api.get("/bills")
+async def list_bills(
+    customer: Optional[str] = None,
+    builder: Optional[str] = None,
+    project: Optional[str] = None,
+    flat: Optional[str] = None,
+    bill_no: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    payment_status: Optional[str] = None,
+    user: dict = Depends(require_role(*BILL_ROLES_VIEW)),
+):
+    q = {}
+    if customer:
+        q["customer_name"] = {"$regex": re.escape(customer), "$options": "i"}
+    if builder:
+        q["$or"] = [
+            {"builder_name": {"$regex": re.escape(builder), "$options": "i"}},
+            {"builder_company": {"$regex": re.escape(builder), "$options": "i"}},
+        ]
+    if project:
+        q["project_name"] = {"$regex": re.escape(project), "$options": "i"}
+    if flat:
+        q["flat_number"] = {"$regex": re.escape(flat), "$options": "i"}
+    if bill_no:
+        q["bill_no"] = {"$regex": re.escape(bill_no), "$options": "i"}
+    if date_from or date_to:
+        q["bill_date"] = {}
+        if date_from:
+            q["bill_date"]["$gte"] = date_from
+        if date_to:
+            q["bill_date"]["$lte"] = date_to
+    if payment_status in ("paid", "partially_paid", "unpaid"):
+        q["payment_status"] = payment_status
+    docs = await db.bills.find(q).sort("bill_date", -1).to_list(1000)
+    return [_bill_out(d) for d in docs]
+
+
+@api.get("/bills/{bid}")
+async def get_bill(bid: str, user: dict = Depends(require_role(*BILL_ROLES_VIEW))):
+    try:
+        d = await db.bills.find_one({"_id": ObjectId(bid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not d:
+        raise HTTPException(404, "Not found")
+    return _bill_out(d)
+
+
+@api.patch("/bills/{bid}")
+async def update_bill(bid: str, payload: BillIn, user: dict = Depends(require_role(*BILL_ROLES_EDIT))):
+    try:
+        existing = await db.bills.find_one({"_id": ObjectId(bid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not existing:
+        raise HTTPException(404, "Not found")
+    body = payload.model_dump()
+    if not body.get("bill_no"):
+        body["bill_no"] = existing.get("bill_no")
+    elif body["bill_no"] != existing.get("bill_no"):
+        clash = await db.bills.find_one({"bill_no": body["bill_no"], "_id": {"$ne": ObjectId(bid)}})
+        if clash:
+            raise HTTPException(400, "Bill number already exists")
+    if not body.get("bill_date"):
+        body["bill_date"] = existing.get("bill_date")
+    if not body.get("terms"):
+        body["terms"] = existing.get("terms") or (await _get_company_profile())["bill_terms"]
+    body = _bill_compute(body)
+    body["updated_at"] = datetime.now(timezone.utc)
+    body["updated_by_id"] = user.get("id")
+    body["updated_by_name"] = user.get("name") or user.get("email")
+    await db.bills.update_one({"_id": ObjectId(bid)}, {"$set": body})
+    d = await db.bills.find_one({"_id": ObjectId(bid)})
+    return _bill_out(d)
+
+
+@api.delete("/bills/{bid}")
+async def delete_bill(bid: str, user: dict = Depends(require_role(*BILL_ROLES_EDIT))):
+    try:
+        r = await db.bills.delete_one({"_id": ObjectId(bid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if r.deleted_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+@api.post("/bills/{bid}/duplicate")
+async def duplicate_bill(bid: str, user: dict = Depends(require_role(*BILL_ROLES_EDIT))):
+    try:
+        d = await db.bills.find_one({"_id": ObjectId(bid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not d:
+        raise HTTPException(404, "Not found")
+    d.pop("_id", None)
+    d["bill_no"] = await _next_bill_no()
+    d["bill_date"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    now = datetime.now(timezone.utc)
+    d["created_at"] = now
+    d["updated_at"] = now
+    d["created_by_id"] = user.get("id")
+    d["created_by_name"] = user.get("name") or user.get("email")
+    d["duplicated_from"] = bid
+    res = await db.bills.insert_one(d)
+    d["_id"] = res.inserted_id
+    return _bill_out(d)
+
+
+# ---------- Bill PDF (A4 professional) ----------
+def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+    from reportlab.lib.units import mm
+    from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    _F = "PHG"
+    _FB = "PHG-Bold"
+    try:
+        pdfmetrics.getFont(_F)
+    except Exception:
+        try:
+            pdfmetrics.registerFont(TTFont(_F, "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"))
+            pdfmetrics.registerFont(TTFont(_FB, "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"))
+        except Exception:
+            _F = "Helvetica"; _FB = "Helvetica-Bold"
+
+    NAVY = colors.HexColor("#0F4C81")
+    GOLD = colors.HexColor("#D4AF37")
+    SOFT = colors.HexColor("#F5F9FC")
+    LINE = colors.HexColor("#CBD8E4")
+    DARK = colors.HexColor("#0f172a")
+    GREY = colors.HexColor("#64748b")
+
+    stream = io.BytesIO()
+    doc = SimpleDocTemplate(stream, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=10*mm, bottomMargin=10*mm)
+    styles = getSampleStyleSheet()
+
+    co_name = ParagraphStyle("cn", parent=styles["Normal"], fontName=_FB, fontSize=20, textColor=colors.white, alignment=TA_CENTER, leading=23)
+    co_sub = ParagraphStyle("cs", parent=styles["Normal"], fontName=_F, fontSize=9.5, textColor=GOLD, alignment=TA_CENTER, leading=12)
+    co_small = ParagraphStyle("csm", parent=styles["Normal"], fontName=_F, fontSize=8, textColor=colors.white, alignment=TA_CENTER, leading=10)
+    bill_title = ParagraphStyle("bt", parent=styles["Normal"], fontName=_FB, fontSize=15, textColor=NAVY, alignment=TA_CENTER, leading=18)
+    lbl = ParagraphStyle("l", parent=styles["Normal"], fontName=_FB, fontSize=9, textColor=NAVY, leading=11)
+    val = ParagraphStyle("v", parent=styles["Normal"], fontName=_F, fontSize=9, textColor=DARK, leading=11)
+    sect = ParagraphStyle("s", parent=styles["Normal"], fontName=_FB, fontSize=9, textColor=colors.white, leading=11)
+    small_g = ParagraphStyle("sg", parent=styles["Normal"], fontName=_F, fontSize=8, textColor=GREY, leading=10)
+    term = ParagraphStyle("t", parent=styles["Normal"], fontName=_F, fontSize=8.5, textColor=DARK, leading=12)
+
+    def fmt_inr(v):
+        try:
+            return f"Rs. {float(v or 0):,.2f}"
+        except Exception:
+            return "Rs. 0.00"
+
+    # ---------- HEADER ----------
+    hdr = Table([
+        [Paragraph(company.get("company_name", "PROPERTY HUBS"), co_name)],
+        [Paragraph("Real Estate Consultant", co_sub)],
+        [Paragraph(f"MahaRERA Registration Number: {company.get('rera_number', '')}", co_small)],
+        [Paragraph(f"{company.get('office_address', '')}  ·  Mob: {company.get('mobile', '')}  ·  {company.get('email', '')}  ·  {company.get('website', '')}", co_small)],
+    ], colWidths=[182*mm])
+    hdr.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), NAVY),
+        ("TOPPADDING", (0, 0), (-1, 0), 10),
+        ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
+        ("LINEABOVE", (0, 0), (-1, 0), 3, GOLD),
+        ("LINEBELOW", (0, -1), (-1, -1), 3, GOLD),
+    ]))
+
+    # ---------- BILL / INVOICE TITLE + META ----------
+    meta = Table([[
+        Paragraph("<b>BILL / INVOICE</b>", bill_title),
+        Paragraph(f"<b>Invoice No:</b> {bill.get('bill_no', '')}", val),
+        Paragraph(f"<b>Invoice Date:</b> {bill.get('bill_date', '')}", val),
+    ]], colWidths=[82*mm, 55*mm, 45*mm])
+    meta.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), SOFT),
+        ("BOX", (0, 0), (-1, -1), 0.8, NAVY),
+        ("INNERGRID", (0, 0), (-1, -1), 0.4, LINE),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+    ]))
+
+    def section_table(title, rows, widths=(45*mm, 45.5*mm, 45*mm, 46.5*mm)):
+        """rows = list of 2-tuples or 4-tuples (label, value) pairs."""
+        data = [[Paragraph(f"<b>{title}</b>", sect), "", "", ""]]
+        for r in rows:
+            if len(r) == 2:
+                data.append([Paragraph(f"<b>{r[0]}</b>", lbl), Paragraph(str(r[1] or "—"), val), "", ""])
+            else:
+                data.append([
+                    Paragraph(f"<b>{r[0]}</b>", lbl), Paragraph(str(r[1] or "—"), val),
+                    Paragraph(f"<b>{r[2]}</b>", lbl), Paragraph(str(r[3] or "—"), val),
+                ])
+        t = Table(data, colWidths=list(widths))
+        st = [
+            ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+            ("SPAN", (0, 0), (-1, 0)),
+            ("GRID", (0, 1), (-1, -1), 0.4, LINE),
+            ("BOX", (0, 0), (-1, -1), 0.8, NAVY),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ]
+        # merge for 2-tuple rows
+        for i, r in enumerate(rows, start=1):
+            if len(r) == 2:
+                st.append(("SPAN", (1, i), (3, i)))
+        t.setStyle(TableStyle(st))
+        return t
+
+    cust_tbl = section_table("CUSTOMER / PURCHASER DETAILS", [
+        ("Customer Name", bill.get("customer_name"), "Joint Purchaser", bill.get("joint_purchaser_name")),
+        ("Mobile", bill.get("customer_mobile"), "Email", bill.get("customer_email")),
+        ("PAN", bill.get("customer_pan"), "Address", bill.get("customer_address")),
+    ])
+
+    build_tbl = section_table("BUILDER / DEVELOPER DETAILS", [
+        ("Builder Name", bill.get("builder_name"), "Company", bill.get("builder_company")),
+        ("Project Name", bill.get("project_name"), "Builder RERA", bill.get("builder_rera")),
+        ("Mobile", bill.get("builder_mobile"), "Email", bill.get("builder_email")),
+        ("GST No.", bill.get("builder_gst"), "Office Address", bill.get("builder_address")),
+    ])
+
+    prop_tbl = section_table("PROPERTY DETAILS", [
+        ("Project", bill.get("project_name"), "Building / Wing", bill.get("building_wing")),
+        ("Flat Number", bill.get("flat_number"), "Floor", bill.get("floor")),
+        ("Flat Type", bill.get("flat_type"), "Carpet Area", f"{_num(bill.get('carpet_area')):g} sq. mtr" if _num(bill.get("carpet_area")) else "—"),
+        ("Agreement Value", f"{fmt_inr(bill.get('total_agreement_value'))}", "Project RERA", bill.get("project_rera")),
+        ("Property Address", bill.get("property_address")),
+    ])
+
+    txn_tbl = section_table("TRANSACTION DETAILS", [
+        ("Sale / Booking Date", bill.get("sale_booking_date"), "Agreement Date", bill.get("agreement_date")),
+        ("Agreement Regn. No.", bill.get("agreement_regn_number"), "Bank / Loan Provider", bill.get("bank_name")),
+        ("Total Agreement Value", f"{fmt_inr(bill.get('total_agreement_value'))}", "Booking Amount", f"{fmt_inr(bill.get('booking_amount'))}"),
+        ("Down Payment", f"{fmt_inr(bill.get('down_payment'))}", "Loan Amount", f"{fmt_inr(bill.get('loan_amount'))}"),
+        ("Balance (Agreement)", f"{fmt_inr(bill.get('balance_amount'))}", "", ""),
+    ])
+
+    # ---------- CHARGES SUMMARY ----------
+    charges_rows = [["PARTICULARS", "AMOUNT (Rs.)"]]
+    if _num(bill.get("brokerage_pct")):
+        charges_rows.append([f"Brokerage ({bill.get('brokerage_pct'):g}% of agreement value)", fmt_inr(bill.get("brokerage_amount"))])
+    else:
+        charges_rows.append(["Brokerage / Service Charges", fmt_inr(bill.get("brokerage_amount"))])
+    charges_rows.append(["Documentation Charges", fmt_inr(bill.get("documentation_charges"))])
+    charges_rows.append(["Other Charges", fmt_inr(bill.get("other_charges"))])
+    charges_rows.append(["Tax / GST", fmt_inr(bill.get("tax_gst"))])
+    charges_rows.append(["Discount", f"- {fmt_inr(bill.get('discount'))}"])
+    charges_rows.append(["FINAL PAYABLE AMOUNT", fmt_inr(bill.get("final_payable"))])
+    ch_tbl = Table(charges_rows, colWidths=[122*mm, 60*mm])
+    ch_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), _FB),
+        ("FONTNAME", (0, 1), (-1, -2), _F),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+        ("GRID", (0, 0), (-1, -1), 0.4, LINE),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, SOFT]),
+        ("BACKGROUND", (0, -1), (-1, -1), GOLD),
+        ("FONTNAME", (0, -1), (-1, -1), _FB),
+        ("TEXTCOLOR", (0, -1), (-1, -1), NAVY),
+        ("FONTSIZE", (0, -1), (-1, -1), 11),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+    ]))
+
+    # ---------- PAYMENT ----------
+    pay_status_lbl = {"paid": "PAID", "partially_paid": "PARTIALLY PAID", "unpaid": "UNPAID"}.get(bill.get("payment_status"), "UNPAID")
+    pay_tbl = section_table("PAYMENT DETAILS", [
+        ("Amount Received", f"{fmt_inr(bill.get('amount_received'))}", "Payment Date", bill.get("payment_date")),
+        ("Payment Mode", bill.get("payment_mode"), "Transaction / UTR / Cheque No.", bill.get("transaction_ref")),
+        ("Balance Due", f"{fmt_inr(bill.get('balance_due'))}", "Payment Status", pay_status_lbl),
+    ])
+
+    # ---------- RERA INFO ----------
+    rera_tbl = Table([[Paragraph(
+        f"<b>MahaRERA Reg. No.:</b> {company.get('rera_number', '')}    |    "
+        f"<b>Project RERA No.:</b> {bill.get('project_rera') or '—'}    |    "
+        f"<b>Builder RERA No.:</b> {bill.get('builder_rera') or '—'}", val)]], colWidths=[182*mm])
+    rera_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), SOFT),
+        ("BOX", (0, 0), (-1, -1), 0.6, NAVY),
+        ("TOPPADDING", (0, 0), (-1, -1), 7),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+    ]))
+
+    # ---------- TERMS ----------
+    terms_lines = [ln.strip() for ln in (bill.get("terms") or "").split("\n") if ln.strip()]
+    terms_tbl = Table([
+        [Paragraph("<b>TERMS & CONDITIONS</b>", sect)],
+        [Paragraph("<br/>".join(terms_lines) or "—", term)],
+    ], colWidths=[182*mm])
+    terms_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (0, 0), NAVY),
+        ("BACKGROUND", (0, 1), (0, 1), colors.white),
+        ("BOX", (0, 0), (-1, -1), 0.6, NAVY),
+        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+    ]))
+
+    # ---------- SIGNATURE ----------
+    sig_tbl = Table([[
+        Paragraph("<b>Customer Signature</b><br/><br/><br/>___________________<br/>" + (bill.get("customer_name") or ""), small_g),
+        Paragraph("<b>Company Stamp</b><br/><br/><br/>", small_g),
+        Paragraph("<b>Authorized Signatory</b><br/><br/><br/>___________________<br/>For " + company.get("company_name", "PROPERTY HUBS"), small_g),
+    ]], colWidths=[60.6*mm, 60.6*mm, 60.6*mm])
+    sig_tbl.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+        ("ALIGN", (1, 0), (1, 0), "CENTER"),
+        ("TOPPADDING", (0, 0), (-1, -1), 14),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+    ]))
+
+    elements = [
+        hdr, Spacer(1, 6),
+        meta, Spacer(1, 6),
+        cust_tbl, Spacer(1, 6),
+        build_tbl, Spacer(1, 6),
+        prop_tbl, Spacer(1, 6),
+        txn_tbl, Spacer(1, 8),
+        ch_tbl, Spacer(1, 8),
+        pay_tbl, Spacer(1, 6),
+        rera_tbl, Spacer(1, 8),
+        terms_tbl, Spacer(1, 10),
+        sig_tbl,
+    ]
+    doc.build(elements)
+    stream.seek(0)
+    return stream.getvalue()
+
+
+@api.get("/bills/{bid}/pdf")
+async def download_bill_pdf(bid: str, user: dict = Depends(require_role(*BILL_ROLES_VIEW))):
+    try:
+        d = await db.bills.find_one({"_id": ObjectId(bid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not d:
+        raise HTTPException(404, "Not found")
+    company = await _get_company_profile()
+    pdf = _generate_bill_pdf(d, company)
+    filename = f"bill_{(d.get('bill_no') or bid).replace('/', '_')}.pdf"
+    return StreamingResponse(iter([pdf]), media_type="application/pdf",
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@api.post("/bills/preview-pdf")
+async def preview_bill_pdf(payload: BillIn, user: dict = Depends(require_role(*BILL_ROLES_EDIT))):
+    body = _bill_compute(payload.model_dump())
+    if not body.get("bill_no"):
+        body["bill_no"] = "PH/SALE/XXXX/DRAFT"
+    company = await _get_company_profile()
+    pdf = _generate_bill_pdf(body, company)
+    return StreamingResponse(iter([pdf]), media_type="application/pdf",
+                             headers={"Content-Disposition": 'inline; filename="bill_preview.pdf"'})
+
+
+class BillShareIn(BaseModel):
+    kind: Literal["bill_pdf"] = "bill_pdf"
+
+
+@api.post("/bills/{bid}/share")
+async def share_bill(bid: str, payload: BillShareIn, request: Request,
+                     user: dict = Depends(require_role(*BILL_ROLES_EDIT))):
+    try:
+        d = await db.bills.find_one({"_id": ObjectId(bid)})
+    except Exception:
+        raise HTTPException(404, "Not found")
+    if not d:
+        raise HTTPException(404, "Not found")
+    company = await _get_company_profile()
+    data = _generate_bill_pdf(d, company)
+    hint = f"bill_{(d.get('bill_no') or bid).replace('/', '_')}"
+    stored = await _store_shared_file(data=data, kind="quotation_pdf", filename_hint=hint, user=user)
+    base = _public_base_url(request)
+    return {
+        "share_url": f"{base}/api/legal/shared/{stored['token']}",
+        "token": stored["token"],
+        "filename": stored["filename"],
+        "expires_at": stored["expires_at"].isoformat(),
+    }
 
 
 
