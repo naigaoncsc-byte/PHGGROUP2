@@ -6223,6 +6223,470 @@ async def share_bill(bid: str, payload: BillShareIn, request: Request,
 
 
 
+# ============================================================
+# DYNAMIC WEBSITE MODULES (Branches, Flats, Services, Documents, Site Content)
+# All admin routes RBAC gated; public read endpoints open.
+# ============================================================
+
+WEBSITE_ROLES_EDIT = ("super_admin", "admin", "manager")
+
+# ---- Utility: strip Mongo _id and normalise ----
+def _wdoc(d: dict) -> dict:
+    if not d:
+        return d
+    d["id"] = str(d.pop("_id"))
+    return d
+
+
+def _parse_object_id(v: str):
+    try:
+        return ObjectId(v)
+    except Exception:
+        raise HTTPException(400, "Invalid id")
+
+
+# ---------- BRANCHES / OFFICES ----------
+class BranchIn(BaseModel):
+    name: str
+    branch_code: Optional[str] = ""
+    address_line1: Optional[str] = ""
+    address_line2: Optional[str] = ""
+    city: Optional[str] = ""
+    state: Optional[str] = ""
+    pincode: Optional[str] = ""
+    phone: Optional[str] = ""
+    email: Optional[str] = ""
+    map_link: Optional[str] = ""
+    manager_name: Optional[str] = ""
+    is_head_office: Optional[bool] = False
+    is_active: Optional[bool] = True
+    display_order: Optional[int] = 0
+
+
+@api.get("/website/branches")
+async def list_branches(active_only: bool = False, user: dict = Depends(get_current_user)):
+    q = {"is_active": True} if active_only else {}
+    cur = db.website_branches.find(q).sort([("display_order", 1), ("created_at", -1)])
+    return [_wdoc(d) async for d in cur]
+
+
+@api.get("/website/branches/{bid}")
+async def get_branch(bid: str, user: dict = Depends(get_current_user)):
+    d = await db.website_branches.find_one({"_id": _parse_object_id(bid)})
+    if not d:
+        raise HTTPException(404, "Not found")
+    return _wdoc(d)
+
+
+@api.post("/website/branches")
+async def create_branch(p: BranchIn, user: dict = Depends(require_role(*WEBSITE_ROLES_EDIT))):
+    doc = p.model_dump()
+    doc["created_at"] = now_iso()
+    doc["updated_at"] = now_iso()
+    doc["created_by"] = user.get("name") or user.get("email")
+    r = await db.website_branches.insert_one(doc)
+    return _wdoc(await db.website_branches.find_one({"_id": r.inserted_id}))
+
+
+@api.patch("/website/branches/{bid}")
+async def update_branch(bid: str, p: BranchIn, user: dict = Depends(require_role(*WEBSITE_ROLES_EDIT))):
+    oid = _parse_object_id(bid)
+    doc = p.model_dump()
+    doc["updated_at"] = now_iso()
+    r = await db.website_branches.update_one({"_id": oid}, {"$set": doc})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return _wdoc(await db.website_branches.find_one({"_id": oid}))
+
+
+@api.delete("/website/branches/{bid}")
+async def delete_branch(bid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    await db.website_branches.delete_one({"_id": _parse_object_id(bid)})
+    return {"ok": True}
+
+
+# ---------- FLATS (new module, base64 images) ----------
+FLAT_STATUSES = ("available", "sold", "reserved", "coming_soon")
+
+
+class FlatIn(BaseModel):
+    title: str
+    subtitle: Optional[str] = ""
+    project_name: Optional[str] = ""
+    builder_name: Optional[str] = ""
+    location: Optional[str] = ""
+    city: Optional[str] = ""
+    address: Optional[str] = ""
+    map_link: Optional[str] = ""
+    price: Optional[float] = 0
+    price_label: Optional[str] = ""  # e.g. "Starting at" / "All-inclusive"
+    bhk: Optional[str] = ""  # "2 BHK"
+    carpet_area: Optional[float] = 0
+    built_up_area: Optional[float] = 0
+    floor: Optional[str] = ""
+    facing: Optional[str] = ""
+    furnishing: Optional[str] = ""  # unfurnished / semi / full
+    listing_type: Optional[str] = "sale"  # sale/rent
+    status: Optional[str] = "available"
+    rera_number: Optional[str] = ""
+    possession: Optional[str] = ""
+    description: Optional[str] = ""
+    amenities: Optional[List[str]] = []
+    highlights: Optional[List[str]] = []
+    images: Optional[List[str]] = []  # base64 data URIs
+    is_featured: Optional[bool] = False
+    is_active: Optional[bool] = True
+    display_order: Optional[int] = 0
+
+
+MAX_FLAT_IMAGE_BYTES = 1_400_000  # ~1 MB raw ≈ 1.36 MB base64
+MAX_FLAT_IMAGES = 12
+
+
+def _validate_flat_images(images: Optional[List[str]]):
+    if not images:
+        return []
+    if len(images) > MAX_FLAT_IMAGES:
+        raise HTTPException(400, f"Maximum {MAX_FLAT_IMAGES} images allowed per flat")
+    for idx, im in enumerate(images):
+        if not isinstance(im, str) or not im.strip():
+            raise HTTPException(400, f"Image {idx+1} invalid")
+        if len(im) > MAX_FLAT_IMAGE_BYTES:
+            raise HTTPException(400, f"Image {idx+1} exceeds 1 MB limit")
+    return images
+
+
+@api.get("/website/flats")
+async def list_flats(
+    featured: Optional[bool] = None,
+    status: Optional[str] = None,
+    listing_type: Optional[str] = None,
+    active_only: bool = False,
+    limit: int = 100,
+    user: dict = Depends(get_current_user),
+):
+    q: dict = {}
+    if active_only:
+        q["is_active"] = True
+    if featured is not None:
+        q["is_featured"] = featured
+    if status:
+        q["status"] = status
+    if listing_type:
+        q["listing_type"] = listing_type
+    cur = db.website_flats.find(q).sort([("is_featured", -1), ("display_order", 1), ("created_at", -1)]).limit(max(1, min(200, limit)))
+    return [_wdoc(d) async for d in cur]
+
+
+@api.get("/website/flats/{fid}")
+async def get_flat(fid: str, user: dict = Depends(get_current_user)):
+    d = await db.website_flats.find_one({"_id": _parse_object_id(fid)})
+    if not d:
+        raise HTTPException(404, "Not found")
+    return _wdoc(d)
+
+
+@api.post("/website/flats")
+async def create_flat(p: FlatIn, user: dict = Depends(require_role(*WEBSITE_ROLES_EDIT, "sales_executive"))):
+    if p.status and p.status not in FLAT_STATUSES:
+        raise HTTPException(400, f"status must be one of {FLAT_STATUSES}")
+    _validate_flat_images(p.images)
+    doc = p.model_dump()
+    doc["created_at"] = now_iso()
+    doc["updated_at"] = now_iso()
+    doc["created_by"] = user.get("name") or user.get("email")
+    r = await db.website_flats.insert_one(doc)
+    return _wdoc(await db.website_flats.find_one({"_id": r.inserted_id}))
+
+
+@api.patch("/website/flats/{fid}")
+async def update_flat(fid: str, p: FlatIn, user: dict = Depends(require_role(*WEBSITE_ROLES_EDIT, "sales_executive"))):
+    if p.status and p.status not in FLAT_STATUSES:
+        raise HTTPException(400, f"status must be one of {FLAT_STATUSES}")
+    _validate_flat_images(p.images)
+    oid = _parse_object_id(fid)
+    doc = p.model_dump()
+    doc["updated_at"] = now_iso()
+    r = await db.website_flats.update_one({"_id": oid}, {"$set": doc})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return _wdoc(await db.website_flats.find_one({"_id": oid}))
+
+
+@api.delete("/website/flats/{fid}")
+async def delete_flat(fid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    await db.website_flats.delete_one({"_id": _parse_object_id(fid)})
+    return {"ok": True}
+
+
+# ---------- SERVICES ----------
+class ServiceIn(BaseModel):
+    title: str
+    short_description: Optional[str] = ""
+    long_description: Optional[str] = ""
+    icon: Optional[str] = ""  # lucide icon name (frontend maps)
+    category: Optional[str] = ""  # e.g. Legal, Loan, Advisory
+    price_note: Optional[str] = ""
+    is_active: Optional[bool] = True
+    display_order: Optional[int] = 0
+
+
+@api.get("/website/services")
+async def list_services(active_only: bool = False, category: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q: dict = {}
+    if active_only:
+        q["is_active"] = True
+    if category:
+        q["category"] = category
+    cur = db.website_services.find(q).sort([("display_order", 1), ("created_at", -1)])
+    return [_wdoc(d) async for d in cur]
+
+
+@api.post("/website/services")
+async def create_service(p: ServiceIn, user: dict = Depends(require_role(*WEBSITE_ROLES_EDIT))):
+    doc = p.model_dump()
+    doc["created_at"] = now_iso()
+    doc["updated_at"] = now_iso()
+    r = await db.website_services.insert_one(doc)
+    return _wdoc(await db.website_services.find_one({"_id": r.inserted_id}))
+
+
+@api.patch("/website/services/{sid}")
+async def update_service(sid: str, p: ServiceIn, user: dict = Depends(require_role(*WEBSITE_ROLES_EDIT))):
+    oid = _parse_object_id(sid)
+    doc = p.model_dump()
+    doc["updated_at"] = now_iso()
+    r = await db.website_services.update_one({"_id": oid}, {"$set": doc})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return _wdoc(await db.website_services.find_one({"_id": oid}))
+
+
+@api.delete("/website/services/{sid}")
+async def delete_service(sid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    await db.website_services.delete_one({"_id": _parse_object_id(sid)})
+    return {"ok": True}
+
+
+# ---------- REQUIRED DOCUMENTS ----------
+class RequiredDocIn(BaseModel):
+    title: str
+    description: Optional[str] = ""
+    category: Optional[str] = ""  # Home Loan / Registration / KYC / Agreement etc.
+    items: Optional[List[str]] = []  # checklist items
+    is_active: Optional[bool] = True
+    display_order: Optional[int] = 0
+
+
+@api.get("/website/documents")
+async def list_documents(active_only: bool = False, category: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q: dict = {}
+    if active_only:
+        q["is_active"] = True
+    if category:
+        q["category"] = category
+    cur = db.website_documents.find(q).sort([("display_order", 1), ("created_at", -1)])
+    return [_wdoc(d) async for d in cur]
+
+
+@api.post("/website/documents")
+async def create_document(p: RequiredDocIn, user: dict = Depends(require_role(*WEBSITE_ROLES_EDIT, "legal", "document_executive"))):
+    doc = p.model_dump()
+    doc["created_at"] = now_iso()
+    doc["updated_at"] = now_iso()
+    r = await db.website_documents.insert_one(doc)
+    return _wdoc(await db.website_documents.find_one({"_id": r.inserted_id}))
+
+
+@api.patch("/website/documents/{did}")
+async def update_document(did: str, p: RequiredDocIn, user: dict = Depends(require_role(*WEBSITE_ROLES_EDIT, "legal", "document_executive"))):
+    oid = _parse_object_id(did)
+    doc = p.model_dump()
+    doc["updated_at"] = now_iso()
+    r = await db.website_documents.update_one({"_id": oid}, {"$set": doc})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Not found")
+    return _wdoc(await db.website_documents.find_one({"_id": oid}))
+
+
+@api.delete("/website/documents/{did}")
+async def delete_document(did: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    await db.website_documents.delete_one({"_id": _parse_object_id(did)})
+    return {"ok": True}
+
+
+# ---------- SITE CONTENT (hero, about, contact strip, socials) ----------
+DEFAULT_SITE_CONTENT = {
+    "hero_eyebrow": "Est. 2012 · India's Trusted Property Advisor",
+    "hero_title_line1": "Where addresses",
+    "hero_title_line2": "become signatures.",
+    "hero_subtitle": "A boutique brokerage curating the finest homes, commercial spaces and land parcels — matched with an end-to-end concierge for buyers, sellers and investors.",
+    "hero_image_url": "https://images.unsplash.com/photo-1534655610770-dd69616f05ff?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwzfHxsdXh1cnklMjBoaWdocmlzZSUyMGFwYXJ0bWVudCUyMGJ1aWxkaW5nJTIwZXh0ZXJpb3J8ZW58MHx8fHwxNzgxODU2NzQ4fDA&ixlib=rb-4.1.0&q=85",
+    "stats": [
+        {"value": "1.2k+", "label": "Homes Sold"},
+        {"value": "₹8,400 Cr", "label": "Transactions"},
+        {"value": "12", "label": "Branches"},
+        {"value": "96%", "label": "Client Retention"},
+    ],
+    "about_title": "A single, seamless bridge between you and your next address.",
+    "about_body": "Property Hubs Group is a boutique real-estate advisory built on integrity, curation and end-to-end service. From first enquiry to registration, we stay.",
+    "featured_title": "Featured Signatures",
+    "featured_subtitle": "A curated collection of homes we're proud to represent.",
+    "services_title": "Our Services",
+    "services_subtitle": "Every step of the property journey — handled.",
+    "branches_title": "Visit a Branch",
+    "branches_subtitle": "Walk in, we're happy to help.",
+    "documents_title": "Documents You'll Need",
+    "documents_subtitle": "A quick reference for common property transactions.",
+    "cta_title": "List your property with the advisors India's most discerning owners trust.",
+    "cta_body": "Get a valuation report, marketing plan and buyer shortlist within 48 hours — with zero listing fees.",
+    "contact_phone": "",
+    "contact_email": "",
+    "contact_address": "",
+    "whatsapp_number": "",
+    "instagram_url": "",
+    "facebook_url": "",
+    "youtube_url": "",
+    "linkedin_url": "",
+}
+
+
+class SiteContentIn(BaseModel):
+    hero_eyebrow: Optional[str] = None
+    hero_title_line1: Optional[str] = None
+    hero_title_line2: Optional[str] = None
+    hero_subtitle: Optional[str] = None
+    hero_image_url: Optional[str] = None
+    stats: Optional[List[dict]] = None
+    about_title: Optional[str] = None
+    about_body: Optional[str] = None
+    featured_title: Optional[str] = None
+    featured_subtitle: Optional[str] = None
+    services_title: Optional[str] = None
+    services_subtitle: Optional[str] = None
+    branches_title: Optional[str] = None
+    branches_subtitle: Optional[str] = None
+    documents_title: Optional[str] = None
+    documents_subtitle: Optional[str] = None
+    cta_title: Optional[str] = None
+    cta_body: Optional[str] = None
+    contact_phone: Optional[str] = None
+    contact_email: Optional[str] = None
+    contact_address: Optional[str] = None
+    whatsapp_number: Optional[str] = None
+    instagram_url: Optional[str] = None
+    facebook_url: Optional[str] = None
+    youtube_url: Optional[str] = None
+    linkedin_url: Optional[str] = None
+
+
+async def _get_site_content() -> dict:
+    doc = await db.settings.find_one({"_id": "site_content"}) or {}
+    out = {**DEFAULT_SITE_CONTENT}
+    for k, v in (doc or {}).items():
+        if k in ("_id", "updated_at", "updated_by"):
+            continue
+        if v is not None:
+            out[k] = v
+    return out
+
+
+@api.get("/settings/site")
+async def get_site_content_endpoint(user: dict = Depends(get_current_user)):
+    return await _get_site_content()
+
+
+@api.patch("/settings/site")
+async def update_site_content(p: SiteContentIn, user: dict = Depends(require_role(*WEBSITE_ROLES_EDIT))):
+    payload = {k: v for k, v in p.model_dump().items() if v is not None}
+    if not payload:
+        return await _get_site_content()
+    payload["updated_at"] = now_iso()
+    payload["updated_by"] = user.get("name") or user.get("email")
+    await db.settings.update_one({"_id": "site_content"}, {"$set": payload}, upsert=True)
+    return await _get_site_content()
+
+
+# ---------- PUBLIC (unauthenticated) endpoints for the website ----------
+@api.get("/public/site")
+async def public_site_content():
+    return await _get_site_content()
+
+
+@api.get("/public/branches")
+async def public_branches():
+    cur = db.website_branches.find({"is_active": True}).sort([("display_order", 1), ("created_at", -1)])
+    return [_wdoc(d) async for d in cur]
+
+
+@api.get("/public/services")
+async def public_services():
+    cur = db.website_services.find({"is_active": True}).sort([("display_order", 1), ("created_at", -1)])
+    return [_wdoc(d) async for d in cur]
+
+
+@api.get("/public/documents")
+async def public_documents():
+    cur = db.website_documents.find({"is_active": True}).sort([("display_order", 1), ("created_at", -1)])
+    return [_wdoc(d) async for d in cur]
+
+
+@api.get("/public/flats")
+async def public_flats(featured: Optional[bool] = None, listing_type: Optional[str] = None, limit: int = 24):
+    q: dict = {"is_active": True}
+    if featured is not None:
+        q["is_featured"] = featured
+    if listing_type:
+        q["listing_type"] = listing_type
+    cur = db.website_flats.find(q).sort([("is_featured", -1), ("display_order", 1), ("created_at", -1)]).limit(max(1, min(60, limit)))
+    return [_wdoc(d) async for d in cur]
+
+
+@api.get("/public/flats/{fid}")
+async def public_flat_detail(fid: str):
+    d = await db.website_flats.find_one({"_id": _parse_object_id(fid), "is_active": True})
+    if not d:
+        raise HTTPException(404, "Not found")
+    return _wdoc(d)
+
+
+@api.get("/public/homepage")
+async def public_homepage():
+    """Bundle endpoint powering the redesigned homepage."""
+    site = await _get_site_content()
+
+    # Featured first, then fill with latest available (up to 6 total)
+    feat_cur = db.website_flats.find({"is_active": True, "is_featured": True}).sort([("display_order", 1), ("created_at", -1)]).limit(6)
+    featured = [_wdoc(d) async for d in feat_cur]
+    if len(featured) < 6:
+        seen = {f["id"] for f in featured}
+        fill_cur = db.website_flats.find({"is_active": True, "status": {"$ne": "sold"}}).sort([("created_at", -1)]).limit(12)
+        async for d in fill_cur:
+            wd = _wdoc(d)
+            if wd["id"] in seen:
+                continue
+            featured.append(wd)
+            if len(featured) >= 6:
+                break
+
+    services_cur = db.website_services.find({"is_active": True}).sort([("display_order", 1), ("created_at", -1)]).limit(9)
+    services = [_wdoc(d) async for d in services_cur]
+
+    branches_cur = db.website_branches.find({"is_active": True}).sort([("is_head_office", -1), ("display_order", 1)]).limit(12)
+    branches = [_wdoc(d) async for d in branches_cur]
+
+    documents_cur = db.website_documents.find({"is_active": True}).sort([("display_order", 1), ("created_at", -1)]).limit(8)
+    documents = [_wdoc(d) async for d in documents_cur]
+
+    return {
+        "site": site,
+        "featured_flats": featured,
+        "services": services,
+        "branches": branches,
+        "documents": documents,
+    }
+
+
 @app.on_event("shutdown")
 async def shutdown():
     client.close()
