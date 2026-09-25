@@ -117,6 +117,11 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
   - Click → generates share link, opens `wa.me/91<num>?text=<message with link>` in new tab
   - Verified end-to-end via curl: PDF 3045B, DOCX 37KB, agreement PDF 6037B, public link works without cookie
 
+### Sep 2026 (Dynamic Public Website & Admin Control Modules)
+- Backend CRUD: `/api/website/branches|flats|services|documents`, `GET/PATCH /api/settings/site`, unified `GET /api/public/homepage`. Flats store Base64 images in Mongo (user request, 1 MB × 12).
+- Frontend: `/admin/website` (5 tabs: Branches, Flats, Services, Required Docs, Site Content); `Home.jsx` redesigned (Light Pink + Orange brand theme, featured-first flats then latest). Tested 17/17 (iteration_18.json).
+- **Bug fix**: `PropertyCard` was dropped from redesigned `Home.jsx` → build error in `PropertyList.jsx` (/buy, /rent, /commercial). Extracted to `/app/frontend/src/components/PropertyCard.jsx`; import updated. Verified /buy renders 9 cards.
+
 ## Personas
 1. Super Admin — branches, users, permissions, backups
 2. Sales Executive — leads pipeline, assigned properties
@@ -126,9 +131,9 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 ## Prioritized Backlog
 
 ### P0 (next iteration)
+- **Refactor `server.py` (>6,200 lines) into `routes/`** — CRITICAL, must precede any new feature
 - **Chat / Internal messaging** (image-approved feature; user explicitly next in queue)
 - Property image upload via Emergent object storage
-- Refactor `server.py` (2,780 lines) into `routes/` before Finance/Chat drops in
 
 ### P1
 - Finance module: Payments, Receipts, Expenses, Commission, GST, Invoices, Salary

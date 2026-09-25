@@ -1,0 +1,49 @@
+{
+  "summary": "Backend Dynamic Website Modules (Branches / Flats / Services / Documents / Site Content / Public homepage bundle) verified end-to-end via pytest (17/17 passed). Admin UI at /admin/website loads with all 5 tabs, and CRUD flows for Branches (create/edit/delete), Flats (create with featured toggle, FEATURED badge visible), Services (create), Documents (create with checklist items), and Site Content persistence (edit + reload + verify) all work correctly. Public homepage GET /api/public/homepage returns correct payload but the /public/homepage React page does NOT render Featured Flats / Services / Documents / Branches sections in the browser because the app has a frontend compile error caused by PropertyList.jsx importing 'PropertyCard' from Home.jsx which the redesigned Home.jsx no longer exports. Because dev server keeps serving the last successful bundle (pre-redesign), users see an old Home page that calls the legacy /api/properties?featured=true endpoint instead of /api/public/homepage.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {
+        "component": "public/Home.jsx + public/PropertyList.jsx",
+        "issue": "Build failure: PropertyList.jsx imports {PropertyCard} from '@/pages/public/Home' but redesigned Home.jsx only has `export default`. Webpack error: `Attempted import error: 'PropertyCard' is not exported from '@/pages/public/Home'`. Because the compile fails, the dev server continues serving the previous compiled bundle -> the redesigned homepage never renders in the browser and Featured/Services/Documents/Branches sections are invisible even though /api/public/homepage returns them correctly.",
+        "selector": "N/A (build-time error)",
+        "priority": "CRITICAL"
+      }
+    ],
+    "integration_issues": [
+      {
+        "flow": "Public homepage -> /api/public/homepage",
+        "issue": "Live site still fires GET /api/properties?featured=true&limit=6 (stale bundle). New endpoint /api/public/homepage is never called in the browser due to the compile error above.",
+        "affected_selectors": ["[data-testid=section-services]","[data-testid=section-documents]","[data-testid=section-branches]"]
+      }
+    ],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_website_modules.py",
+    "/app/test_reports/pytest/website_modules.xml"
+  ],
+  "action_items": [
+    "URGENT: Fix the frontend build error — either (a) re-export a named `PropertyCard` from /app/frontend/src/pages/public/Home.jsx, or (b) move PropertyCard into its own component file (e.g. /components/PropertyCard.jsx) and update PropertyList.jsx import. Without this fix, the redesigned public homepage never reaches users.",
+    "After the build compiles, re-verify /public/homepage sections (featured_flats/services/documents/branches) render on `/`.",
+    "Consider adding a public route or admin cleanup for TEST_* leftover data (branches/flats/services/docs I created — safe to delete via delete endpoints)."
+  ],
+  "critical_code_review_comments": [
+    "Public Home.jsx no longer exports PropertyCard but PropertyList.jsx still imports it => hard build error masked by webpack dev-server caching.",
+    "Site Content endpoint `/api/settings/site` uses `_id: 'site_content'` (string) in `db.settings` collection — fine, but ensure no conflict with other settings singletons that assume ObjectId `_id`.",
+    "Flats image validation uses len(image_string) > 1_400_000 as proxy for 1MB — comment already notes this, acceptable.",
+    "Public /public/homepage returns all featured flats' full base64 images inline — with up to 12 images * 1.4MB * 6 flats this response could reach ~100MB. Consider stripping base64 to just first thumbnail or returning image ids/URLs for the homepage bundle to keep response small.",
+    "Delete endpoints don't return 404 when the id doesn't exist (they silently succeed); minor but inconsistent with GET/PATCH behavior."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_website_modules.py (new)",
+    "/app/test_reports/pytest/website_modules.xml (new)"
+  ],
+  "success_rate": {"backend": "100% (17/17)", "frontend": "80% admin flows all pass; public homepage renders hero only — 4 dynamic sections invisible due to build error"},
+  "test_credentials": "admin@propertyhubs.com / PhG@2026#Launch!7Q (super_admin)",
+  "seed_data_creation": "Left-over TEST_ items in DB after runs (TEST_UI_Flat featured, TEST_UI_Service, TEST_UI_Doc, TEST_Flat_A, TEST_NonFeat, TEST_Doc_A, TEST_Branch_A). Main agent can leave them or delete via /api/website/{resource}/{id}.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend already fully validated by pytest suite test_website_modules.py — rerun after any fix. For frontend, first confirm the webpack build has zero errors (check /var/log/supervisor/frontend.out.log for 'Compiled successfully'), then load `/` and verify sections `section-services`, `section-documents`, `section-branches`, and featured flat cards render.",
+  "rca of the issue": "The redesign of /app/frontend/src/pages/public/Home.jsx replaced the previous file which exported a named `PropertyCard` component. However /app/frontend/src/pages/public/PropertyList.jsx line 4 still does `import { PropertyCard } from '@/pages/public/Home'`. Webpack shows `Attempted import error: 'PropertyCard' is not exported from '@/pages/public/Home' (possible exports: default)`. React dev-server keeps serving the last successful bundle (pre-redesign Home), so end users see the old homepage that hits /api/properties?featured=true — not /api/public/homepage. Fix: extract PropertyCard into its own file or re-export from Home.jsx."
+}
