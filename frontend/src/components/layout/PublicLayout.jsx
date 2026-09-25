@@ -6,6 +6,7 @@ import { COMPANY, telLink } from "@/lib/company";
 
 const nav = [
   { to: "/", label: "Home" },
+  { to: "/properties", label: "Properties" },
   { to: "/buy", label: "Buy" },
   { to: "/rent", label: "Rent" },
   { to: "/commercial", label: "Commercial" },

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, formatCurrency } from "@/lib/api";
-import { Building2, Users, UserCircle2, TrendingUp, Briefcase, ArrowUpRight, CalendarClock, IndianRupee, BellRing, Phone, FileClock, ScrollText, ListChecks, Video, MapPin, ArrowRight, Cake, Heart, AlertTriangle, Trophy } from "lucide-react";
+import { Building2, Users, UserCircle2, TrendingUp, Briefcase, ArrowUpRight, CalendarClock, IndianRupee, BellRing, Phone, FileClock, ScrollText, ListChecks, Video, MapPin, ArrowRight, Cake, Heart, AlertTriangle, Trophy, Plus } from "lucide-react";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell, CartesianGrid } from "recharts";
 import WhatsAppTemplateSender from "@/components/WhatsAppTemplateSender";
 import { Link } from "react-router-dom";
@@ -43,9 +43,15 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-8">
-      <div>
-        <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1">Overview</div>
-        <h1 className="font-display text-4xl leading-tight">Command dashboard</h1>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1">Overview</div>
+          <h1 className="font-display text-4xl leading-tight">Command dashboard</h1>
+        </div>
+        <div className="flex gap-2">
+          <Link to="/admin/listings" className="inline-flex items-center gap-1.5 text-sm font-medium border border-border rounded-md px-3 py-2 hover:bg-muted" data-testid="dashboard-manage-properties-btn"><Building2 size={14} />Manage Properties</Link>
+          <Link to="/admin/listings/new" className="inline-flex items-center gap-1.5 text-sm font-medium bg-brand hover:bg-brand-600 text-white rounded-md px-3 py-2" data-testid="dashboard-add-property-btn"><Plus size={14} />Add Property</Link>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-4">

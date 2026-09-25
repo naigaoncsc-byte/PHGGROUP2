@@ -39,10 +39,10 @@ export default function Home() {
   const submitSearch = (e) => {
     e.preventDefault();
     const p = new URLSearchParams();
-    if (q.listing_type) p.set("listing_type", q.listing_type);
-    if (q.city) p.set("city", q.city);
-    if (q.search) p.set("search", q.search);
-    window.location.href = `/buy?${p.toString()}`;
+    if (q.listing_type === "rent") p.set("purpose", "rent");
+    const text = (q.city || q.search || "").trim();
+    if (text) p.set("q", text);
+    window.location.href = `/properties?${p.toString()}`;
   };
 
   return (
@@ -71,10 +71,9 @@ export default function Home() {
               <SelectContent>
                 <SelectItem value="sale">Buy</SelectItem>
                 <SelectItem value="rent">Rent</SelectItem>
-                <SelectItem value="lease">Lease</SelectItem>
               </SelectContent>
             </Select>
-            <Input placeholder="City" value={q.city} onChange={(e) => setQ({ ...q, city: e.target.value })} className="md:w-40 bg-white/95 text-foreground border-0" data-testid="hero-city" />
+            <Input placeholder="Location / City" value={q.city} onChange={(e) => setQ({ ...q, city: e.target.value })} className="md:w-40 bg-white/95 text-foreground border-0" data-testid="hero-city" />
             <Input placeholder="Search by title, address, keyword…" value={q.search} onChange={(e) => setQ({ ...q, search: e.target.value })} className="flex-1 bg-white/95 text-foreground border-0" data-testid="hero-search-input" />
             <Button type="submit" className="bg-gold hover:bg-gold-dark text-brand-900 rounded-lg px-6" data-testid="hero-search-btn"><Search size={16} className="mr-2" />Search</Button>
           </form>
@@ -125,7 +124,7 @@ export default function Home() {
                 <div className="text-[10px] uppercase tracking-[0.32em] text-brand mb-3">{site.featured_title || "Featured Signatures"}</div>
                 <h2 className="font-display text-4xl lg:text-5xl leading-tight">{site.featured_subtitle || "A curated collection."}</h2>
               </div>
-              <Link to="/buy" className="inline-flex items-center gap-2 text-brand font-medium">
+              <Link to="/properties" className="inline-flex items-center gap-2 text-brand font-medium">
                 View all <ArrowRight size={16} />
               </Link>
             </div>
@@ -278,7 +277,7 @@ export default function Home() {
 
 function FlatCard({ f }) {
   return (
-    <div className="group rounded-xl overflow-hidden bg-card border border-border hover-lift" data-testid={`flat-card-${f.id}`}>
+    <Link to={f.property_type ? `/properties/${f.id}` : "/properties"} className="group block rounded-xl overflow-hidden bg-card border border-border hover-lift" data-testid={`flat-card-${f.id}`}>
       <div className="relative aspect-[4/3] overflow-hidden bg-muted">
         {f.images?.[0] ? (
           <img src={f.images[0]} alt={f.title} className="w-full h-full object-cover group-hover:scale-105 transition duration-700" />
@@ -305,8 +304,9 @@ function FlatCard({ f }) {
             <div className="text-[10px] uppercase tracking-widest text-muted-foreground">{f.price_label || (f.listing_type === "sale" ? "Ask" : "Rent")}</div>
             <div className="font-display text-2xl text-brand">{formatCurrency(f.price)}{f.listing_type !== "sale" && <span className="text-xs text-muted-foreground">/mo</span>}</div>
           </div>
+          <span className="text-brand font-medium text-sm inline-flex items-center gap-1 opacity-0 group-hover:opacity-100 transition">Details <ArrowRight size={14} /></span>
         </div>
       </div>
-    </div>
+    </Link>
   );
 }

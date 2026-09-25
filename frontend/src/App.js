@@ -7,6 +7,10 @@ import AdminLayout from "@/components/layout/AdminLayout";
 import Home from "@/pages/public/Home";
 import PropertyList from "@/pages/public/PropertyList";
 import PropertyDetail from "@/pages/public/PropertyDetail";
+import PropertiesSearch from "@/pages/public/PropertiesSearch";
+import ListingDetail from "@/pages/public/ListingDetail";
+import ManageListings from "@/pages/admin/ManageListings";
+import ListingForm from "@/pages/admin/ListingForm";
 import About from "@/pages/public/About";
 import Contact from "@/pages/public/Contact";
 import EnquiryPage from "@/pages/public/Enquiry";
@@ -48,6 +52,8 @@ export default function App() {
               <Route path="/rent" element={<PropertyList defaultListing="rent" title="Rent" subtitle="Handpicked homes for every chapter." />} />
               <Route path="/commercial" element={<PropertyList defaultListing="lease" title="Commercial" subtitle="Grade-A offices, retail & warehousing." />} />
               <Route path="/property/:id" element={<PropertyDetail />} />
+              <Route path="/properties" element={<PropertiesSearch />} />
+              <Route path="/properties/:id" element={<ListingDetail />} />
               <Route path="/about" element={<About />} />
               <Route path="/enquiry" element={<EnquiryPage />} />
               <Route path="/contact" element={<Contact />} />
@@ -57,6 +63,9 @@ export default function App() {
             <Route path="/admin" element={<ProtectedRoute><AdminLayout /></ProtectedRoute>}>
               <Route index element={<Dashboard />} />
               <Route path="properties" element={<AdminProperties />} />
+              <Route path="listings" element={<ManageListings />} />
+              <Route path="listings/new" element={<ListingForm />} />
+              <Route path="listings/:id/edit" element={<ListingForm />} />
               <Route path="leads" element={<Leads />} />
               <Route path="leads/:id" element={<AdminLeadDetail />} />
               <Route path="follow-ups" element={<AdminFollowUps />} />

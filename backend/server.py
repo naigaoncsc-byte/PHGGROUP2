@@ -1083,10 +1083,11 @@ async def upcoming_reminders(days: int = 1, user: dict = Depends(get_current_use
 
 
 # ---------- Permissions (Super Admin only) ----------
-MODULES = ["properties", "leads", "customers", "staff", "reports", "legal", "finance", "settings", "website", "tasks"]
+MODULES = ["properties", "leads", "customers", "staff", "reports", "legal", "finance", "settings", "website", "tasks", "listings"]
 ACTIONS = ["view", "create", "edit", "delete"]
 
 _TASKS_OWN = {"view": True, "create": True, "edit": False, "delete": False}  # own tasks only; no assign/reassign
+_LISTINGS_DRAFT = {"view": True, "create": True, "edit": False, "delete": False}  # can add drafts; cannot publish/archive
 
 DEFAULT_PERMISSIONS = {
     "super_admin":       {m: {a: True for a in ACTIONS} for m in MODULES},
@@ -1097,7 +1098,7 @@ DEFAULT_PERMISSIONS = {
                           "leads": {"view": True, "create": True, "edit": True, "delete": False},
                           "customers": {"view": True, "create": True, "edit": True, "delete": False},
                           "properties": {"view": True, "create": True, "edit": True, "delete": False},
-                          "tasks": _TASKS_OWN},
+                          "tasks": _TASKS_OWN, "listings": _LISTINGS_DRAFT},
     "telecaller":        {**{m: {a: False for a in ACTIONS} for m in MODULES},
                           "leads": {"view": True, "create": True, "edit": True, "delete": False},
                           "tasks": _TASKS_OWN},
@@ -6680,15 +6681,311 @@ async def public_flat_detail(fid: str):
     return _wdoc(d)
 
 
+# ---------- Property Listings (public-website inventory; separate from legacy /properties) ----------
+from starlette.concurrency import run_in_threadpool
+from fastapi.responses import Response as _RawResponse
+import uuid as _uuid
+
+LISTING_TYPES = ["flat", "shop", "bungalow", "plot", "office", "other"]
+LISTING_PURPOSES = ["sale", "rent"]
+LISTING_STATUSES = ["draft", "published", "unpublished", "archived"]
+LISTING_FURNISHING = ["unfurnished", "semi_furnished", "fully_furnished"]
+LISTING_POSSESSION = ["ready_to_move", "under_construction", "new_launch"]
+_LISTING_IMG_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+_LISTING_MAX_IMG = 8 * 1024 * 1024
+
+
+class ListingIn(BaseModel):
+    title: str
+    property_type: Literal["flat", "shop", "bungalow", "plot", "office", "other"] = "flat"
+    purpose: Literal["sale", "rent"] = "sale"
+    project_name: Optional[str] = ""
+    builder_name: Optional[str] = ""
+    address: Optional[str] = ""
+    location: Optional[str] = ""       # area / locality
+    city: Optional[str] = ""
+    carpet_area: Optional[float] = None  # sq ft
+    configuration: Optional[str] = ""  # e.g. 2 BHK
+    floor: Optional[str] = ""
+    total_floors: Optional[str] = ""
+    furnishing: Optional[str] = ""  # unfurnished|semi_furnished|fully_furnished
+    parking: Optional[str] = ""
+    possession_status: Optional[str] = ""  # ready_to_move|under_construction|new_launch
+    description: Optional[str] = ""
+    amenities: List[str] = []
+    photos: List[str] = []
+    video_link: Optional[str] = ""
+    price: float = 0                    # asking price (sale) or monthly rent (rent)
+    maintenance_charges: Optional[float] = None
+    rera_number: Optional[str] = ""
+    featured: bool = False
+
+
+class ListingStatusIn(BaseModel):
+    status: Literal["draft", "published", "unpublished", "archived"]
+
+
+async def _listing_caps(user: dict) -> dict:
+    return {
+        "can_view": await _has_perm(user, "listings", "view"),
+        "can_create": await _has_perm(user, "listings", "create"),
+        "can_edit": await _has_perm(user, "listings", "edit"),      # edit + publish/unpublish
+        "can_archive": await _has_perm(user, "listings", "delete"),  # archive + hard delete (super_admin only for delete)
+    }
+
+
+async def _next_listing_code() -> str:
+    c = await db.counters.find_one_and_update({"_id": "listing_code"}, {"$inc": {"seq": 1}}, upsert=True, return_document=True)
+    return f"PH-L-{(c or {}).get('seq', 1):04d}"
+
+
+def _listing_oid(lid: str) -> ObjectId:
+    try:
+        return ObjectId(lid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+
+
+def _listing_public(d: dict) -> dict:
+    """Strip internal fields for the public website."""
+    out = doc_to_out(dict(d))
+    for k in ("created_by", "created_by_name", "updated_by", "updated_by_name", "history"):
+        out.pop(k, None)
+    return out
+
+
+@api.get("/listings/meta")
+async def listings_meta(user: dict = Depends(get_current_user)):
+    caps = await _listing_caps(user)
+    cities = await db.listings.distinct("city")
+    return {**caps, "me": {"id": user["id"], "role": user["role"]}, "property_types": LISTING_TYPES, "purposes": LISTING_PURPOSES,
+            "statuses": LISTING_STATUSES, "furnishing": LISTING_FURNISHING, "possession": LISTING_POSSESSION,
+            "cities": sorted([c for c in cities if c])}
+
+
+@api.post("/listings/upload")
+async def listings_upload(request: Request, file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    caps = await _listing_caps(user)
+    if not (caps["can_create"] or caps["can_edit"]):
+        raise HTTPException(403, "Forbidden")
+    ctype = (file.content_type or "").lower()
+    if ctype not in _LISTING_IMG_TYPES:
+        raise HTTPException(400, "Only JPG, PNG or WEBP images are allowed")
+    data = await file.read()
+    if len(data) > _LISTING_MAX_IMG:
+        raise HTTPException(400, "Image must be under 8 MB")
+    token = _uuid.uuid4().hex
+    path = f"{_STORAGE_APP}/listings/{token}{_LISTING_IMG_TYPES[ctype]}"
+    result = await run_in_threadpool(_put_object, path, data, ctype)
+    await db.listing_media.insert_one({"token": token, "storage_path": result["path"], "content_type": ctype,
+                                       "size": len(data), "uploaded_by": user["id"], "created_at": now_iso()})
+    return {"url": f"{_public_base_url(request)}/api/listings/media/{token}", "token": token, "size": len(data)}
+
+
+@api.get("/listings/media/{token}")
+async def listings_media(token: str):
+    m = await db.listing_media.find_one({"token": token})
+    if not m:
+        raise HTTPException(404, "Not found")
+    content, ctype = await run_in_threadpool(_get_object, m["storage_path"])
+    return _RawResponse(content=content, media_type=m.get("content_type") or ctype,
+                        headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+@api.get("/listings")
+async def list_listings(
+    q: Optional[str] = None,
+    status: Optional[str] = None,
+    purpose: Optional[str] = None,
+    property_type: Optional[str] = None,
+    city: Optional[str] = None,
+    sort: Literal["updated_at", "created_at", "price", "title"] = "updated_at",
+    order: Literal["asc", "desc"] = "desc",
+    user: dict = Depends(get_current_user),
+):
+    caps = await _listing_caps(user)
+    if not caps["can_view"]:
+        raise HTTPException(403, "Forbidden")
+    query: dict = {}
+    if status and status != "all":
+        query["status"] = status
+    if purpose and purpose != "all":
+        query["purpose"] = purpose
+    if property_type and property_type != "all":
+        query["property_type"] = property_type
+    if city:
+        query["city"] = {"$regex": re.escape(city), "$options": "i"}
+    if q:
+        rx = {"$regex": re.escape(q), "$options": "i"}
+        query["$or"] = [{"title": rx}, {"project_name": rx}, {"builder_name": rx}, {"location": rx}, {"city": rx}, {"address": rx}, {"listing_code": rx}]
+    docs = await db.listings.find(query).sort(sort, 1 if order == "asc" else -1).limit(1000).to_list(1000)
+    all_status = await db.listings.aggregate([{"$group": {"_id": "$status", "n": {"$sum": 1}}}]).to_list(10)
+    counts = {s: 0 for s in LISTING_STATUSES}
+    for r in all_status:
+        if r["_id"] in counts:
+            counts[r["_id"]] = r["n"]
+    counts["all"] = sum(counts.values())
+    return {"items": [doc_to_out(d) for d in docs], "counts": counts}
+
+
+@api.get("/listings/{lid}")
+async def get_listing(lid: str, user: dict = Depends(get_current_user)):
+    caps = await _listing_caps(user)
+    if not caps["can_view"]:
+        raise HTTPException(403, "Forbidden")
+    d = await db.listings.find_one({"_id": _listing_oid(lid)})
+    if not d:
+        raise HTTPException(404, "Not found")
+    return doc_to_out(d)
+
+
+def _listing_clean(payload: ListingIn) -> dict:
+    doc = payload.model_dump()
+    doc["title"] = payload.title.strip()
+    doc["amenities"] = [a.strip() for a in payload.amenities if a and a.strip()]
+    doc["photos"] = [p for p in payload.photos if p]
+    doc["price"] = float(payload.price or 0)
+    return doc
+
+
+@api.post("/listings")
+async def create_listing(payload: ListingIn, publish: bool = False, user: dict = Depends(get_current_user)):
+    caps = await _listing_caps(user)
+    if not caps["can_create"]:
+        raise HTTPException(403, "Forbidden")
+    if publish and not caps["can_edit"]:
+        raise HTTPException(403, "You can save drafts but not publish")
+    if not payload.title.strip():
+        raise HTTPException(400, "Title required")
+    if publish and payload.price <= 0:
+        raise HTTPException(400, "Price / rent must be greater than 0 to publish")
+    doc = _listing_clean(payload)
+    doc.update({"listing_code": await _next_listing_code(), "status": "published" if publish else "draft",
+                "created_at": now_iso(), "updated_at": now_iso(), "created_by": user["id"], "created_by_name": user.get("name", ""),
+                "published_at": now_iso() if publish else None})
+    res = await db.listings.insert_one(doc)
+    return doc_to_out({**doc, "_id": res.inserted_id})
+
+
+@api.put("/listings/{lid}")
+async def update_listing(lid: str, payload: ListingIn, publish: Optional[bool] = None, user: dict = Depends(get_current_user)):
+    caps = await _listing_caps(user)
+    d = await db.listings.find_one({"_id": _listing_oid(lid)})
+    if not d:
+        raise HTTPException(404, "Not found")
+    if not (caps["can_edit"] or (caps["can_create"] and d.get("created_by") == user["id"] and d.get("status") == "draft")):
+        raise HTTPException(403, "Forbidden")
+    if publish and not caps["can_edit"]:
+        raise HTTPException(403, "You can save drafts but not publish")
+    if not payload.title.strip():
+        raise HTTPException(400, "Title required")
+    update = _listing_clean(payload)
+    update.update({"updated_at": now_iso(), "updated_by": user["id"], "updated_by_name": user.get("name", "")})
+    if publish is True:
+        if payload.price <= 0:
+            raise HTTPException(400, "Price / rent must be greater than 0 to publish")
+        update["status"] = "published"
+        update["published_at"] = d.get("published_at") or now_iso()
+    elif publish is False and d.get("status") == "published":
+        update["status"] = "unpublished"
+    await db.listings.update_one({"_id": d["_id"]}, {"$set": update})
+    return doc_to_out(await db.listings.find_one({"_id": d["_id"]}))
+
+
+@api.patch("/listings/{lid}/status")
+async def set_listing_status(lid: str, payload: ListingStatusIn, user: dict = Depends(get_current_user)):
+    caps = await _listing_caps(user)
+    d = await db.listings.find_one({"_id": _listing_oid(lid)})
+    if not d:
+        raise HTTPException(404, "Not found")
+    if payload.status == "archived" and not caps["can_archive"]:
+        raise HTTPException(403, "Only authorised staff can archive listings")
+    if payload.status != "archived" and not caps["can_edit"]:
+        raise HTTPException(403, "Forbidden")
+    if payload.status == "published" and float(d.get("price") or 0) <= 0:
+        raise HTTPException(400, "Set a price / rent before publishing")
+    update = {"status": payload.status, "updated_at": now_iso(), "updated_by": user["id"], "updated_by_name": user.get("name", "")}
+    if payload.status == "published":
+        update["published_at"] = d.get("published_at") or now_iso()
+    await db.listings.update_one({"_id": d["_id"]}, {"$set": update})
+    return doc_to_out(await db.listings.find_one({"_id": d["_id"]}))
+
+
+@api.delete("/listings/{lid}")
+async def delete_listing(lid: str, user: dict = Depends(require_role("super_admin"))):
+    r = await db.listings.delete_one({"_id": _listing_oid(lid)})
+    if r.deleted_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+@api.get("/public/listings")
+async def public_listings(
+    q: Optional[str] = None,
+    purpose: Optional[str] = None,
+    property_type: Optional[str] = None,
+    min_price: Optional[float] = None,
+    max_price: Optional[float] = None,
+    sort: Literal["newest", "price_asc", "price_desc"] = "newest",
+    limit: int = Query(24, le=60),
+    skip: int = 0,
+):
+    query: dict = {"status": "published"}
+    if purpose in LISTING_PURPOSES:
+        query["purpose"] = purpose
+    if property_type and property_type in LISTING_TYPES:
+        query["property_type"] = property_type
+    if q and q.strip():
+        rx = {"$regex": re.escape(q.strip()), "$options": "i"}
+        query["$or"] = [{"location": rx}, {"city": rx}, {"address": rx}, {"project_name": rx}, {"title": rx}]
+    price_q: dict = {}
+    if min_price is not None:
+        price_q["$gte"] = min_price
+    if max_price is not None:
+        price_q["$lte"] = max_price
+    if price_q:
+        query["price"] = price_q
+    sort_spec = {"newest": [("featured", -1), ("published_at", -1)], "price_asc": [("price", 1)], "price_desc": [("price", -1)]}[sort]
+    total = await db.listings.count_documents(query)
+    docs = await db.listings.find(query).sort(sort_spec).skip(skip).limit(limit).to_list(limit)
+    cities = await db.listings.distinct("city", {"status": "published"})
+    return {"total": total, "items": [_listing_public(d) for d in docs], "cities": sorted([c for c in cities if c])}
+
+
+@api.get("/public/listings/{lid}")
+async def public_listing_detail(lid: str):
+    d = await db.listings.find_one({"_id": _listing_oid(lid), "status": "published"})
+    if not d:
+        raise HTTPException(404, "Not found")
+    similar = await db.listings.find({"status": "published", "_id": {"$ne": d["_id"]}, "purpose": d.get("purpose"),
+                                      "$or": [{"city": d.get("city")}, {"property_type": d.get("property_type")}]}).sort("published_at", -1).limit(3).to_list(3)
+    return {**_listing_public(d), "similar": [_listing_public(s) for s in similar]}
+
+
+async def _homepage_featured_listings(limit: int = 6) -> list:
+    """Published listings for the homepage: featured first, then latest. Shaped like the legacy FlatCard."""
+    docs = await db.listings.find({"status": "published"}).sort([("featured", -1), ("published_at", -1)]).limit(limit).to_list(limit)
+    out = []
+    for d in docs:
+        out.append({
+            "id": str(d["_id"]), "title": d.get("title"), "images": d.get("photos") or [], "listing_type": d.get("purpose"),
+            "location": d.get("location"), "city": d.get("city"), "bhk": d.get("configuration"), "carpet_area": d.get("carpet_area"),
+            "price": d.get("price"), "is_featured": bool(d.get("featured")), "status": "available", "property_type": d.get("property_type"),
+        })
+    return out
+
+
+
 @api.get("/public/homepage")
 async def public_homepage():
     """Bundle endpoint powering the redesigned homepage."""
     site = await _get_site_content()
 
-    # Featured first, then fill with latest available (up to 6 total)
-    feat_cur = db.website_flats.find({"is_active": True, "is_featured": True}).sort([("display_order", 1), ("created_at", -1)]).limit(6)
-    featured = [_wdoc(d) async for d in feat_cur]
-    if len(featured) < 6:
+    # Published listings — featured first, then latest (up to 6). Falls back to legacy website_flats if none.
+    featured = await _homepage_featured_listings(6)
+    if not featured:
+        feat_cur = db.website_flats.find({"is_active": True, "is_featured": True}).sort([("display_order", 1), ("created_at", -1)]).limit(6)
+        featured = [_wdoc(d) async for d in feat_cur]
         seen = {f["id"] for f in featured}
         fill_cur = db.website_flats.find({"is_active": True, "status": {"$ne": "sold"}}).sort([("created_at", -1)]).limit(12)
         async for d in fill_cur:
