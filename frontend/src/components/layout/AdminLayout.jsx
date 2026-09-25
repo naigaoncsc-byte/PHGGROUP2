@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { api } from "@/lib/api";
-import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, Bell, CalendarDays, Menu, ListChecks, CheckCircle2, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe } from "lucide-react";
+import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, Bell, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import NoticePopup from "@/components/NoticePopup";
@@ -14,8 +14,7 @@ const baseNav = [
   { to: "/admin/follow-ups", label: "Follow-ups", icon: Flag },
   { to: "/admin/site-visits", label: "Site Visits", icon: MapPin },
   { to: "/admin/calendar", label: "Calendar", icon: CalendarDays },
-  { to: "/admin/tasks", label: "Tasks", icon: ListChecks },
-  { to: "/admin/todos", label: "To-Do", icon: CheckCircle2 },
+  { to: "/admin/tasks", label: "Task Tracker", icon: ListChecks },
   { to: "/admin/meetings", label: "Meetings", icon: Video },
   { to: "/admin/notes", label: "Notes", icon: StickyNote },
   { to: "/admin/customers", label: "Customers", icon: UserCircle2 },

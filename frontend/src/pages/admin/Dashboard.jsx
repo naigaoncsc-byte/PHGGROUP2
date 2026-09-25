@@ -19,7 +19,7 @@ export default function Dashboard() {
     api.get("/legal/agreements/upcoming-renewals", { params: { days: 30 } })
       .then((r) => setRenewals(r.data?.items || []))
       .catch(() => setRenewals([]));
-    api.get("/tasks", { params: { status: "open" } }).then((r) => setTasks((r.data || []).slice(0, 5))).catch(() => setTasks([]));
+    api.get("/tasks", { params: { tab: "in_progress", sort: "due_date" } }).then((r) => setTasks((r.data?.items || []).slice(0, 5))).catch(() => setTasks([]));
     api.get("/schedules").then((r) => setMeetings((r.data?.meetings || []).slice(0, 5))).catch(() => setMeetings([]));
     api.get("/dashboard/leaderboard").then((r) => setLeaderboard(r.data || [])).catch(() => setLeaderboard([]));
     api.get("/dashboard/smart-alerts").then((r) => setSmart(r.data || { birthdays: [], anniversaries: [], escalations: [] })).catch(() => {});
@@ -178,7 +178,7 @@ export default function Dashboard() {
             <ul className="space-y-2">
               {tasks.map((t) => (
                 <li key={t.id} className={`flex items-start gap-2 p-2 rounded-md hover:bg-muted/40 ${t.is_overdue ? "bg-red-50/50" : ""}`} data-testid={`widget-task-${t.id}`}>
-                  <div className={`w-1.5 h-1.5 mt-2 rounded-full shrink-0 ${t.priority === "high" ? "bg-red-500" : t.priority === "medium" ? "bg-amber-500" : "bg-sky-500"}`} />
+                  <div className={`w-1.5 h-1.5 mt-2 rounded-full shrink-0 ${["high", "very_high", "now"].includes(t.priority) ? "bg-red-500" : t.priority === "medium" ? "bg-amber-500" : "bg-sky-500"}`} />
                   <div className="flex-1 min-w-0">
                     <div className="text-sm font-medium truncate">{t.title}</div>
                     <div className="text-[10px] text-muted-foreground flex items-center gap-2 mt-0.5">

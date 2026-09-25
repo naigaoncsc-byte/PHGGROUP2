@@ -1,5 +1,5 @@
 import "@/App.css";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider } from "@/context/AuthContext";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import PublicLayout from "@/components/layout/PublicLayout";
@@ -23,8 +23,7 @@ import AdminPermissions from "@/pages/admin/Permissions";
 import WhatsAppTemplates from "@/pages/admin/WhatsAppTemplates";
 import AdminUsers from "@/pages/admin/Users";
 import AdminTrash from "@/pages/admin/Trash";
-import AdminTasks from "@/pages/admin/Tasks";
-import AdminTodos from "@/pages/admin/Todos";
+import AdminTasks from "@/pages/admin/TaskTracker";
 import AdminMeetings from "@/pages/admin/Meetings";
 import AdminNotes from "@/pages/admin/Notes";
 import AdminLeadDetail from "@/pages/admin/LeadDetail";
@@ -69,7 +68,7 @@ export default function App() {
               <Route path="reports" element={<AdminReports />} />
               <Route path="calendar" element={<AdminCalendar />} />
               <Route path="tasks" element={<AdminTasks />} />
-              <Route path="todos" element={<AdminTodos />} />
+              <Route path="todos" element={<Navigate to="/admin/tasks" replace />} />
               <Route path="meetings" element={<AdminMeetings />} />
               <Route path="notes" element={<AdminNotes />} />
               <Route path="legal" element={<AdminLegal />} />

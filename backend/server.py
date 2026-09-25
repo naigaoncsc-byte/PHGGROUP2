@@ -8,6 +8,7 @@ import os
 import logging
 import secrets
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from typing import List, Optional, Annotated, Literal
 
 import bcrypt
@@ -1082,8 +1083,10 @@ async def upcoming_reminders(days: int = 1, user: dict = Depends(get_current_use
 
 
 # ---------- Permissions (Super Admin only) ----------
-MODULES = ["properties", "leads", "customers", "staff", "reports", "legal", "finance", "settings", "website"]
+MODULES = ["properties", "leads", "customers", "staff", "reports", "legal", "finance", "settings", "website", "tasks"]
 ACTIONS = ["view", "create", "edit", "delete"]
+
+_TASKS_OWN = {"view": True, "create": True, "edit": False, "delete": False}  # own tasks only; no assign/reassign
 
 DEFAULT_PERMISSIONS = {
     "super_admin":       {m: {a: True for a in ACTIONS} for m in MODULES},
@@ -1093,23 +1096,30 @@ DEFAULT_PERMISSIONS = {
     "sales_executive":   {**{m: {"view": True, "create": False, "edit": False, "delete": False} for m in MODULES},
                           "leads": {"view": True, "create": True, "edit": True, "delete": False},
                           "customers": {"view": True, "create": True, "edit": True, "delete": False},
-                          "properties": {"view": True, "create": True, "edit": True, "delete": False}},
+                          "properties": {"view": True, "create": True, "edit": True, "delete": False},
+                          "tasks": _TASKS_OWN},
     "telecaller":        {**{m: {a: False for a in ACTIONS} for m in MODULES},
-                          "leads": {"view": True, "create": True, "edit": True, "delete": False}},
+                          "leads": {"view": True, "create": True, "edit": True, "delete": False},
+                          "tasks": _TASKS_OWN},
     "reception":         {**{m: {a: False for a in ACTIONS} for m in MODULES},
                           "leads": {"view": True, "create": True, "edit": False, "delete": False},
-                          "customers": {"view": True, "create": True, "edit": False, "delete": False}},
+                          "customers": {"view": True, "create": True, "edit": False, "delete": False},
+                          "tasks": _TASKS_OWN},
     "hr":                {**{m: {a: False for a in ACTIONS} for m in MODULES},
-                          "staff": {a: True for a in ACTIONS}},
+                          "staff": {a: True for a in ACTIONS},
+                          "tasks": _TASKS_OWN},
     "accountant":        {**{m: {a: False for a in ACTIONS} for m in MODULES},
                           "finance": {a: True for a in ACTIONS},
                           "reports": {"view": True, "create": False, "edit": False, "delete": False},
-                          "legal":   {"view": True, "create": False, "edit": False, "delete": False}},
+                          "legal":   {"view": True, "create": False, "edit": False, "delete": False},
+                          "tasks": _TASKS_OWN},
     "legal":             {**{m: {a: False for a in ACTIONS} for m in MODULES},
-                          "legal": {a: True for a in ACTIONS}},
+                          "legal": {a: True for a in ACTIONS},
+                          "tasks": _TASKS_OWN},
     "document_executive":{**{m: {a: False for a in ACTIONS} for m in MODULES},
                           "legal": {"view": True, "create": True, "edit": True, "delete": False},
-                          "properties": {"view": True, "create": False, "edit": True, "delete": False}},
+                          "properties": {"view": True, "create": False, "edit": True, "delete": False},
+                          "tasks": _TASKS_OWN},
     "customer":          {m: {a: False for a in ACTIONS} for m in MODULES},
 }
 
@@ -1214,106 +1224,388 @@ async def _entity_exists(entity_type: str, entity_id: str) -> bool:
     return bool(doc)
 
 
-# ---------- Tasks / To-Dos / Meetings / Notes (Productivity Suite) ----------
+# ---------- Task Tracker (unified Tasks + To-Do) ----------
+IST = ZoneInfo("Asia/Kolkata")
+TASK_PRIORITIES = ["low", "medium", "high", "very_high", "now"]
+TASK_STATUSES = ["not_started", "in_progress", "delegated", "completed"]
+TASK_OPEN_STATUSES = ["not_started", "in_progress", "delegated"]
+TODO_DEFAULT_CATEGORIES = ["Personal", "Office Work", "Sales", "Legal", "Finance", "Other"]
+PRIORITY_SORT_KEY = {"now": 0, "very_high": 1, "high": 2, "medium": 3, "low": 4}
+TASK_MANAGE_ROLES = ("super_admin", "admin", "manager")
+
+
+def _ist_now() -> datetime:
+    return datetime.now(IST)
+
+
+def _ist_today() -> str:
+    return _ist_now().date().isoformat()
+
+
+async def _has_perm(user: dict, module: str, action: str) -> bool:
+    """Effective permission = per-user override > stored role matrix > code defaults."""
+    if user["role"] == "super_admin":
+        return True
+    ov = (user.get("permissions_override") or {}).get(module) or {}
+    if action in ov:
+        return bool(ov[action])
+    doc = await db.permissions.find_one({"_id": "matrix"})
+    role_perms = ((doc or {}).get("roles") or {}).get(user["role"], {}).get(module)
+    if role_perms is None:
+        role_perms = DEFAULT_PERMISSIONS.get(user["role"], {}).get(module, {})
+    return bool(role_perms.get(action))
+
+
+async def _task_caps(user: dict) -> dict:
+    return {
+        "can_view": await _has_perm(user, "tasks", "view"),
+        "can_create": await _has_perm(user, "tasks", "create"),
+        "can_manage": await _has_perm(user, "tasks", "edit"),   # see all, assign, reassign, reopen
+        "can_delete": await _has_perm(user, "tasks", "delete"),
+    }
+
+
+def _task_is_overdue(t: dict, now: datetime) -> bool:
+    if t.get("status") == "completed" or not t.get("due_date"):
+        return False
+    due = f"{t['due_date']}T{t.get('due_time') or '23:59'}"
+    try:
+        return datetime.fromisoformat(due).replace(tzinfo=IST) < now
+    except ValueError:
+        return False
+
+
+def _task_out(d: dict, now: datetime) -> dict:
+    t = doc_to_out(dict(d))
+    t["is_overdue"] = _task_is_overdue(t, now)
+    t["is_due_today"] = t.get("status") != "completed" and t.get("due_date") == now.date().isoformat()
+    t["display_status"] = "overdue" if t["is_overdue"] else t.get("status", "not_started")
+    return t
+
+
+def _hist(user: dict, action: str, details: str = "") -> dict:
+    return {"at": now_iso(), "by": user["id"], "by_name": user.get("name", ""), "action": action, "details": details}
+
+
+def _task_oid(tid: str) -> ObjectId:
+    try:
+        return ObjectId(tid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+
+
+async def _load_task(tid: str, user: dict, caps: dict) -> dict:
+    d = await db.tasks.find_one({"_id": _task_oid(tid)})
+    if not d:
+        raise HTTPException(404, "Not found")
+    if not caps["can_manage"] and user["id"] not in (d.get("assigned_to"), d.get("created_by")):
+        raise HTTPException(403, "Forbidden")
+    return d
+
 
 class TaskIn(BaseModel):
     title: str
     description: Optional[str] = ""
-    due_date: Optional[str] = ""      # ISO date
-    priority: Literal["low", "medium", "high"] = "medium"
-    status: Literal["open", "in_progress", "done"] = "open"
+    category: Optional[str] = "Office Work"
+    related_type: Literal["none", "lead", "customer", "property"] = "none"
+    related_id: Optional[str] = ""
+    related_name: Optional[str] = ""
+    due_date: Optional[str] = ""   # YYYY-MM-DD (IST)
+    due_time: Optional[str] = ""   # HH:MM (IST)
+    priority: Literal["low", "medium", "high", "very_high", "now"] = "medium"
+    status: Literal["not_started", "in_progress", "delegated", "completed"] = "not_started"
     assigned_to: Optional[str] = ""
     assigned_to_name: Optional[str] = ""
-    related_to: Optional[str] = ""    # e.g. lead_id or property_id
-    related_type: Optional[str] = ""  # lead|customer|property|none
+
+
+class TaskStatusIn(BaseModel):
+    status: Literal["not_started", "in_progress", "delegated"]
+
+
+async def _resolve_assignee(payload: TaskIn, user: dict, caps: dict) -> tuple:
+    if not payload.assigned_to or payload.assigned_to == user["id"]:
+        return user["id"], user.get("name", "")
+    if not caps["can_manage"]:
+        raise HTTPException(403, "You are not allowed to assign tasks to other staff")
+    u = await db.users.find_one({"_id": _task_oid(payload.assigned_to)}, {"name": 1, "email": 1})
+    if not u:
+        raise HTTPException(400, "Assigned staff not found")
+    return payload.assigned_to, u.get("name") or u.get("email", "")
+
+
+@api.get("/tasks/meta")
+async def tasks_meta(user: dict = Depends(get_current_user)):
+    caps = await _task_caps(user)
+    staff = await db.users.find({"role": {"$nin": ["customer"]}}, {"name": 1, "email": 1, "role": 1}).to_list(1000)
+    staff_out = sorted(
+        [{"id": str(u["_id"]), "name": u.get("name") or u.get("email", ""), "role": u.get("role", "")} for u in staff],
+        key=lambda x: x["name"].lower(),
+    )
+    cats = await db.todo_categories.find({}).sort("name", 1).to_list(200)
+    categories = list(dict.fromkeys(TODO_DEFAULT_CATEGORIES + [c["name"] for c in cats if c.get("name")]))
+    now = _ist_now()
+    return {
+        **caps,
+        "me": {"id": user["id"], "name": user.get("name", ""), "role": user["role"]},
+        "staff": staff_out,
+        "categories": categories,
+        "priorities": TASK_PRIORITIES,
+        "statuses": TASK_STATUSES,
+        "today_ist": now.date().isoformat(),
+        "now_ist": now.isoformat(),
+    }
+
+
+@api.get("/tasks/related-search")
+async def tasks_related_search(type: str, q: str = "", user: dict = Depends(get_current_user)):
+    coll = {"lead": db.leads, "customer": db.customers, "property": db.properties}.get(type)
+    if coll is None:
+        return {"items": []}
+    query: dict = {"deleted_at": {"$exists": False}}
+    if q:
+        query["$or"] = [{"name": {"$regex": q, "$options": "i"}}, {"title": {"$regex": q, "$options": "i"}},
+                        {"phone": {"$regex": q, "$options": "i"}}, {"lead_code": {"$regex": q, "$options": "i"}}]
+    docs = await coll.find(query, {"name": 1, "title": 1, "phone": 1, "city": 1, "lead_code": 1}).sort("created_at", -1).limit(10).to_list(10)
+    items = []
+    for d in docs:
+        label = d.get("name") or d.get("title") or ""
+        extra = d.get("lead_code") or d.get("phone") or d.get("city") or ""
+        items.append({"id": str(d["_id"]), "name": f"{label} ({extra})" if extra else label})
+    return {"items": items}
 
 
 @api.get("/tasks")
 async def list_tasks(
-    status: Optional[str] = None,
-    assigned_to: Optional[str] = None,
+    tab: Literal["in_progress", "completed", "all"] = "in_progress",
     q: Optional[str] = None,
+    priority: Optional[str] = None,
+    status: Optional[str] = None,
+    category: Optional[str] = None,
+    assigned_to: Optional[str] = None,
+    due_from: Optional[str] = None,
+    due_to: Optional[str] = None,
+    sort: Literal["due_date", "priority", "created_at", "title", "completed_at"] = "due_date",
+    order: Literal["asc", "desc"] = "asc",
     user: dict = Depends(get_current_user),
 ):
-    query: dict = {}
-    if status and status != "all":
-        query["status"] = status
-    # Non-managers only see their own tasks; managers+ see all
-    if user["role"] in ("sales_executive", "telecaller", "reception", "document_executive"):
-        query["assigned_to"] = user["id"]
-    elif assigned_to:
-        query["assigned_to"] = assigned_to
+    caps = await _task_caps(user)
+    if not caps["can_view"]:
+        raise HTTPException(403, "Forbidden")
+    base: dict = {}
+    if not caps["can_manage"]:
+        base["$or"] = [{"assigned_to": user["id"]}, {"created_by": user["id"]}]
+    now = _ist_now()
+    all_docs = await db.tasks.find(base).limit(5000).to_list(5000)
+    all_items = [_task_out(d, now) for d in all_docs]
+    counts = {
+        "in_progress": sum(1 for t in all_items if t["status"] != "completed"),
+        "overdue": sum(1 for t in all_items if t["is_overdue"]),
+        "due_today": sum(1 for t in all_items if t["is_due_today"]),
+        "completed": sum(1 for t in all_items if t["status"] == "completed"),
+    }
+    items = all_items
+    if tab == "in_progress":
+        items = [t for t in items if t["status"] != "completed"]
+    elif tab == "completed":
+        items = [t for t in items if t["status"] == "completed"]
     if q:
-        query["title"] = {"$regex": q, "$options": "i"}
-    docs = await db.tasks.find(query).sort("due_date", 1).limit(500).to_list(500)
-    today = datetime.now(timezone.utc).date().isoformat()
-    out = []
-    for d in docs:
-        item = doc_to_out(d)
-        item["is_overdue"] = bool(d.get("due_date") and d.get("due_date") < today and d.get("status") != "done")
-        out.append(item)
-    return out
+        ql = q.lower()
+        items = [t for t in items if ql in (t.get("title") or "").lower() or ql in (t.get("description") or "").lower()
+                 or ql in (t.get("related_name") or "").lower() or ql in (t.get("assigned_to_name") or "").lower()]
+    if priority and priority != "all":
+        items = [t for t in items if t.get("priority") == priority]
+    if status and status != "all":
+        items = [t for t in items if t["display_status"] == status]
+    if category and category != "all":
+        items = [t for t in items if t.get("category") == category]
+    if assigned_to and assigned_to != "all":
+        items = [t for t in items if t.get("assigned_to") == assigned_to]
+    if due_from:
+        items = [t for t in items if (t.get("due_date") or "") >= due_from]
+    if due_to:
+        items = [t for t in items if t.get("due_date") and t["due_date"] <= due_to]
+    rev = order == "desc"
+    if sort == "priority":
+        items.sort(key=lambda t: (PRIORITY_SORT_KEY.get(t.get("priority"), 3), t.get("due_date") or "9999"), reverse=rev)
+    elif sort == "due_date":
+        items.sort(key=lambda t: (t.get("due_date") or "9999-12-31", t.get("due_time") or "23:59"), reverse=rev)
+    elif sort == "title":
+        items.sort(key=lambda t: (t.get("title") or "").lower(), reverse=rev)
+    else:
+        items.sort(key=lambda t: t.get(sort) or "", reverse=rev)
+    return {"items": items, "counts": counts, "today_ist": now.date().isoformat()}
+
+
+@api.get("/tasks/export.xlsx")
+async def export_tasks_xlsx(tab: str = "all", user: dict = Depends(get_current_user)):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    data = await list_tasks(tab=tab if tab in ("in_progress", "completed", "all") else "all", user=user)
+    wb = Workbook(); ws = wb.active; ws.title = "Tasks"
+    ws.append(["Task", "Description", "Category", "Related", "Due date", "Due time", "Priority", "Status", "Assigned to", "Created by", "Created", "Completed", "Completed by"])
+    for c in ws[1]:
+        c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="0F4C81")
+    for t in data["items"]:
+        ws.append([t.get("title", ""), t.get("description", ""), t.get("category", ""), t.get("related_name", ""),
+                   _fmt_in_date(t.get("due_date")), t.get("due_time", ""), (t.get("priority") or "").replace("_", " ").title(),
+                   t["display_status"].replace("_", " ").title(), t.get("assigned_to_name", ""), t.get("created_by_name", ""),
+                   _fmt_in_date((t.get("created_at") or "")[:10]), _fmt_in_date((t.get("completed_at") or "")[:10]), t.get("completed_by_name", "")])
+    for i, w in enumerate([40, 40, 16, 24, 12, 8, 10, 12, 20, 20, 12, 12, 20], start=1):
+        ws.column_dimensions[chr(64 + i)].width = w
+    stream = io.BytesIO(); wb.save(stream); stream.seek(0)
+    return StreamingResponse(stream, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f'attachment; filename="tasks_{tab}.xlsx"'})
+
+
+def _fmt_in_date(d: Optional[str]) -> str:
+    if not d:
+        return ""
+    try:
+        return datetime.strptime(d[:10], "%Y-%m-%d").strftime("%d-%m-%Y")
+    except ValueError:
+        return d
+
+
+@api.get("/tasks/{tid}")
+async def get_task(tid: str, user: dict = Depends(get_current_user)):
+    caps = await _task_caps(user)
+    d = await _load_task(tid, user, caps)
+    return _task_out(d, _ist_now())
 
 
 @api.post("/tasks")
 async def create_task(payload: TaskIn, user: dict = Depends(get_current_user)):
+    caps = await _task_caps(user)
+    if not caps["can_create"]:
+        raise HTTPException(403, "Forbidden")
+    if not payload.title.strip():
+        raise HTTPException(400, "Title required")
+    aid, aname = await _resolve_assignee(payload, user, caps)
     doc = payload.model_dump()
-    doc["created_at"] = now_iso()
-    doc["created_by"] = user["id"]
-    doc["created_by_name"] = user.get("name", "")
-    if not doc.get("assigned_to"):
-        doc["assigned_to"] = user["id"]
-        doc["assigned_to_name"] = user.get("name", "")
+    doc.update({"title": payload.title.strip(), "assigned_to": aid, "assigned_to_name": aname,
+                "created_at": now_iso(), "created_by": user["id"], "created_by_name": user.get("name", ""),
+                "completed_at": None, "completed_by": "", "completed_by_name": ""})
+    if doc["status"] == "completed":
+        doc.update({"completed_at": now_iso(), "completed_by": user["id"], "completed_by_name": user.get("name", "")})
+    elif aid != user["id"] and doc["status"] == "not_started":
+        doc["status"] = "delegated"
+    doc["history"] = [_hist(user, "created", f"Assigned to {aname}")]
     res = await db.tasks.insert_one(doc)
-    return {**doc_to_out(doc), "id": str(res.inserted_id)}
+    return _task_out({**doc, "_id": res.inserted_id}, _ist_now())
 
 
 @api.put("/tasks/{tid}")
 async def update_task(tid: str, payload: TaskIn, user: dict = Depends(get_current_user)):
-    try:
-        oid = ObjectId(tid)
-    except Exception:
-        raise HTTPException(404, "Not found")
-    doc = payload.model_dump()
-    doc["updated_at"] = now_iso()
-    if doc["status"] == "done":
-        doc["completed_at"] = now_iso()
-    r = await db.tasks.update_one({"_id": oid}, {"$set": doc})
-    if r.matched_count == 0:
-        raise HTTPException(404, "Not found")
-    return {"ok": True}
+    caps = await _task_caps(user)
+    d = await _load_task(tid, user, caps)
+    if d.get("status") == "completed" and not caps["can_manage"]:
+        raise HTTPException(403, "Completed tasks can only be edited by a manager")
+    update = payload.model_dump()
+    update["title"] = payload.title.strip()
+    hist = []
+    if payload.assigned_to and payload.assigned_to != d.get("assigned_to"):
+        if not caps["can_manage"]:
+            raise HTTPException(403, "You are not allowed to reassign tasks")
+        aid, aname = await _resolve_assignee(payload, user, caps)
+        update["assigned_to"], update["assigned_to_name"] = aid, aname
+        hist.append(_hist(user, "reassigned", f"{d.get('assigned_to_name') or '—'} → {aname}"))
+    else:
+        update["assigned_to"], update["assigned_to_name"] = d.get("assigned_to"), d.get("assigned_to_name")
+    if update["status"] != d.get("status"):
+        if update["status"] == "completed":
+            update.update({"completed_at": now_iso(), "completed_by": user["id"], "completed_by_name": user.get("name", "")})
+            hist.append(_hist(user, "completed"))
+        elif d.get("status") == "completed":
+            if not caps["can_manage"]:
+                raise HTTPException(403, "Only a manager can reopen a completed task")
+            update.update({"completed_at": None, "completed_by": "", "completed_by_name": ""})
+            hist.append(_hist(user, "reopened"))
+        else:
+            hist.append(_hist(user, "status_changed", f"{d.get('status')} → {update['status']}"))
+    changed = [k for k in ("title", "description", "category", "due_date", "due_time", "priority", "related_name") if (d.get(k) or "") != (update.get(k) or "")]
+    if changed:
+        hist.append(_hist(user, "edited", ", ".join(changed)))
+    update["updated_at"] = now_iso()
+    await db.tasks.update_one({"_id": d["_id"]}, {"$set": update, "$push": {"history": {"$each": hist}}})
+    return _task_out(await db.tasks.find_one({"_id": d["_id"]}), _ist_now())
 
 
-@api.patch("/tasks/{tid}/toggle")
-async def toggle_task(tid: str, user: dict = Depends(get_current_user)):
-    try:
-        oid = ObjectId(tid)
-    except Exception:
-        raise HTTPException(404, "Not found")
-    d = await db.tasks.find_one({"_id": oid})
-    if not d:
-        raise HTTPException(404, "Not found")
-    new_status = "open" if d.get("status") == "done" else "done"
-    update = {"status": new_status, "updated_at": now_iso()}
-    if new_status == "done":
-        update["completed_at"] = now_iso()
-    await db.tasks.update_one({"_id": oid}, {"$set": update})
-    return {"ok": True, "status": new_status}
+@api.patch("/tasks/{tid}/status")
+async def set_task_status(tid: str, payload: TaskStatusIn, user: dict = Depends(get_current_user)):
+    caps = await _task_caps(user)
+    d = await _load_task(tid, user, caps)
+    if d.get("status") == "completed":
+        raise HTTPException(400, "Reopen the task first")
+    await db.tasks.update_one({"_id": d["_id"]}, {
+        "$set": {"status": payload.status, "updated_at": now_iso()},
+        "$push": {"history": _hist(user, "status_changed", f"{d.get('status')} → {payload.status}")},
+    })
+    return _task_out(await db.tasks.find_one({"_id": d["_id"]}), _ist_now())
+
+
+@api.patch("/tasks/{tid}/complete")
+async def complete_task(tid: str, user: dict = Depends(get_current_user)):
+    caps = await _task_caps(user)
+    d = await _load_task(tid, user, caps)
+    if d.get("status") == "completed":
+        return _task_out(d, _ist_now())
+    await db.tasks.update_one({"_id": d["_id"]}, {
+        "$set": {"status": "completed", "completed_at": now_iso(), "completed_by": user["id"],
+                 "completed_by_name": user.get("name", ""), "updated_at": now_iso()},
+        "$push": {"history": _hist(user, "completed")},
+    })
+    return _task_out(await db.tasks.find_one({"_id": d["_id"]}), _ist_now())
+
+
+@api.patch("/tasks/{tid}/reopen")
+async def reopen_task(tid: str, user: dict = Depends(get_current_user)):
+    caps = await _task_caps(user)
+    if not caps["can_manage"]:
+        raise HTTPException(403, "Only Super Admin / Admin / Manager can reopen a task")
+    d = await _load_task(tid, user, caps)
+    if d.get("status") != "completed":
+        return _task_out(d, _ist_now())
+    new_status = "delegated" if d.get("assigned_to") != d.get("created_by") else "not_started"
+    await db.tasks.update_one({"_id": d["_id"]}, {
+        "$set": {"status": new_status, "completed_at": None, "completed_by": "", "completed_by_name": "", "updated_at": now_iso()},
+        "$push": {"history": _hist(user, "reopened")},
+    })
+    return _task_out(await db.tasks.find_one({"_id": d["_id"]}), _ist_now())
 
 
 @api.delete("/tasks/{tid}")
 async def delete_task(tid: str, user: dict = Depends(get_current_user)):
-    try:
-        oid = ObjectId(tid)
-    except Exception:
-        raise HTTPException(404, "Not found")
-    await db.tasks.delete_one({"_id": oid})
+    caps = await _task_caps(user)
+    d = await _load_task(tid, user, caps)
+    if not caps["can_delete"] and d.get("created_by") != user["id"]:
+        raise HTTPException(403, "Forbidden")
+    await db.tasks.delete_one({"_id": d["_id"]})
     return {"ok": True}
 
 
-TODO_PRIORITIES = ["low", "medium", "high", "very_high", "now"]
-TODO_STATUSES = ["not_started", "in_progress", "done"]
-TODO_DEFAULT_CATEGORIES = ["Personal", "Office Work", "Sales", "Legal", "Finance", "Other"]
+async def _migrate_todos_to_tasks():
+    """One-time: fold legacy `todos` into `tasks` and normalise legacy task statuses."""
+    await db.tasks.update_many({"status": "open"}, {"$set": {"status": "not_started"}})
+    await db.tasks.update_many({"status": "done"}, {"$set": {"status": "completed"}})
+    await db.tasks.update_many({"history": {"$exists": False}}, {"$set": {"history": [], "category": "Office Work"}})
+    async for t in db.todos.find({"migrated_task_id": {"$exists": False}}):
+        status = "completed" if t.get("done") or t.get("status") == "done" else (t.get("status") or "not_started")
+        assigned = t.get("delegate_to") or t.get("user_id")
+        assigned_name = t.get("delegate_to_name") or t.get("user_name", "")
+        if status == "not_started" and assigned != t.get("user_id"):
+            status = "delegated"
+        doc = {
+            "title": t.get("text", ""), "description": t.get("description", ""), "category": t.get("category") or "Personal",
+            "related_type": "none", "related_id": "", "related_name": "",
+            "due_date": t.get("due_date", ""), "due_time": "", "priority": t.get("priority", "medium"), "status": status,
+            "assigned_to": assigned, "assigned_to_name": assigned_name,
+            "created_by": t.get("user_id"), "created_by_name": t.get("user_name", ""), "created_at": t.get("created_at", now_iso()),
+            "completed_at": t.get("completed_at") if status == "completed" else None,
+            "completed_by": assigned if status == "completed" else "", "completed_by_name": assigned_name if status == "completed" else "",
+            "history": [{"at": t.get("created_at", now_iso()), "by": t.get("user_id"), "by_name": t.get("user_name", ""), "action": "created", "details": "Migrated from To-Do"}],
+        }
+        res = await db.tasks.insert_one(doc)
+        await db.todos.update_one({"_id": t["_id"]}, {"$set": {"migrated_task_id": str(res.inserted_id)}})
 
 
 class CategoryIn(BaseModel):
@@ -1322,16 +1614,9 @@ class CategoryIn(BaseModel):
 
 @api.get("/todo-categories")
 async def list_todo_categories(user: dict = Depends(get_current_user)):
-    """Return the merged category list — user-added + built-in defaults."""
     docs = await db.todo_categories.find({}).sort("name", 1).to_list(200)
     custom = [d.get("name") for d in docs if d.get("name")]
-    seen = set()
-    merged = []
-    for name in TODO_DEFAULT_CATEGORIES + custom:
-        low = name.strip().lower()
-        if low and low not in seen:
-            seen.add(low)
-            merged.append(name.strip())
+    merged = list(dict.fromkeys([c.strip() for c in TODO_DEFAULT_CATEGORIES + custom if c.strip()]))
     return {"items": merged, "custom": custom, "defaults": TODO_DEFAULT_CATEGORIES}
 
 
@@ -1348,11 +1633,8 @@ async def create_todo_category(payload: CategoryIn, user: dict = Depends(get_cur
     if existing:
         return {"ok": True, "name": name, "existing": True}
     await db.todo_categories.insert_one({
-        "name": name,
-        "name_lower": name.lower(),
-        "created_by": user["id"],
-        "created_by_name": user.get("name", ""),
-        "created_at": now_iso(),
+        "name": name, "name_lower": name.lower(), "created_by": user["id"],
+        "created_by_name": user.get("name", ""), "created_at": now_iso(),
     })
     return {"ok": True, "name": name}
 
@@ -1366,263 +1648,6 @@ async def delete_todo_category(name: str, user: dict = Depends(require_role("sup
         raise HTTPException(404, "Not found")
     return {"ok": True}
 
-
-PRIORITY_SORT_KEY = {"now": 0, "very_high": 1, "high": 2, "medium": 3, "low": 4}
-
-
-async def _todos_for_export(user: dict, start_date: Optional[str], end_date: Optional[str], status: Optional[str]):
-    q = {"$or": [{"user_id": user["id"]}, {"delegate_to": user["id"]}]}
-    if status and status != "all":
-        if status == "done":
-            q["done"] = True
-        else:
-            q["status"] = status
-    docs = await db.todos.find(q).limit(5000).to_list(5000)
-    # Date filter by due_date OR created_at
-    def in_range(t):
-        d = t.get("due_date") or (t.get("created_at", "") or "")[:10]
-        if start_date and d and d < start_date: return False
-        if end_date and d and d > end_date: return False
-        return True
-    docs = [t for t in docs if in_range(t)]
-    docs.sort(key=lambda t: (
-        1 if t.get("done") else 0,
-        PRIORITY_SORT_KEY.get(t.get("priority", "medium"), 3),
-        t.get("due_date") or "9999-12-31",
-    ))
-    return docs
-
-
-@api.get("/todos/export.xlsx")
-async def export_todos_xlsx(
-    start_date: Optional[str] = None,
-    end_date: Optional[str] = None,
-    status: Optional[str] = "all",
-    user: dict = Depends(get_current_user),
-):
-    from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill, Alignment
-    docs = await _todos_for_export(user, start_date, end_date, status)
-    wb = Workbook(); ws = wb.active; ws.title = "Tasks"
-    headers = ["Task", "Description", "Due date", "Priority", "Status", "Category", "Delegate", "Created"]
-    ws.append(headers)
-    hf = Font(bold=True, color="FFFFFF"); hfill = PatternFill("solid", fgColor="0F4C81")
-    for c in ws[1]:
-        c.font = hf; c.fill = hfill; c.alignment = Alignment(horizontal="left")
-    for t in docs:
-        ws.append([
-            t.get("text", ""),
-            t.get("description", ""),
-            t.get("due_date", ""),
-            (t.get("priority", "medium") or "").replace("_", " ").title(),
-            "Done" if t.get("done") else (t.get("status", "not_started") or "").replace("_", " ").title(),
-            t.get("category", ""),
-            t.get("delegate_to_name") or "Self",
-            (t.get("created_at", "") or "")[:10],
-        ])
-    for col_idx, width in enumerate([46, 40, 12, 12, 14, 18, 22, 12], start=1):
-        ws.column_dimensions[chr(64 + col_idx)].width = width
-    stream = io.BytesIO(); wb.save(stream); stream.seek(0)
-    label = f"{start_date or 'all'}_{end_date or 'all'}_{status or 'all'}"
-    return StreamingResponse(
-        stream,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="tasks_{label}.xlsx"'},
-    )
-
-
-@api.get("/todos/export.pdf")
-async def export_todos_pdf(
-    start_date: Optional[str] = None,
-    end_date: Optional[str] = None,
-    status: Optional[str] = "all",
-    user: dict = Depends(get_current_user),
-):
-    from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.lib import colors
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
-    from reportlab.lib.units import mm
-    docs = await _todos_for_export(user, start_date, end_date, status)
-    stream = io.BytesIO()
-    doc = SimpleDocTemplate(stream, pagesize=landscape(A4), leftMargin=12*mm, rightMargin=12*mm, topMargin=12*mm, bottomMargin=12*mm)
-    styles = getSampleStyleSheet()
-    title_style = ParagraphStyle("t", parent=styles["Title"], fontSize=16, textColor=colors.HexColor("#0F4C81"))
-    sub_style = ParagraphStyle("s", parent=styles["Normal"], fontSize=9, textColor=colors.grey)
-    ellipsis = "\u2026"; arrow = "\u2192"
-    label = f"Range: {start_date or ellipsis} {arrow} {end_date or ellipsis} | Status: {status or 'all'}"
-    elements = [
-        Paragraph("Task Tracker Report", title_style),
-        Paragraph(f"Property Hubs Group \u00b7 {label} \u00b7 Generated {datetime.now(timezone.utc).strftime('%d-%b-%Y %H:%M UTC')} \u00b7 By {user.get('name','')}", sub_style),
-        Spacer(1, 8),
-    ]
-    header = ["Task", "Due", "Priority", "Status", "Category", "Delegate"]
-    data = [header]
-    for t in docs:
-        data.append([
-            (t.get("text", "") or "")[:60],
-            t.get("due_date", "") or "-",
-            (t.get("priority", "medium") or "").replace("_", " ").title(),
-            "Done" if t.get("done") else (t.get("status", "not_started") or "").replace("_", " ").title(),
-            (t.get("category", "") or "")[:18],
-            (t.get("delegate_to_name") or "Self")[:18],
-        ])
-    if len(data) == 1:
-        data.append(["No tasks found for this filter.", "", "", "", "", ""])
-    table = Table(data, repeatRows=1, colWidths=[95*mm, 22*mm, 25*mm, 25*mm, 32*mm, 32*mm])
-    table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0F4C81")),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-        ("FONTSIZE", (0, 0), (-1, -1), 8),
-        ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
-        ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#cbd5e1")),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
-    ]))
-    elements.append(table)
-    doc.build(elements)
-    stream.seek(0)
-    label_f = f"{start_date or 'all'}_{end_date or 'all'}_{status or 'all'}"
-    return StreamingResponse(
-        stream, media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="tasks_{label_f}.pdf"'},
-    )
-
-
-class TodoIn(BaseModel):
-    text: str  # kept for backward compat = task title
-    done: bool = False
-    priority: Literal["low", "medium", "high", "very_high", "now"] = "medium"
-    status: Literal["not_started", "in_progress", "done"] = "not_started"
-    category: Optional[str] = "Personal"
-    delegate_to: Optional[str] = ""  # user id
-    delegate_to_name: Optional[str] = ""
-    due_date: Optional[str] = ""  # YYYY-MM-DD
-    description: Optional[str] = ""
-
-
-@api.get("/todos")
-async def list_todos(user: dict = Depends(get_current_user)):
-    """Personal & delegated to-dos: user sees own + tasks delegated TO them."""
-    q = {"$or": [{"user_id": user["id"]}, {"delegate_to": user["id"]}]}
-    docs = await db.todos.find(q).sort([("done", 1), ("due_date", 1), ("created_at", -1)]).limit(500).to_list(500)
-    return [doc_to_out(d) for d in docs]
-
-
-@api.post("/todos")
-async def create_todo(payload: TodoIn, user: dict = Depends(get_current_user)):
-    doc = payload.model_dump()
-    # Sync done <-> status
-    if doc.get("status") == "done":
-        doc["done"] = True
-    elif doc.get("done"):
-        doc["status"] = "done"
-    doc["user_id"] = user["id"]
-    doc["user_name"] = user.get("name", "")
-    doc["created_at"] = now_iso()
-    res = await db.todos.insert_one(doc)
-    doc.pop("_id", None)
-    return {**doc, "id": str(res.inserted_id)}
-
-
-@api.put("/todos/{tid}")
-async def update_todo(tid: str, payload: TodoIn, user: dict = Depends(get_current_user)):
-    try:
-        oid = ObjectId(tid)
-    except Exception:
-        raise HTTPException(404, "Not found")
-    d = await db.todos.find_one({"_id": oid})
-    if not d:
-        raise HTTPException(404, "Not found")
-    if d.get("user_id") != user["id"] and d.get("delegate_to") != user["id"] and user["role"] not in ("super_admin", "admin", "manager"):
-        raise HTTPException(403, "Forbidden")
-    update = payload.model_dump()
-    if update.get("status") == "done":
-        update["done"] = True
-        update["completed_at"] = now_iso()
-    elif update.get("done"):
-        update["status"] = "done"
-        update.setdefault("completed_at", now_iso())
-    else:
-        update["done"] = False
-    update["updated_at"] = now_iso()
-    await db.todos.update_one({"_id": oid}, {"$set": update})
-    return {"ok": True}
-
-
-@api.patch("/todos/{tid}/toggle")
-async def toggle_todo(tid: str, user: dict = Depends(get_current_user)):
-    try:
-        oid = ObjectId(tid)
-    except Exception:
-        raise HTTPException(404, "Not found")
-    d = await db.todos.find_one({"_id": oid})
-    if not d:
-        raise HTTPException(404, "Not found")
-    if d.get("user_id") != user["id"] and d.get("delegate_to") != user["id"] and user["role"] not in ("super_admin", "admin", "manager"):
-        raise HTTPException(403, "Forbidden")
-    new_done = not d.get("done", False)
-    update = {"done": new_done, "status": "done" if new_done else "not_started"}
-    if new_done:
-        update["completed_at"] = now_iso()
-    await db.todos.update_one({"_id": oid}, {"$set": update})
-    return {"ok": True, "done": new_done}
-
-
-@api.delete("/todos/{tid}")
-async def delete_todo(tid: str, user: dict = Depends(get_current_user)):
-    try:
-        oid = ObjectId(tid)
-    except Exception:
-        raise HTTPException(404, "Not found")
-    d = await db.todos.find_one({"_id": oid})
-    if not d:
-        raise HTTPException(404, "Not found")
-    if d.get("user_id") != user["id"] and user["role"] not in ("super_admin", "admin"):
-        raise HTTPException(403, "Forbidden")
-    await db.todos.delete_one({"_id": oid})
-    return {"ok": True}
-
-
-@api.get("/todos/dashboard")
-async def todos_dashboard(user: dict = Depends(get_current_user)):
-    """Task-tracker dashboard aggregate for the current user (owner or delegatee)."""
-    q = {"$or": [{"user_id": user["id"]}, {"delegate_to": user["id"]}]}
-    docs = await db.todos.find(q).limit(2000).to_list(2000)
-    today = datetime.now(timezone.utc).date().isoformat()
-    by_priority = {p: 0 for p in TODO_PRIORITIES}
-    by_status = {s: 0 for s in TODO_STATUSES}
-    by_delegate = {}
-    todays, overdue, completed, total = [], [], [], 0
-    for d in docs:
-        d = doc_to_out(d)
-        total += 1
-        by_priority[d.get("priority", "medium")] = by_priority.get(d.get("priority", "medium"), 0) + 1
-        by_status[d.get("status", "not_started")] = by_status.get(d.get("status", "not_started"), 0) + 1
-        deleg = d.get("delegate_to_name") or "Self"
-        by_delegate[deleg] = by_delegate.get(deleg, 0) + 1
-        if d.get("done"):
-            completed.append(d)
-        else:
-            if d.get("due_date") == today:
-                todays.append(d)
-            elif d.get("due_date") and d.get("due_date") < today:
-                overdue.append(d)
-    return {
-        "counts": {
-            "total": total,
-            "todays": len(todays),
-            "overdue": len(overdue),
-            "completed": len(completed),
-        },
-        "by_priority": by_priority,
-        "by_status": by_status,
-        "by_delegate": [{"name": k, "count": v} for k, v in sorted(by_delegate.items(), key=lambda x: -x[1])[:10]],
-        "todays": todays[:20],
-        "overdue": overdue[:20],
-        "meta": {"priorities": TODO_PRIORITIES, "statuses": TODO_STATUSES, "categories": TODO_DEFAULT_CATEGORIES},
-    }
 
 
 class MeetingIn(BaseModel):
@@ -1771,10 +1796,10 @@ async def productivity_summary(user: dict = Depends(get_current_user)):
     if user["role"] in ("sales_executive", "telecaller", "reception", "document_executive"):
         task_q["assigned_to"] = user["id"]
     todays_tasks = await db.tasks.count_documents(task_q)
-    tasks_done = await db.tasks.count_documents({**task_q, "status": "done"})
-    todo_q = {"user_id": user["id"]}
-    todays_todos = await db.todos.count_documents({**todo_q, "created_at": {"$gte": today, "$lt": tomorrow}})
-    todos_done = await db.todos.count_documents({**todo_q, "created_at": {"$gte": today, "$lt": tomorrow}, "done": True})
+    tasks_done = await db.tasks.count_documents({**task_q, "status": "completed"})
+    todo_q = {"assigned_to": user["id"], "created_at": {"$gte": today, "$lt": tomorrow}}
+    todays_todos = await db.tasks.count_documents(todo_q)
+    todos_done = await db.tasks.count_documents({**todo_q, "status": "completed"})
     def pct(done, total): return 100.0 if not total else round((done / total) * 100, 2)
     return {
         "todays_leads": {"count": todays_leads, "yesterday": yesterday_leads, "delta_pct": delta_pct, "completed_pct": 100.0},
@@ -4437,6 +4462,11 @@ async def startup():
     await db.bills.create_index("bill_no", unique=True)
     await db.bills.create_index([("bill_date", -1)])
     await db.bills.create_index("customer_name")
+    await db.tasks.create_index([("assigned_to", 1), ("status", 1)])
+    try:
+        await _migrate_todos_to_tasks()
+    except Exception as e:
+        logging.warning(f"Todo→Task migration failed: {e}")
     try:
         _init_storage()
     except Exception as e:
