@@ -1,0 +1,25 @@
+{
+  "summary": "End-to-end validation of the rebuilt Lead Follow-up CRM module (iteration 21). Backend: 28/28 pytest cases pass covering meta, RBAC (super/manager/sales), stage validation for all 11 pipeline stages, create+lead-sync (stage/assignee/next follow-up date), overdue detection, list scopes + counts + filters (stage/assignee/status/date/overdue/q by name & phone/lead_id), PUT with reassign/stage/edit history entries, PATCH status + complete alias, DELETE, GET single with history, pipeline-to-followup reassignment sync via PUT /leads/{id}, reminders bell endpoint bucket grouping, XLSX export for super_admin (month/quarter/year/custom + 403 for manager + 400 for custom without dates), CSV import (created + errors), legacy schema_v2 migration (no 'done' status remaining). Frontend: /admin/follow-ups loads, all 4 scope cards (today/upcoming/overdue/completed) render + switchable, filters + overdue-only + clear, table + row-level buttons; new-followup dialog opens, lead search finds sunil + option click auto-fills phone, submit succeeds ('Follow-up added' toast + row appears); history dialog (fu-history-dialog) opens with history-item entries; edit dialog reopens with prefill; inline fu-status-{id} select changes status to In Progress with success toast; header bell (notifications-btn) shows reminder-badge=5 and reminder-popover lists Overdue/Due tomorrow items with reminder-view-all link; super-admin only fu-export-panel visible with period select + Export Excel + Import CSV. Mobile 390x844: no page-level horizontal overflow, cards stack, dialog usable.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_iteration21_followups.py",
+    "/app/test_reports/pytest/iter21_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py has crossed ~7357 lines; the LEAD FOLLOW-UP CRM MODULE (~400 lines starting near 4498) should be split into a dedicated router (routers/followups.py) alongside listings and tasks for maintainability.",
+    "GET /follow-ups fetches up to 5000 docs into memory and filters in Python. This is fine at current data volume (<100 docs) but should be reworked into Mongo queries + skip/limit before scale — noted, not blocking.",
+    "_fu_can_manage relies on hard-coded role tuple FU_MANAGE_ROLES; consider centralising role capability matrices next to the RBAC block for consistency with tasks/leads modules.",
+    "The import endpoint silently maps unknown stage labels to the lead's current stage rather than reporting an error row — acceptable but worth surfacing in {errors} for auditability.",
+    "Follow-up creation stamps schema_v: 2 but the response object also carries it; consider stripping internal fields from _fu_out for cleaner API contract."
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration21_followups.py"],
+  "success_rate": {"backend": "100% (28/28)", "frontend": "100% of covered flows"},
+  "test_credentials": "Used admin@propertyhubs.com + TEST_mgr_iter16 + TEST_sales_tasks from /app/memory/test_credentials.md — all valid.",
+  "seed_data_creation": "Backend test creates 2 TEST_ prefixed leads ('TEST FU Lead' / 'TEST FU Lead 2') and several follow-ups, all hard-deleted at end (test_zz_delete_followups + test_zzz_delete_leads). UI test created one follow-up on existing lead sunil chahaun/LD-1008 marked with 'TEST_UI' — cleaned up post-test via API.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Regression file /app/backend/tests/test_iteration21_followups.py is fully green. Run with `REACT_APP_BACKEND_URL=<preview> python -m pytest backend/tests/test_iteration21_followups.py -n 0`. Note pytest.ini forces xdist -n 2, but this test-suite has module-scoped fixtures and ordered cleanup (test_zz*/test_zzz*) so serial (-n 0) is recommended. Frontend flow uses standard shadcn Select + custom DatePicker (trigger testid = {testid}-trigger) — no changes needed.",
+  "rca of the issue": "No blocking issues discovered. Iteration 21 Follow-up CRM module (stage + assignee sync both ways, 11-stage pipeline, RBAC, reminders bell, super-admin export/import, legacy migration) is production-ready."
+}
