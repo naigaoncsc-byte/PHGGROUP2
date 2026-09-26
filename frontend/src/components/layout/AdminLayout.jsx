@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
-import { api } from "@/lib/api";
-import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, Bell, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home } from "lucide-react";
+import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import NoticePopup from "@/components/NoticePopup";
+import { ReminderBell } from "@/components/followups/ReminderBell";
 
 const baseNav = [
   { to: "/admin", label: "Dashboard", icon: LayoutDashboard, end: true },
@@ -34,17 +34,9 @@ export default function AdminLayout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const [reminderCount, setReminderCount] = useState(0);
   const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => { setMobileOpen(false); }, [location.pathname]);
-
-  useEffect(() => {
-    if (!user || user === false) return;
-    api.get("/leads/reminders/upcoming", { params: { days: 1 } })
-      .then((r) => setReminderCount(r.data?.length || 0))
-      .catch(() => setReminderCount(0));
-  }, [user]);
 
   const nav = (() => {
     let items = [...baseNav];
@@ -138,16 +130,7 @@ export default function AdminLayout() {
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <Button variant="ghost" size="icon" data-testid="notifications-btn" asChild>
-                <Link to="/admin" className="relative">
-                  <Bell size={18} />
-                  {reminderCount > 0 && (
-                    <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-gold text-brand-900 text-[9px] font-bold grid place-items-center" data-testid="reminder-badge">
-                      {reminderCount}
-                    </span>
-                  )}
-                </Link>
-              </Button>
+              <ReminderBell user={user} />
               <div className="md:hidden">
                 <Button variant="outline" size="sm" onClick={doLogout} data-testid="logout-btn-mobile"><LogOut size={14} /></Button>
               </div>

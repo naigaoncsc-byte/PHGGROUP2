@@ -12,14 +12,15 @@ import { ArrowLeft, Phone, MessageSquare, Mail, MapPin, Plus, Calendar as Calend
 import { toast, Toaster } from "sonner";
 import DatePicker from "@/components/DatePicker";
 import LeadJourney from "@/components/LeadJourney";
+import { FollowUpFormDialog } from "@/components/followups/FollowUpFormDialog";
+import { FollowUpHistoryDialog } from "@/components/followups/FollowUpHistoryDialog";
+import { FU_STATUS_META, STAGE_COLOR, fmtD, fmtT } from "@/components/followups/fuMeta";
 
-const PRIORITIES = ["High", "Medium", "Low"];
 const PRIORITY_STYLE = {
   High: "bg-red-100 text-red-700 border-red-200",
   Medium: "bg-amber-100 text-amber-800 border-amber-200",
   Low: "bg-sky-100 text-sky-700 border-sky-200",
 };
-const FOLLOWUP_TYPES = ["Phone Call", "WhatsApp", "SMS", "Email", "Office Visit", "Site Visit"];
 const CHANNEL_ICON = { call: Phone, whatsapp: MessageSquare, sms: MessageSquare, email: Mail, note: FileText };
 const EVENT_STYLE = {
   created: "bg-emerald-500",
@@ -43,7 +44,9 @@ export default function AdminLeadDetail() {
 
   // Dialog states
   const [fuOpen, setFuOpen] = useState(false);
-  const [fuForm, setFuForm] = useState({ title: "", type: "Phone Call", priority: "Medium", due_date: "", due_time: "", notes: "" });
+  const [fuEditing, setFuEditing] = useState(null);
+  const [fuHistory, setFuHistory] = useState(null);
+  const [fuMeta, setFuMeta] = useState(null);
   const [svOpen, setSvOpen] = useState(false);
   const [svForm, setSvForm] = useState({ visit_date: "", visit_time: "", property_address: "", notes: "" });
   const [commOpen, setCommOpen] = useState(false);
@@ -53,13 +56,13 @@ export default function AdminLeadDetail() {
     try {
       const [detail, fu, sv, cm, tl] = await Promise.all([
         api.get(`/leads/${id}/detail`),
-        api.get(`/follow-ups`, { params: { lead_id: id } }),
+        api.get(`/follow-ups`, { params: { lead_id: id, scope: "all" } }),
         api.get(`/site-visits`, { params: { lead_id: id } }),
         api.get(`/leads/${id}/communications`),
         api.get(`/leads/${id}/timeline`),
       ]);
       setLead(detail.data);
-      setFollowUps(fu.data);
+      setFollowUps((fu.data.items || []).slice().sort((a, b) => ((b.follow_up_date || "") + (b.follow_up_time || "")).localeCompare((a.follow_up_date || "") + (a.follow_up_time || ""))));
       setSiteVisits(sv.data);
       setComms(cm.data);
       setTimeline(tl.data);
@@ -68,16 +71,8 @@ export default function AdminLeadDetail() {
       navigate("/admin/leads");
     }
   };
-  useEffect(() => { loadAll(); /* eslint-disable-next-line */ }, [id]);
+  useEffect(() => { loadAll(); api.get("/follow-ups/meta").then((r) => setFuMeta(r.data)).catch(() => {}); /* eslint-disable-next-line */ }, [id]);
 
-  const createFu = async (e) => {
-    e.preventDefault();
-    if (!fuForm.title || !fuForm.due_date) { toast.error("Title and due date required"); return; }
-    await api.post("/follow-ups", { ...fuForm, lead_id: id });
-    toast.success("Follow-up added");
-    setFuOpen(false); setFuForm({ title: "", type: "Phone Call", priority: "Medium", due_date: "", due_time: "", notes: "" });
-    loadAll();
-  };
   const completeFu = async (f) => {
     await api.patch(`/follow-ups/${f.id}/complete`);
     toast.success("Marked complete"); loadAll();
@@ -192,22 +187,32 @@ export default function AdminLeadDetail() {
 
         <TabsContent value="follow-ups" className="mt-6">
           <div className="flex justify-between items-center mb-3">
-            <div className="font-semibold">All follow-ups</div>            <Button size="sm" onClick={() => setFuOpen(true)} className="bg-brand text-white hover:bg-brand-600" data-testid="add-followup-btn"><Plus size={12} className="mr-1" />Follow-up</Button>
+            <div className="font-semibold">Follow-up & conversation history <span className="text-xs text-muted-foreground font-normal">(latest first)</span></div>
+            <Button size="sm" onClick={() => { setFuEditing(null); setFuOpen(true); }} className="bg-brand text-white hover:bg-brand-600" data-testid="add-followup-btn"><Plus size={12} className="mr-1" />Follow-up</Button>
           </div>
           {followUps.length === 0 ? <Empty text="No follow-ups yet." /> :
             <div className="space-y-2">
               {followUps.map((f) => (
-                <div key={f.id} className={`rounded-lg border p-3 flex items-center gap-3 ${f.status === "done" ? "opacity-60 bg-muted/30" : "bg-card"}`} data-testid={`fu-${f.id}`}>
-                  <span className={`text-[10px] uppercase tracking-widest border px-1.5 py-0.5 rounded ${PRIORITY_STYLE[f.priority] || ""}`}>{f.priority}</span>
-                  <div className="flex-1 min-w-0">
-                    <div className={`font-medium ${f.status === "done" ? "line-through" : ""}`}>{f.title}</div>
-                    <div className="text-[10px] text-muted-foreground flex items-center gap-2">
-                      <span>{f.type}</span>·<span>{f.due_date} {f.due_time || ""}</span>
-                      {f.notes && <><span>·</span><span className="truncate">{f.notes}</span></>}
+                <div key={f.id} className={`rounded-lg border p-3 ${f.status === "completed" ? "opacity-70 bg-muted/30" : f.is_overdue ? "bg-red-50/60 border-red-200" : "bg-card"}`} data-testid={`fu-${f.id}`}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`text-[10px] uppercase tracking-widest border px-1.5 py-0.5 rounded ${PRIORITY_STYLE[f.priority] || ""}`}>{f.priority}</span>
+                    <span className={`text-[10px] uppercase tracking-widest px-1.5 py-0.5 rounded ${STAGE_COLOR[f.stage] || "bg-muted"}`}>{fuMeta?.stages.find((s) => s.value === f.stage)?.label || f.stage}</span>
+                    <span className={`text-[10px] border rounded-full px-2 py-0.5 ${f.is_overdue ? FU_STATUS_META.missed.chip : FU_STATUS_META[f.status]?.chip}`}>{f.is_overdue ? "Overdue" : FU_STATUS_META[f.status]?.label}</span>
+                    <span className={`text-xs font-medium ${f.is_overdue ? "text-red-600" : ""}`}>{fmtD(f.follow_up_date)} {fmtT(f.follow_up_time)}</span>
+                    <span className="text-xs text-muted-foreground inline-flex items-center gap-1"><User size={10} />{f.assigned_to_name || "—"}</span>
+                    <div className="ml-auto flex items-center gap-0.5">
+                      {f.status !== "completed" && <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => completeFu(f)} data-testid={`fu-done-${f.id}`}><CheckCircle2 size={14} className="text-emerald-600" /></Button>}
+                      <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => { setFuEditing(f); setFuOpen(true); }} data-testid={`fu-edit-${f.id}`}><Activity size={13} /></Button>
+                      <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => setFuHistory(f)} data-testid={`fu-hist-${f.id}`}><FileText size={13} /></Button>
+                      <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => delFu(f)}><Trash2 size={13} className="text-destructive" /></Button>
                     </div>
                   </div>
-                  {f.status !== "done" && <Button variant="ghost" size="sm" onClick={() => completeFu(f)} data-testid={`fu-done-${f.id}`}><CheckCircle2 size={14} className="text-emerald-600" /></Button>}
-                  <Button variant="ghost" size="sm" onClick={() => delFu(f)}><Trash2 size={13} className="text-destructive" /></Button>
+                  {f.conversation && <p className="text-sm mt-2 whitespace-pre-line">{f.conversation}</p>}
+                  <div className="text-[11px] text-muted-foreground mt-1.5 flex flex-wrap gap-x-3">
+                    {f.next_action && <span>Next: {f.next_action}{f.next_follow_up_date ? ` · ${fmtD(f.next_follow_up_date)} ${fmtT(f.next_follow_up_time)}` : ""}</span>}
+                    <span>{f.type} · by {f.created_by_name || "—"}</span>
+                    {f.completed_by_name && <span>· completed by {f.completed_by_name}</span>}
+                  </div>
                 </div>
               ))}
             </div>
@@ -287,34 +292,8 @@ export default function AdminLeadDetail() {
       </Tabs>
 
       {/* Dialogs */}
-      <Dialog open={fuOpen} onOpenChange={setFuOpen}>
-        <DialogContent>
-          <DialogHeader><DialogTitle className="font-display text-2xl">New follow-up</DialogTitle></DialogHeader>
-          <form onSubmit={createFu} className="space-y-3">
-            <div><Label>Title</Label><Input required value={fuForm.title} onChange={(e) => setFuForm({ ...fuForm, title: e.target.value })} data-testid="fu-title" /></div>
-            <div className="grid grid-cols-2 gap-3">
-              <div><Label>Type</Label>
-                <Select value={fuForm.type} onValueChange={(v) => setFuForm({ ...fuForm, type: v })}>
-                  <SelectTrigger data-testid="fu-type"><SelectValue /></SelectTrigger>
-                  <SelectContent>{FOLLOWUP_TYPES.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
-                </Select>
-              </div>
-              <div><Label>Priority</Label>
-                <Select value={fuForm.priority} onValueChange={(v) => setFuForm({ ...fuForm, priority: v })}>
-                  <SelectTrigger data-testid="fu-priority"><SelectValue /></SelectTrigger>
-                  <SelectContent>{PRIORITIES.map(p => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent>
-                </Select>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div><Label>Due date</Label><DatePicker value={fuForm.due_date} onChange={(v) => setFuForm({ ...fuForm, due_date: v })} testid="fu-date" /></div>
-              <div><Label>Time (HH:MM)</Label><Input type="time" value={fuForm.due_time} onChange={(e) => setFuForm({ ...fuForm, due_time: e.target.value })} /></div>
-            </div>
-            <div><Label>Notes</Label><Textarea rows={2} value={fuForm.notes} onChange={(e) => setFuForm({ ...fuForm, notes: e.target.value })} /></div>
-            <DialogFooter><Button type="submit" className="bg-brand text-white hover:bg-brand-600" data-testid="fu-submit">Save</Button></DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      {fuMeta && <FollowUpFormDialog open={fuOpen} onClose={() => setFuOpen(false)} followUp={fuEditing} meta={fuMeta} lead={lead} onSaved={loadAll} />}
+      <FollowUpHistoryDialog followUp={fuHistory} onClose={() => setFuHistory(null)} />
 
       <Dialog open={svOpen} onOpenChange={setSvOpen}>
         <DialogContent>

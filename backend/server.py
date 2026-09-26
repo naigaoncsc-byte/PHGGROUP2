@@ -799,6 +799,8 @@ async def update_lead(lid: str, p: LeadIn, user: dict = Depends(get_current_user
     if old.get("assigned_to") != update.get("assigned_to"):
         new_name = update.get("assigned_to_name") or "—"
         await _log_timeline(lid, "assigned", f"Assigned to {new_name}", user=user)
+        if update.get("assigned_to"):
+            await _fu_reassign_for_lead(lid, update["assigned_to"], update.get("assigned_to_name") or "", user)
     doc = await db.leads.find_one({"_id": oid})
     return doc_to_out(doc)
 
@@ -4468,6 +4470,11 @@ async def startup():
         await _migrate_todos_to_tasks()
     except Exception as e:
         logging.warning(f"Todo→Task migration failed: {e}")
+    await db.follow_ups.create_index([("assigned_to", 1), ("status", 1), ("follow_up_date", 1)])
+    try:
+        await _migrate_followups_v2()
+    except Exception as e:
+        logging.warning(f"Follow-up v2 migration failed: {e}")
     try:
         _init_storage()
     except Exception as e:
@@ -4494,12 +4501,400 @@ async def startup():
 
 class FollowUpIn(BaseModel):
     lead_id: str
-    title: str
-    type: Literal["Phone Call", "WhatsApp", "SMS", "Email", "Office Visit", "Site Visit"] = "Phone Call"
+    stage: str = "follow_up"
+    assigned_to: Optional[str] = ""
+    assigned_to_name: Optional[str] = ""
+    follow_up_date: str                       # YYYY-MM-DD (IST)
+    follow_up_time: Optional[str] = ""        # HH:MM
     priority: Literal["High", "Medium", "Low"] = "Medium"
-    due_date: str
-    due_time: Optional[str] = ""
-    notes: Optional[str] = ""
+    type: Literal["Phone Call", "WhatsApp", "SMS", "Email", "Office Visit", "Site Visit"] = "Phone Call"
+    conversation: Optional[str] = ""
+    next_action: Optional[str] = ""
+    next_follow_up_date: Optional[str] = ""
+    next_follow_up_time: Optional[str] = ""
+    status: Literal["pending", "in_progress", "completed", "missed"] = "pending"
+    phone: Optional[str] = ""
+
+
+class FollowUpStatusIn(BaseModel):
+    status: Literal["pending", "in_progress", "completed", "missed"]
+
+
+FU_MANAGE_ROLES = ("super_admin", "admin", "manager", "team_leader")
+FU_OPEN = ("pending", "in_progress")
+
+
+def _fu_can_manage(user: dict) -> bool:
+    return user["role"] in FU_MANAGE_ROLES
+
+
+def _fu_oid(fid: str) -> ObjectId:
+    try:
+        return ObjectId(fid)
+    except Exception:
+        raise HTTPException(404, "Not found")
+
+
+def _fu_out(d: dict, now: datetime) -> dict:
+    f = doc_to_out(dict(d))
+    today = now.date().isoformat()
+    due = f.get("follow_up_date") or ""
+    f["is_overdue"] = bool(due and f.get("status") in FU_OPEN and (due < today or (due == today and (f.get("follow_up_time") or "23:59") < now.strftime("%H:%M"))))
+    f["is_today"] = due == today and f.get("status") in FU_OPEN
+    return f
+
+
+async def _fu_load(fid: str, user: dict) -> dict:
+    d = await db.follow_ups.find_one({"_id": _fu_oid(fid)})
+    if not d:
+        raise HTTPException(404, "Not found")
+    if not _fu_can_manage(user) and user["id"] not in (d.get("assigned_to"), d.get("created_by")):
+        raise HTTPException(403, "Forbidden")
+    return d
+
+
+async def _fu_resolve_assignee(assigned_to: str, user: dict) -> tuple:
+    if not assigned_to:
+        return user["id"], user.get("name", "")
+    if assigned_to != user["id"] and not _fu_can_manage(user):
+        raise HTTPException(403, "Only admins can assign follow-ups to other staff")
+    u = await db.users.find_one({"_id": _fu_oid(assigned_to)}, {"name": 1, "email": 1})
+    if not u:
+        raise HTTPException(400, "Assigned staff not found")
+    return assigned_to, u.get("name") or u.get("email", "")
+
+
+async def _fu_sync_lead(lead: dict, stage: str, assigned_to: str, assigned_to_name: str, next_date: str, user: dict):
+    """Keep the Lead Pipeline in step with the follow-up (stage + assignee + next follow-up date)."""
+    upd = {}
+    if stage and stage != lead.get("stage") and stage in JOURNEY_LABEL:
+        upd["stage"] = stage
+        await _log_timeline(str(lead["_id"]), "status", f"Stage: {lead.get('stage', '—')} → {stage} (via follow-up)", user=user)
+    if assigned_to and assigned_to != lead.get("assigned_to"):
+        upd["assigned_to"] = assigned_to
+        upd["assigned_to_name"] = assigned_to_name
+        await _log_timeline(str(lead["_id"]), "assigned", f"Assigned to {assigned_to_name} (via follow-up)", user=user)
+    if next_date and next_date != lead.get("follow_up_date"):
+        upd["follow_up_date"] = next_date
+    if upd:
+        upd["updated_at"] = now_iso()
+        await db.leads.update_one({"_id": lead["_id"]}, {"$set": upd})
+
+
+async def _fu_reassign_for_lead(lead_id: str, assigned_to: str, assigned_to_name: str, user: dict):
+    """Pipeline → follow-ups: move open follow-ups of a lead to its new assignee."""
+    await db.follow_ups.update_many(
+        {"lead_id": lead_id, "status": {"$in": list(FU_OPEN)}, "assigned_to": {"$ne": assigned_to}},
+        {"$set": {"assigned_to": assigned_to, "assigned_to_name": assigned_to_name, "updated_at": now_iso()},
+         "$push": {"history": _hist(user, "reassigned", f"→ {assigned_to_name} (from Lead Pipeline)")}},
+    )
+
+
+@api.get("/follow-ups/meta")
+async def followups_meta(user: dict = Depends(get_current_user)):
+    staff = await db.users.find({"role": {"$nin": ["customer"]}, "active": {"$ne": False}}, {"name": 1, "email": 1, "role": 1}).to_list(1000)
+    return {
+        "can_manage": _fu_can_manage(user),
+        "can_export": user["role"] == "super_admin",
+        "me": {"id": user["id"], "name": user.get("name", ""), "role": user["role"]},
+        "staff": sorted([{"id": str(u["_id"]), "name": u.get("name") or u.get("email", ""), "role": u.get("role", "")} for u in staff], key=lambda x: x["name"].lower()),
+        "stages": [{"value": k, "label": v} for k, v in JOURNEY_LABEL.items()],
+        "statuses": ["pending", "in_progress", "completed", "missed"],
+        "today_ist": _ist_today(),
+    }
+
+
+@api.get("/follow-ups/reminders")
+async def followup_reminders(user: dict = Depends(get_current_user)):
+    """Bell feed: my open follow-ups that are overdue, due today or due tomorrow (IST)."""
+    now = _ist_now()
+    today = now.date().isoformat()
+    tomorrow = (now.date() + timedelta(days=1)).isoformat()
+    q: dict = {"status": {"$in": list(FU_OPEN)}, "follow_up_date": {"$lte": tomorrow, "$ne": ""}}
+    if user["role"] != "super_admin":
+        q["assigned_to"] = user["id"]
+    docs = await db.follow_ups.find(q).sort([("follow_up_date", 1), ("follow_up_time", 1)]).limit(50).to_list(50)
+    items = []
+    for d in docs:
+        f = _fu_out(d, now)
+        f["bucket"] = "overdue" if f["is_overdue"] else ("today" if f["follow_up_date"] == today else "tomorrow")
+        items.append(f)
+    return {"items": items, "count": len(items), "today_ist": today}
+
+
+@api.get("/follow-ups")
+async def list_followups(
+    scope: Optional[str] = "all",          # today | upcoming | overdue | completed | all
+    lead_id: Optional[str] = None,
+    stage: Optional[str] = None,
+    assigned_to: Optional[str] = None,
+    status: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    overdue: Optional[bool] = None,
+    q: Optional[str] = None,
+    user: dict = Depends(get_current_user),
+):
+    query: dict = {}
+    if lead_id:
+        query["lead_id"] = lead_id
+    if not _fu_can_manage(user):
+        query["$or"] = [{"assigned_to": user["id"]}, {"created_by": user["id"]}]
+    now = _ist_now()
+    today = now.date().isoformat()
+    all_items = [_fu_out(d, now) for d in await db.follow_ups.find(query).limit(5000).to_list(5000)]
+    counts = {
+        "today": sum(1 for f in all_items if f["is_today"]),
+        "upcoming": sum(1 for f in all_items if f.get("status") in FU_OPEN and (f.get("follow_up_date") or "") > today),
+        "overdue": sum(1 for f in all_items if f["is_overdue"]),
+        "completed": sum(1 for f in all_items if f.get("status") == "completed"),
+        "all": len(all_items),
+    }
+    items = all_items
+    if scope == "today":
+        items = [f for f in items if f["is_today"]]
+    elif scope == "upcoming":
+        items = [f for f in items if f.get("status") in FU_OPEN and (f.get("follow_up_date") or "") > today]
+    elif scope == "overdue":
+        items = [f for f in items if f["is_overdue"]]
+    elif scope == "completed":
+        items = [f for f in items if f.get("status") == "completed"]
+    if stage and stage != "all":
+        items = [f for f in items if f.get("stage") == stage]
+    if assigned_to and assigned_to != "all":
+        items = [f for f in items if f.get("assigned_to") == assigned_to]
+    if status and status != "all":
+        items = [f for f in items if f.get("status") == status]
+    if overdue:
+        items = [f for f in items if f["is_overdue"]]
+    if date_from:
+        items = [f for f in items if (f.get("follow_up_date") or "") >= date_from]
+    if date_to:
+        items = [f for f in items if (f.get("follow_up_date") or "") and f["follow_up_date"] <= date_to]
+    if q:
+        ql = q.lower().strip()
+        items = [f for f in items if ql in (f.get("lead_name") or "").lower() or ql in (f.get("phone") or "") or ql in (f.get("lead_code") or "").lower()]
+    rev = scope == "completed"
+    items.sort(key=lambda f: ((f.get("completed_at") or "") if rev else ((f.get("follow_up_date") or "9999"), f.get("follow_up_time") or "")), reverse=rev)
+    return {"items": items, "counts": counts, "today_ist": today}
+
+
+@api.get("/follow-ups/export.xlsx")
+async def export_followups(
+    period: Literal["month", "quarter", "year", "custom"] = "month",
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    user: dict = Depends(require_role("super_admin")),
+):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    today = _ist_now().date()
+    if period == "month":
+        start, end = today.replace(day=1), today
+    elif period == "quarter":
+        qm = 3 * ((today.month - 1) // 3) + 1
+        start, end = today.replace(month=qm, day=1), today
+    elif period == "year":
+        start, end = today.replace(month=1, day=1), today
+    else:
+        if not (date_from and date_to):
+            raise HTTPException(400, "date_from and date_to are required for a custom range")
+        start, end = date_from, date_to
+    start, end = str(start), str(end)
+    docs = await db.follow_ups.find({"follow_up_date": {"$gte": start, "$lte": end}}).sort([("follow_up_date", 1), ("follow_up_time", 1)]).to_list(20000)
+    wb = Workbook(); ws = wb.active; ws.title = "Follow-ups"
+    ws.append(["Lead code", "Customer", "Phone", "Stage", "Assigned to", "Follow-up date", "Time", "Priority", "Type", "Conversation", "Next action", "Next follow-up date", "Next time", "Status", "Created by", "Created at", "Completed at", "Completed by"])
+    for c in ws[1]:
+        c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="0F4C81")
+    for d in docs:
+        ws.append([d.get("lead_code", ""), d.get("lead_name", ""), d.get("phone", ""), JOURNEY_LABEL.get(d.get("stage", ""), d.get("stage", "")), d.get("assigned_to_name", ""),
+                   _fmt_in_date(d.get("follow_up_date")), d.get("follow_up_time", ""), d.get("priority", ""), d.get("type", ""), d.get("conversation", ""), d.get("next_action", ""),
+                   _fmt_in_date(d.get("next_follow_up_date")), d.get("next_follow_up_time", ""), (d.get("status") or "").replace("_", " ").title(), d.get("created_by_name", ""),
+                   _fmt_in_date((d.get("created_at") or "")[:10]), _fmt_in_date((d.get("completed_at") or "")[:10]), d.get("completed_by_name", "")])
+    for i, w in enumerate([10, 24, 14, 18, 20, 14, 8, 10, 12, 40, 30, 14, 8, 12, 18, 12, 12, 18], start=1):
+        ws.column_dimensions[chr(64 + i)].width = w
+    stream = io.BytesIO(); wb.save(stream); stream.seek(0)
+    return StreamingResponse(stream, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f'attachment; filename="followups_{period}_{start}_{end}.xlsx"'})
+
+
+@api.post("/follow-ups/import")
+async def import_followups(file: UploadFile = File(...), user: dict = Depends(require_role("super_admin"))):
+    """Import follow-ups from XLSX/CSV. Columns: Lead code | Phone | Stage | Assigned to | Follow-up date | Time | Priority | Type | Conversation | Next action | Next follow-up date | Next time | Status."""
+    from openpyxl import load_workbook
+    raw = await file.read()
+    rows: list = []
+    if (file.filename or "").lower().endswith(".csv"):
+        rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"))))
+    else:
+        wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        rows = [[("" if c is None else str(c)) for c in r] for r in wb.active.iter_rows(values_only=True)]
+    if not rows:
+        raise HTTPException(400, "Empty file")
+    header = [h.strip().lower() for h in rows[0]]
+    def col(r, *names):
+        for n in names:
+            if n in header:
+                v = r[header.index(n)] if header.index(n) < len(r) else ""
+                return (str(v).strip() if v is not None else "")
+        return ""
+    stage_by_label = {v.lower(): k for k, v in JOURNEY_LABEL.items()}
+    staff = {u.get("name", "").lower(): (str(u["_id"]), u.get("name", "")) async for u in db.users.find({"role": {"$nin": ["customer"]}}, {"name": 1})}
+    created, errors = 0, []
+    for i, r in enumerate(rows[1:], start=2):
+        if not any(str(c).strip() for c in r):
+            continue
+        code, phone = col(r, "lead code", "lead_code"), re.sub(r"\D", "", col(r, "phone", "phone number"))
+        lead = None
+        if code:
+            lead = await db.leads.find_one({"lead_code": code, "deleted_at": {"$exists": False}})
+        if not lead and phone:
+            lead = await db.leads.find_one({"phone": {"$regex": phone[-10:] + "$"}, "deleted_at": {"$exists": False}})
+        if not lead:
+            errors.append(f"Row {i}: lead not found (code '{code}', phone '{phone}')"); continue
+        date_raw = col(r, "follow-up date", "follow up date", "follow_up_date", "date")
+        date_iso = ""
+        for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y-%m-%d %H:%M:%S"):
+            try:
+                date_iso = datetime.strptime(date_raw[:19], fmt).date().isoformat(); break
+            except ValueError:
+                continue
+        if not date_iso:
+            errors.append(f"Row {i}: invalid date '{date_raw}'"); continue
+        stage_raw = col(r, "stage").lower().replace("-", " ").replace("_", " ")
+        stage = stage_by_label.get(stage_raw) or stage_raw.replace(" ", "_") or lead.get("stage", "follow_up")
+        if stage not in JOURNEY_LABEL:
+            stage = lead.get("stage", "follow_up")
+        aname = col(r, "assigned to", "assigned_to", "assignee").lower()
+        aid, aname_final = staff.get(aname) or (lead.get("assigned_to") or user["id"], lead.get("assigned_to_name") or user.get("name", ""))
+        status = col(r, "status").lower().replace(" ", "_") or "pending"
+        if status not in ("pending", "in_progress", "completed", "missed"):
+            status = "pending"
+        prio = col(r, "priority").title() or "Medium"
+        doc = {
+            "lead_id": str(lead["_id"]), "lead_name": lead.get("name", ""), "lead_code": lead.get("lead_code", ""), "phone": lead.get("phone", ""),
+            "stage": stage, "assigned_to": aid, "assigned_to_name": aname_final, "follow_up_date": date_iso, "follow_up_time": col(r, "time", "follow-up time")[:5],
+            "priority": prio if prio in ("High", "Medium", "Low") else "Medium", "type": col(r, "type") or "Phone Call", "conversation": col(r, "conversation", "notes", "details"),
+            "next_action": col(r, "next action", "next_action"), "next_follow_up_date": col(r, "next follow-up date", "next follow up date", "next_follow_up_date"), "next_follow_up_time": col(r, "next time")[:5],
+            "status": status, "schema_v": 2, "created_at": now_iso(), "created_by": user["id"], "created_by_name": user.get("name", ""),
+            "completed_at": now_iso() if status == "completed" else None, "completed_by": user["id"] if status == "completed" else "", "completed_by_name": user.get("name", "") if status == "completed" else "",
+            "history": [_hist(user, "created", "Imported from file")],
+        }
+        await db.follow_ups.insert_one(doc)
+        created += 1
+    return {"ok": True, "created": created, "errors": errors[:50], "error_count": len(errors)}
+
+
+@api.get("/follow-ups/{fid}")
+async def get_followup(fid: str, user: dict = Depends(get_current_user)):
+    return _fu_out(await _fu_load(fid, user), _ist_now())
+
+
+@api.post("/follow-ups")
+async def create_followup(p: FollowUpIn, user: dict = Depends(get_current_user)):
+    lead = await db.leads.find_one({"_id": _fu_oid(p.lead_id), "deleted_at": {"$exists": False}})
+    if not lead:
+        raise HTTPException(404, "Lead not found")
+    if not _fu_can_manage(user) and lead.get("assigned_to") not in (None, "", user["id"]):
+        raise HTTPException(403, "This lead is assigned to someone else")
+    if p.stage not in JOURNEY_LABEL:
+        raise HTTPException(400, "Invalid stage")
+    aid, aname = await _fu_resolve_assignee(p.assigned_to or lead.get("assigned_to") or "", user)
+    doc = p.model_dump()
+    doc.update({"assigned_to": aid, "assigned_to_name": aname, "lead_name": lead.get("name", ""), "lead_code": lead.get("lead_code", ""),
+                "phone": p.phone or lead.get("phone", ""), "schema_v": 2, "created_at": now_iso(), "created_by": user["id"], "created_by_name": user.get("name", ""),
+                "completed_at": None, "completed_by": "", "completed_by_name": "", "history": [_hist(user, "created", f"{JOURNEY_LABEL[p.stage]} · assigned to {aname}")]})
+    if doc["status"] == "completed":
+        doc.update({"completed_at": now_iso(), "completed_by": user["id"], "completed_by_name": user.get("name", "")})
+    res = await db.follow_ups.insert_one(doc)
+    await _fu_sync_lead(lead, p.stage, aid, aname, p.next_follow_up_date or p.follow_up_date, user)
+    await _log_timeline(p.lead_id, "followup", f"Follow-up ({JOURNEY_LABEL[p.stage]}) on {_fmt_in_date(p.follow_up_date)} {p.follow_up_time or ''}".strip(), (p.conversation or "")[:200], user=user)
+    return _fu_out({**doc, "_id": res.inserted_id}, _ist_now())
+
+
+@api.put("/follow-ups/{fid}")
+async def update_followup(fid: str, p: FollowUpIn, user: dict = Depends(get_current_user)):
+    d = await _fu_load(fid, user)
+    lead = await db.leads.find_one({"_id": _fu_oid(d["lead_id"])})
+    if p.stage not in JOURNEY_LABEL:
+        raise HTTPException(400, "Invalid stage")
+    upd = p.model_dump()
+    upd["lead_id"] = d["lead_id"]
+    hist = []
+    if p.assigned_to and p.assigned_to != d.get("assigned_to"):
+        aid, aname = await _fu_resolve_assignee(p.assigned_to, user)
+        upd["assigned_to"], upd["assigned_to_name"] = aid, aname
+        hist.append(_hist(user, "reassigned", f"{d.get('assigned_to_name') or '—'} → {aname}"))
+    else:
+        upd["assigned_to"], upd["assigned_to_name"] = d.get("assigned_to"), d.get("assigned_to_name")
+    if p.stage != d.get("stage"):
+        hist.append(_hist(user, "stage_changed", f"{JOURNEY_LABEL.get(d.get('stage'), d.get('stage'))} → {JOURNEY_LABEL[p.stage]}"))
+    if p.status != d.get("status"):
+        hist.append(_hist(user, "status_changed", f"{d.get('status')} → {p.status}"))
+        if p.status == "completed":
+            upd.update({"completed_at": now_iso(), "completed_by": user["id"], "completed_by_name": user.get("name", "")})
+        elif d.get("status") == "completed":
+            upd.update({"completed_at": None, "completed_by": "", "completed_by_name": ""})
+    changed = [k for k in ("follow_up_date", "follow_up_time", "priority", "type", "conversation", "next_action", "next_follow_up_date", "next_follow_up_time") if (d.get(k) or "") != (upd.get(k) or "")]
+    if changed:
+        hist.append(_hist(user, "edited", ", ".join(k.replace("_", " ") for k in changed)))
+    upd["phone"] = p.phone or d.get("phone") or (lead or {}).get("phone", "")
+    upd["updated_at"] = now_iso()
+    await db.follow_ups.update_one({"_id": d["_id"]}, {"$set": upd, "$push": {"history": {"$each": hist}}})
+    if lead:
+        await _fu_sync_lead(lead, p.stage, upd["assigned_to"], upd["assigned_to_name"], p.next_follow_up_date or "", user)
+        if hist:
+            await _log_timeline(d["lead_id"], "followup", "Follow-up updated: " + "; ".join(h["action"].replace("_", " ") for h in hist), user=user)
+    return _fu_out(await db.follow_ups.find_one({"_id": d["_id"]}), _ist_now())
+
+
+@api.patch("/follow-ups/{fid}/status")
+async def set_followup_status(fid: str, p: FollowUpStatusIn, user: dict = Depends(get_current_user)):
+    d = await _fu_load(fid, user)
+    upd = {"status": p.status, "updated_at": now_iso()}
+    if p.status == "completed":
+        upd.update({"completed_at": now_iso(), "completed_by": user["id"], "completed_by_name": user.get("name", "")})
+    elif d.get("status") == "completed":
+        upd.update({"completed_at": None, "completed_by": "", "completed_by_name": ""})
+    await db.follow_ups.update_one({"_id": d["_id"]}, {"$set": upd, "$push": {"history": _hist(user, "status_changed", f"{d.get('status')} → {p.status}")}})
+    await _log_timeline(d["lead_id"], "followup", f"Follow-up marked {p.status.replace('_', ' ')}", user=user)
+    return _fu_out(await db.follow_ups.find_one({"_id": d["_id"]}), _ist_now())
+
+
+@api.patch("/follow-ups/{fid}/complete")
+async def complete_followup(fid: str, user: dict = Depends(get_current_user)):
+    return await set_followup_status(fid, FollowUpStatusIn(status="completed"), user)
+
+
+@api.delete("/follow-ups/{fid}")
+async def delete_followup(fid: str, user: dict = Depends(get_current_user)):
+    d = await _fu_load(fid, user)
+    if not _fu_can_manage(user) and d.get("created_by") != user["id"]:
+        raise HTTPException(403, "Forbidden")
+    await db.follow_ups.delete_one({"_id": d["_id"]})
+    return {"ok": True}
+
+
+async def _migrate_followups_v2():
+    """Legacy follow-ups → v2 shape (stage/assignee from lead, IST date fields, history). Idempotent."""
+    async for d in db.follow_ups.find({"schema_v": {"$ne": 2}}):
+        lead = None
+        try:
+            lead = await db.leads.find_one({"_id": ObjectId(d.get("lead_id", ""))})
+        except Exception:
+            pass
+        lead = lead or {}
+        status = "completed" if d.get("status") == "done" else ("pending" if d.get("status") in (None, "pending") else d.get("status"))
+        aid = lead.get("assigned_to") or d.get("created_by") or ""
+        upd = {
+            "schema_v": 2, "status": status, "stage": lead.get("stage") or "follow_up",
+            "assigned_to": aid, "assigned_to_name": lead.get("assigned_to_name") if lead.get("assigned_to") else d.get("created_by_name", ""),
+            "lead_name": lead.get("name", ""), "lead_code": lead.get("lead_code", ""), "phone": lead.get("phone", ""),
+            "follow_up_date": d.get("due_date", ""), "follow_up_time": d.get("due_time", ""),
+            "conversation": d.get("notes", "") or d.get("title", ""), "next_action": "", "next_follow_up_date": "", "next_follow_up_time": "",
+            "history": d.get("history") or [{"at": d.get("created_at", now_iso()), "by": d.get("created_by", ""), "by_name": d.get("created_by_name", ""), "action": "created", "details": d.get("title", "")}],
+        }
+        await db.follow_ups.update_one({"_id": d["_id"]}, {"$set": upd})
 
 
 class SiteVisitIn(BaseModel):
@@ -4525,69 +4920,6 @@ async def _touch_lead_first_contact(lid: str, user: dict):
     if lead and lead.get("stage") == "new":
         await db.leads.update_one({"_id": ObjectId(lid)}, {"$set": {"stage": "contacted", "updated_at": now_iso()}})
         await _log_timeline(lid, "status", "Stage: new → contacted (auto on first comm)", user=user)
-
-
-@api.get("/follow-ups")
-async def list_followups(scope: Optional[str] = "all", lead_id: Optional[str] = None, user: dict = Depends(get_current_user)):
-    q = {}
-    if lead_id:
-        q["lead_id"] = lead_id
-    if user["role"] in ("sales_executive", "telecaller"):
-        q["created_by"] = user["id"]
-    today = datetime.now(timezone.utc).date().isoformat()
-    tomorrow = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
-    if scope == "overdue":
-        q["due_date"] = {"$lt": today}
-        q["status"] = {"$ne": "done"}
-    elif scope == "today":
-        q["due_date"] = today
-    elif scope == "tomorrow":
-        q["due_date"] = tomorrow
-    elif scope == "upcoming":
-        q["due_date"] = {"$gt": tomorrow}
-    docs = await db.follow_ups.find(q).sort([("due_date", 1), ("due_time", 1)]).limit(500).to_list(500)
-    return [doc_to_out(d) for d in docs]
-
-
-@api.post("/follow-ups")
-async def create_followup(p: FollowUpIn, user: dict = Depends(get_current_user)):
-    lead = await db.leads.find_one({"_id": ObjectId(p.lead_id)})
-    if not lead:
-        raise HTTPException(404, "Lead not found")
-    doc = p.model_dump()
-    doc["status"] = "pending"
-    doc["created_at"] = now_iso()
-    doc["created_by"] = user["id"]
-    doc["created_by_name"] = user.get("name", "")
-    res = await db.follow_ups.insert_one(doc)
-    doc["id"] = str(res.inserted_id)
-    doc.pop("_id", None)
-    await _log_timeline(p.lead_id, "followup", f"Follow-up: {p.title}", f"{p.type} · {p.priority} · {p.due_date}", user=user)
-    return doc
-
-
-@api.patch("/follow-ups/{fid}/complete")
-async def complete_followup(fid: str, user: dict = Depends(get_current_user)):
-    try:
-        oid = ObjectId(fid)
-    except Exception:
-        raise HTTPException(404, "Not found")
-    doc = await db.follow_ups.find_one({"_id": oid})
-    if not doc:
-        raise HTTPException(404, "Not found")
-    await db.follow_ups.update_one({"_id": oid}, {"$set": {"status": "done", "completed_at": now_iso(), "completed_by": user["id"], "completed_by_name": user.get("name", "")}})
-    await _log_timeline(doc["lead_id"], "followup", f"Follow-up completed: {doc.get('title','')}", user=user)
-    return {"ok": True}
-
-
-@api.delete("/follow-ups/{fid}")
-async def delete_followup(fid: str, user: dict = Depends(get_current_user)):
-    try:
-        oid = ObjectId(fid)
-    except Exception:
-        raise HTTPException(404, "Not found")
-    await db.follow_ups.delete_one({"_id": oid})
-    return {"ok": True}
 
 
 @api.get("/site-visits")
@@ -4704,6 +5036,7 @@ async def bulk_assign(p: BulkAssignIn, user: dict = Depends(require_role("super_
     )
     for lid in p.lead_ids:
         await _log_timeline(lid, "bulk", f"Bulk-assigned to {p.assigned_to_name}", user=user)
+        await _fu_reassign_for_lead(lid, p.assigned_to, p.assigned_to_name, user)
     return {"ok": True, "matched": r.matched_count, "modified": r.modified_count}
 
 
