@@ -7577,7 +7577,11 @@ async def _dx_import_sheet(spec: dict, rows: list, user: dict) -> dict:
                 elif k == "user_name":
                     doc["user_id"], doc["user_name"] = hit
             elif kind == "lead" and val:
-                lead = await db.leads.find_one({"$or": [{"lead_code": val}, {"phone": {"$regex": re.sub(r"\D", "", str(val))[-10:] + "$"}}], "deleted_at": {"$exists": False}}) if val else None
+                digits = re.sub(r"\D", "", str(val))
+                ors = [{"lead_code": str(val).strip()}]
+                if len(digits) >= 10:
+                    ors.append({"phone": {"$regex": digits[-10:] + "$"}})
+                lead = await db.leads.find_one({"$or": ors, "deleted_at": {"$exists": False}})
                 if not lead:
                     errors.append(f"Row {rn}: lead '{val}' not found"); doc = None; break
                 doc.update({"lead_id": str(lead["_id"]), "lead_code": lead.get("lead_code", ""), "lead_name": lead.get("name", ""), "phone": doc.get("phone") or lead.get("phone", "")})
@@ -7594,7 +7598,7 @@ async def _dx_import_sheet(spec: dict, rows: list, user: dict) -> dict:
             for uk in spec.get("unique") or []:
                 parts = uk.split("+")
                 if all(doc.get(p) not in (None, "", []) for p in parts):
-                    existing = await coll.find_one({p: doc[p] for p in parts})
+                    existing = await coll.find_one({**{p: doc[p] for p in parts}, "deleted_at": {"$exists": False}})
                     if existing:
                         break
         doc = {k: v for k, v in doc.items() if not (v is None and k in types)}

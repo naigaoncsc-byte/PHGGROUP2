@@ -1,0 +1,36 @@
+{
+  "summary": "Iteration 22 — Data Centre (Super Admin Excel Export/Import). Backend: 35/35 pytest cases pass, covering /data/modules (super_admin=14 modules with reports.importable=false, manager 403); /data/export.xlsx for all 14 module keys with period=all (verified first header cell is 'ID' except reports, legal has 2 sheets Agreements+Quotations, website has 4 sheets, reports has 5 summary sheets), period=month|quarter|year, period=custom rejected without dates (400), period=custom narrow future range returns only header row (0 data rows), unknown module 404, manager 403; leads round-trip export → modify Notes on row 2 + append TEST_DX Lead → POST /data/import returns created=1 updated>=1 with lead_code auto-generated + assigned_to resolved; existing lead's notes persisted via GET /leads/{id}/detail; idempotent re-import returns created=0; module-specific imports work for customers (upsert by phone/email), staff (upsert by email), listings (listing_code auto), attendance (unknown staff → error row), follow_ups (unknown lead → error row), website multi-sheet (Branches processed, misnamed sheet skipped with message), legal Agreements new row, bills new row; POST module=reports → 400; manager POST → 403; CSV import path works for single-sheet modules. Frontend (super_admin): Sidebar 'Data Centre' link present → /admin/data lists 14 dx-module-{key} bars each with dx-period-{key} select + dx-export-{key} button + dx-import-{key} file input (absent for reports as required); switching leads period to 'Custom dates' renders dx-from-leads-trigger + dx-to-leads-trigger DatePickers; clicking Export without dates raises 'Pick both From and To dates' toast; expect_download succeeds for leads (leads_all.xlsx) and reports (reports_month.xlsx); CSV import via dx-import-leads opens dx-import-result dialog with created=1/updated=0/errors=0. All 13 module pages render their bar (dx-bar-properties/listings/leads/site_visits/meetings/customers/staff/attendance/leaves/reports/legal/bills/website); reports page confirmed to have no import input. Manager RBAC: no Data Centre sidebar link, no dx-bar on /admin/leads, /admin/data URL still renders shell (data-centre-page testid) but ExportImportBar components return null → 0 bars, no crash (API returns 403 as expected). Mobile 390x844: /admin/data renders, scrollWidth==clientWidth==390 (no horizontal overflow).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/data/import (leads/follow_ups reference resolution)", "issue": "Lead reference resolver uses `phone $regex` OR match against last-10 digits stripped from the supplied value; when the value has no digits the regex becomes '$' and matches ANY lead (first-hit). E.g. importing a follow-up with Lead code 'LDCODEONLYNOMATCH' silently resolves to some existing lead. Suggest requiring digits or anchoring with `^` when value has fewer than 10 digits."},
+      {"endpoint": "POST /api/data/import (upsert unique-key match)", "issue": "The unique-key existing-doc lookup (`_dx_import_sheet`) does not filter out soft-deleted docs (`deleted_at`), so re-importing a phone/email that belongs to a soft-deleted lead/customer updates the tombstone instead of creating a fresh row. Consider adding `{'deleted_at': {'$exists': False}}` to the find_one filter."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_iteration22_data_centre.py",
+    "/app/test_reports/pytest/iter22_results.xml"
+  ],
+  "action_items": [
+    "(Minor, not blocking) Filter `deleted_at` when matching unique keys in _dx_import_sheet to avoid resurrecting soft-deleted rows on Excel re-import.",
+    "(Minor) Harden lead phone regex in follow_ups/site_visits import to avoid catch-all match when supplied lead code has no digits (regex becomes '$' → matches any phone)."
+  ],
+  "critical_code_review_comments": [
+    "server.py has grown past 7690 lines. Data Centre block (~7314-7647) is a coherent ~330-line unit and should be moved to routers/data_centre.py to reduce main-file bloat.",
+    "DX_SPECS is a large in-file dict; splitting per-module spec into its own module (or dataclass registry) will make future field additions safer and easier to review.",
+    "`_dx_fetch` loads up to 50 000 rows and filters in Python. Fine at current volume, but move date-range filtering into a Mongo query with an index on the collection's date_field before scale.",
+    "Import endpoint silently overwrites arbitrary fields via `$set: {**doc}` without a per-field allow-list; consider intersecting with spec['fields'] to prevent accidental overwrite of computed fields sent by a savvy user editing hidden columns.",
+    "Reference resolution for leads uses regex on phone even when a lead_code is supplied. Prefer strict lookup by lead_code first, and only fall back to phone regex when the value has ≥10 digits."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration22_data_centre.py"
+  ],
+  "success_rate": {"backend": "100% (35/35)", "frontend": "100% of covered flows"},
+  "test_credentials": "admin@propertyhubs.com / PhG@2026#Launch!7Q and TEST_mgr_iter16@propertyhubs.com / TestPass@2026# — both from /app/memory/test_credentials.md, both valid.",
+  "seed_data_creation": "Backend suite creates TEST_DX prefixed rows (leads via round-trip, customers, staff, listings, website branch, agreement, bill) each with random 6-digit suffixes; test_zz_cleanup soft-deletes leads/customers/listings via existing DELETE endpoints. Staff/branch/agreement/bill rows persist (no delete endpoints wired into the cleanup) — safe because they're clearly TEST_DX prefixed and idempotent on re-run. Frontend flow creates one 'TEST_DX UI Import' lead and hard-cleans via /api/leads/{id} DELETE at test end.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Regression file /app/backend/tests/test_iteration22_data_centre.py runs green with `python -m pytest backend/tests/test_iteration22_data_centre.py -n 0`. Test data uses random suffixes so re-runs stay independent. If lead phone-regex fallback (see minor issues) is tightened, adjust test_follow_ups_unknown_lead_error to use whatever anchor the resolver requires. FrontendExportImportBar exposes dx-{module,period,export,import,from,to} testids and Reports dialog surfaces dx-result-{created,updated,errors}. shadcn Select requires wait_for_timeout(300) between opening the trigger and clicking an option.",
+  "rca of the issue": "No blocking issues. Two minor edge-case behaviours discovered in the import upsert logic (soft-deleted-row match & no-digit lead phone regex) — filed under backend.minor with concrete mitigations."
+}

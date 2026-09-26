@@ -140,6 +140,12 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 - Frontend: `pages/admin/FollowUps.jsx` (scope cards, filters incl. overdue toggle + date range + name/phone search, table w/ inline status, complete/edit/history/delete, export/import panel), `components/followups/{FollowUpFormDialog (lead search picker, auto phone/stage/assignee), FollowUpHistoryDialog, ReminderBell (Popover in AdminLayout header), fuMeta.js}`; LeadDetail follow-ups tab uses the new dialog and shows stage/assignee/status/conversation latest-first.
 - Tested: iteration_21.json — 28/28 backend pytest + all frontend flows incl. pipeline sync, bell, export/import, mobile.
 
+### Sep 2026 (Data Centre — Super Admin Excel Export/Import for all modules)
+- User choices: super_admin only; import = upsert (ID column → unique keys); Reports export-only; Legal & Sale Bills import header rows only; Website Flats photos excluded; no templates.
+- Backend (`server.py` "# DATA CENTRE" section before /public/homepage): `DX_SPECS` registry (per collection: label, date_field, unique keys, fields, types, refs staff/lead, readonly, defaults, filter), `DX_GROUPS` (legal → agreements+quotations sheets; website → 4 sheets; reports → 5 computed sheets). Endpoints (all `require_role("super_admin")`): `GET /data/modules`, `GET /data/export.xlsx?module=&period=month|quarter|year|custom|all&date_from&date_to`, `POST /data/import?module=` (xlsx multi-sheet or csv; resolves staff names → ids, lead code/phone → lead; soft-deleted rows excluded from matching; unknown refs reported as row errors).
+- Frontend: `components/ExportImportBar.jsx` (renders only for super_admin; period select, custom DatePickers, Export, Import w/ result dialog) placed under the header of Properties, Website Listings, Leads, Site Visits, Meetings, Customers, Staff, Attendance, Leaves, Reports (export-only), Legal, Sale Bills, Website; central `pages/admin/DataCentre.jsx` at `/admin/data` (sidebar "Data Centre", super_admin only).
+- Tested: iteration_22.json — 35/35 backend + all frontend flows; two minor matcher hardenings applied afterwards & verified (lead ref without digits no longer catch-all; deleted_at filtered on unique-key match).
+
 ## Personas
 1. Super Admin — branches, users, permissions, backups
 2. Sales Executive — leads pipeline, assigned properties
