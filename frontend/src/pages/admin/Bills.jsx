@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Plus, FileText, Eye, CopyPlus, Printer, Download, MessageCircle, Trash2, Search, X } from "lucide-react";
+import { ExportImportBar } from "@/components/ExportImportBar";
 
 const STATUS_LABEL = { paid: "Paid", partially_paid: "Partially Paid", unpaid: "Unpaid" };
 const STATUS_STYLE = {
@@ -116,6 +117,7 @@ export default function Bills() {
           </Button>
         )}
       </div>
+      <ExportImportBar module="bills" label="Sale Bills" />
 
       {/* Filters */}
       <form onSubmit={search} className="rounded-xl border border-border bg-card p-4" data-testid="bill-filters">

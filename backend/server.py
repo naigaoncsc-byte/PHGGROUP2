@@ -17,6 +17,7 @@ from bson import ObjectId
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, Query
 from fastapi.responses import StreamingResponse
 import io
+import json
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr, BeforeValidator, ConfigDict
@@ -7307,6 +7308,343 @@ async def _homepage_featured_listings(limit: int = 6) -> list:
         })
     return out
 
+
+
+# =====================================================================
+# DATA CENTRE — Super Admin Excel export / import for every module
+# =====================================================================
+def _dx_dstr(v) -> str:
+    """Normalise any stored date value to YYYY-MM-DD for period filtering."""
+    if isinstance(v, datetime):
+        return v.date().isoformat()
+    return str(v)[:10] if v else ""
+
+
+def _dx_cell(v):
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "Yes" if v else "No"
+    if isinstance(v, list):
+        return ", ".join(str(x) for x in v if not isinstance(x, (dict, list)))
+    if isinstance(v, dict):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, datetime):
+        return v.astimezone(IST).strftime("%d-%m-%Y %H:%M")
+    if isinstance(v, ObjectId):
+        return str(v)
+    return v
+
+
+# Each spec: label, collection, date_field, unique (match keys for upsert), fields [(Header, key)],
+# types {key: num|bool|list|date}, importable, ref (lead/staff resolvers), defaults, filter
+DX_SPECS: dict = {
+    "properties": {"label": "Properties (Legacy)", "collection": "properties", "date_field": "created_at", "unique": ["title"],
+        "fields": [("Title", "title"), ("Property type", "property_type"), ("Listing type", "listing_type"), ("Price", "price"), ("Area sqft", "area_sqft"), ("Bedrooms", "bedrooms"), ("Bathrooms", "bathrooms"), ("Address", "address"), ("City", "city"), ("State", "state"), ("Pincode", "pincode"), ("Amenities", "amenities"), ("Nearby", "nearby"), ("Status", "status"), ("Featured", "featured"), ("Owner name", "owner_name"), ("Owner mobile", "owner_mobile"), ("Sourcing manager", "sourcing_manager_name"), ("Sourcing manager mobile", "sourcing_manager_mobile"), ("Description", "description"), ("Created", "created_at")],
+        "types": {"price": "num", "area_sqft": "num", "bedrooms": "int", "bathrooms": "int", "amenities": "list", "nearby": "list", "featured": "bool"}, "filter": {"deleted_at": {"$exists": False}}, "readonly": ["created_at"]},
+    "listings": {"label": "Website Listings", "collection": "listings", "date_field": "created_at", "unique": ["listing_code"],
+        "fields": [("Listing code", "listing_code"), ("Title", "title"), ("Property type", "property_type"), ("Purpose", "purpose"), ("Project", "project_name"), ("Builder", "builder_name"), ("Address", "address"), ("Location", "location"), ("City", "city"), ("Carpet area", "carpet_area"), ("Configuration", "configuration"), ("Floor", "floor"), ("Total floors", "total_floors"), ("Furnishing", "furnishing"), ("Parking", "parking"), ("Possession", "possession_status"), ("Price", "price"), ("Maintenance", "maintenance_charges"), ("RERA no", "rera_number"), ("Amenities", "amenities"), ("Video link", "video_link"), ("Featured", "featured"), ("Status", "status"), ("Description", "description"), ("Created", "created_at"), ("Created by", "created_by_name")],
+        "types": {"carpet_area": "num", "price": "num", "maintenance_charges": "num", "amenities": "list", "featured": "bool"}, "readonly": ["created_at", "created_by_name"], "defaults": {"status": "draft", "photos": [], "related": ""}},
+    "leads": {"label": "Leads", "collection": "leads", "date_field": "created_at", "unique": ["lead_code", "phone"],
+        "fields": [("Lead code", "lead_code"), ("Name", "name"), ("Phone", "phone"), ("Email", "email"), ("Source", "source"), ("Stage", "stage"), ("Temperature", "temperature"), ("Interest", "interest"), ("Deal type", "deal_type"), ("Property nature", "property_nature"), ("Property type", "property_type"), ("City", "city"), ("Budget min", "budget_min"), ("Budget max", "budget_max"), ("Assigned to", "assigned_to_name"), ("Follow-up date", "follow_up_date"), ("DOB", "dob"), ("Anniversary", "anniversary_date"), ("Notes", "notes"), ("Created", "created_at")],
+        "types": {"budget_min": "num", "budget_max": "num"}, "filter": {"deleted_at": {"$exists": False}}, "ref": {"assigned_to_name": "staff"}, "readonly": ["created_at"], "defaults": {"stage": "new", "source": "manual"}},
+    "follow_ups": {"label": "Follow-ups", "collection": "follow_ups", "date_field": "follow_up_date", "unique": [],
+        "fields": [("Lead code", "lead_code"), ("Customer", "lead_name"), ("Phone", "phone"), ("Stage", "stage"), ("Assigned to", "assigned_to_name"), ("Follow-up date", "follow_up_date"), ("Time", "follow_up_time"), ("Priority", "priority"), ("Type", "type"), ("Conversation", "conversation"), ("Next action", "next_action"), ("Next follow-up date", "next_follow_up_date"), ("Next time", "next_follow_up_time"), ("Status", "status"), ("Created by", "created_by_name"), ("Completed at", "completed_at"), ("Completed by", "completed_by_name")],
+        "types": {}, "ref": {"lead_code": "lead", "assigned_to_name": "staff"}, "readonly": ["lead_name", "created_by_name", "completed_at", "completed_by_name"], "defaults": {"status": "pending", "priority": "Medium", "type": "Phone Call", "schema_v": 2, "history": []}},
+    "site_visits": {"label": "Site Visits", "collection": "site_visits", "date_field": "visit_date", "unique": [],
+        "fields": [("Lead code", "lead_code"), ("Lead", "lead_name"), ("Visit date", "visit_date"), ("Time", "visit_time"), ("Property address", "property_address"), ("Maps URL", "google_maps_url"), ("Status", "status"), ("Notes", "notes"), ("Created by", "created_by_name"), ("Created", "created_at")],
+        "types": {}, "ref": {"lead_code": "lead"}, "readonly": ["lead_name", "created_by_name", "created_at"], "defaults": {"status": "scheduled"}},
+    "meetings": {"label": "Meetings", "collection": "meetings", "date_field": "meeting_date", "unique": ["title+meeting_date"],
+        "fields": [("Title", "title"), ("Date", "meeting_date"), ("Time", "meeting_time"), ("Duration (min)", "duration_min"), ("Location", "location"), ("Online link", "online_link"), ("Participants", "participants_names"), ("Agenda", "agenda"), ("Notes", "notes"), ("Status", "status"), ("Created by", "created_by_name")],
+        "types": {"duration_min": "int", "participants_names": "list"}, "readonly": ["created_by_name"], "defaults": {"status": "scheduled", "participants": []}},
+    "customers": {"label": "Customers", "collection": "customers", "date_field": "created_at", "unique": ["phone", "email"],
+        "fields": [("Name", "name"), ("Phone", "phone"), ("Email", "email"), ("Customer type", "customer_type"), ("Address", "address"), ("City", "city"), ("Notes", "notes"), ("Created", "created_at")],
+        "types": {}, "filter": {"deleted_at": {"$exists": False}}, "readonly": ["created_at"], "defaults": {"customer_type": "buyer"}},
+    "staff": {"label": "Staff", "collection": "staff", "date_field": "joining_date", "unique": ["email", "phone"],
+        "fields": [("Name", "name"), ("Email", "email"), ("Phone", "phone"), ("Role", "role"), ("Designation", "designation"), ("Department", "department"), ("Branch", "branch"), ("Salary", "salary"), ("Joining date", "joining_date"), ("Status", "status"), ("Created", "created_at")],
+        "types": {"salary": "num"}, "readonly": ["created_at"], "defaults": {"status": "active"}},
+    "attendance": {"label": "Attendance", "collection": "attendance", "date_field": "date", "unique": ["staff_name+date"],
+        "fields": [("Staff", "staff_name"), ("Date", "date"), ("Status", "status"), ("Reason", "reason"), ("Marked by", "marked_by_name"), ("Marked at", "created_at")],
+        "types": {}, "ref": {"staff_name": "staff"}, "readonly": ["marked_by_name", "created_at"], "defaults": {"status": "present"}},
+    "leaves": {"label": "Leaves", "collection": "leave_requests", "date_field": "start_date", "unique": ["user_name+start_date"],
+        "fields": [("Staff", "user_name"), ("Start date", "start_date"), ("End date", "end_date"), ("Type", "type"), ("Reason", "reason"), ("Status", "status"), ("Review note", "review_note"), ("Reviewed by", "reviewed_by_name"), ("Applied", "created_at")],
+        "types": {}, "ref": {"user_name": "staff"}, "readonly": ["reviewed_by_name", "created_at"], "defaults": {"status": "pending", "type": "casual"}},
+    "agreements": {"label": "Legal · Agreements", "collection": "agreements", "date_field": "created_at", "unique": ["agreement_no"],
+        "fields": [("Agreement no", "agreement_no"), ("Type", "agreement_type"), ("First party", "party_first_name"), ("First party mobile", "party_first_mobile"), ("First party PAN", "party_first_pan"), ("Second party", "party_second_name"), ("Second party mobile", "party_second_mobile"), ("Second party PAN", "party_second_pan"), ("Property address", "property_address"), ("Property type", "property_type"), ("Area sqft", "property_area_sqft"), ("Consideration", "consideration"), ("Token amount", "token_amount"), ("Security deposit", "security_deposit"), ("Duration (months)", "duration_months"), ("Agreement date", "agreement_date"), ("Possession date", "possession_date"), ("Place", "place"), ("Workflow status", "workflow_status"), ("Agreement value", "agreement_value"), ("Stamp duty", "stamp_duty"), ("Registration fee", "regn_fee"), ("Created", "created_at"), ("Created by", "created_by_name")],
+        "types": {"property_area_sqft": "num", "consideration": "num", "token_amount": "num", "security_deposit": "num", "duration_months": "int", "agreement_value": "num", "stamp_duty": "num", "regn_fee": "num"}, "readonly": ["created_at", "created_by_name"], "defaults": {"workflow_status": "draft"}},
+    "quotations": {"label": "Legal · Quotations", "collection": "quotations", "date_field": "created_at", "unique": ["quotation_no"],
+        "fields": [("Quotation no", "quotation_no"), ("Type", "agreement_type"), ("Client", "party_first_name"), ("Client mobile", "party_first_mobile"), ("Second party", "party_second_name"), ("Property address", "property_address"), ("Agreement value", "agreement_value"), ("Government value", "government_value"), ("Stamp duty", "stamp_duty"), ("Registration fee", "regn_fee"), ("DHC", "dhc"), ("Society transfer", "society_trf_set"), ("Other service charges", "other_service_chg"), ("Quotation total", "quotation_total"), ("Status", "status"), ("Created", "created_at"), ("Created by", "created_by_name")],
+        "types": {"agreement_value": "num", "government_value": "num", "stamp_duty": "num", "regn_fee": "num", "dhc": "num", "society_trf_set": "num", "other_service_chg": "num", "quotation_total": "num"}, "readonly": ["created_at", "created_by_name"], "defaults": {"status": "draft"}},
+    "bills": {"label": "Sale Bills", "collection": "bills", "date_field": "bill_date", "unique": ["bill_no"],
+        "fields": [("Bill no", "bill_no"), ("Bill date", "bill_date"), ("Customer", "customer_name"), ("Customer mobile", "customer_mobile"), ("Customer email", "customer_email"), ("Customer PAN", "customer_pan"), ("Joint purchaser", "joint_purchaser_name"), ("Builder", "builder_name"), ("Builder company", "builder_company"), ("Project", "project_name"), ("Wing", "building_wing"), ("Flat no", "flat_number"), ("Floor", "floor"), ("Flat type", "flat_type"), ("Carpet area", "carpet_area"), ("Property address", "property_address"), ("Booking date", "sale_booking_date"), ("Agreement date", "agreement_date"), ("Agreement value", "total_agreement_value"), ("Booking amount", "booking_amount"), ("Down payment", "down_payment"), ("Loan amount", "loan_amount"), ("Bank", "bank_name"), ("Brokerage %", "brokerage_pct"), ("Brokerage amount", "brokerage_amount"), ("Documentation charges", "documentation_charges"), ("Other charges", "other_charges"), ("Discount", "discount"), ("GST", "tax_gst"), ("Final payable", "final_payable"), ("Amount received", "amount_received"), ("Balance due", "balance_due"), ("Payment date", "payment_date"), ("Payment mode", "payment_mode"), ("Transaction ref", "transaction_ref"), ("Payment status", "payment_status"), ("Remarks", "remarks"), ("Created by", "created_by_name")],
+        "types": {k: "num" for k in ("carpet_area", "total_agreement_value", "booking_amount", "down_payment", "loan_amount", "brokerage_pct", "brokerage_amount", "documentation_charges", "other_charges", "discount", "tax_gst", "final_payable", "amount_received", "balance_due")}, "readonly": ["created_by_name"], "defaults": {"payment_status": "pending"}},
+    "web_branches": {"label": "Website · Branches", "collection": "website_branches", "date_field": "created_at", "unique": ["branch_code", "name"],
+        "fields": [("Name", "name"), ("Branch code", "branch_code"), ("Address line 1", "address_line1"), ("Address line 2", "address_line2"), ("City", "city"), ("State", "state"), ("Pincode", "pincode"), ("Phone", "phone"), ("Email", "email"), ("Map link", "map_link"), ("Manager", "manager_name"), ("Head office", "is_head_office"), ("Active", "is_active"), ("Display order", "display_order")],
+        "types": {"is_head_office": "bool", "is_active": "bool", "display_order": "int"}, "defaults": {"is_active": True, "display_order": 0}},
+    "web_flats": {"label": "Website · Flats (photos excluded)", "collection": "website_flats", "date_field": "created_at", "unique": ["title+project_name"],
+        "fields": [("Title", "title"), ("Subtitle", "subtitle"), ("Project", "project_name"), ("Builder", "builder_name"), ("Location", "location"), ("City", "city"), ("Address", "address"), ("Map link", "map_link"), ("Price", "price"), ("Price label", "price_label"), ("BHK", "bhk"), ("Carpet area", "carpet_area"), ("Built-up area", "built_up_area"), ("Floor", "floor"), ("Facing", "facing"), ("Furnishing", "furnishing"), ("Listing type", "listing_type"), ("Status", "status"), ("RERA no", "rera_number"), ("Possession", "possession"), ("Amenities", "amenities"), ("Highlights", "highlights"), ("Featured", "is_featured"), ("Active", "is_active"), ("Display order", "display_order"), ("Description", "description")],
+        "types": {"price": "num", "carpet_area": "num", "built_up_area": "num", "amenities": "list", "highlights": "list", "is_featured": "bool", "is_active": "bool", "display_order": "int"}, "defaults": {"is_active": True, "images": [], "display_order": 0, "listing_type": "sale", "status": "available"}},
+    "web_services": {"label": "Website · Services", "collection": "website_services", "date_field": "created_at", "unique": ["title"],
+        "fields": [("Title", "title"), ("Short description", "short_description"), ("Long description", "long_description"), ("Icon", "icon"), ("Category", "category"), ("Price note", "price_note"), ("Active", "is_active"), ("Display order", "display_order")],
+        "types": {"is_active": "bool", "display_order": "int"}, "defaults": {"is_active": True, "display_order": 0}},
+    "web_documents": {"label": "Website · Required Documents", "collection": "website_documents", "date_field": "created_at", "unique": ["title"],
+        "fields": [("Title", "title"), ("Description", "description"), ("Category", "category"), ("Items", "items"), ("Active", "is_active"), ("Display order", "display_order")],
+        "types": {"items": "list", "is_active": "bool", "display_order": "int"}, "defaults": {"is_active": True, "display_order": 0}},
+}
+# Page groups → sheets. "reports" is export-only (computed).
+DX_GROUPS: dict = {
+    "properties": ["properties"], "listings": ["listings"], "leads": ["leads"], "follow_ups": ["follow_ups"], "site_visits": ["site_visits"],
+    "meetings": ["meetings"], "customers": ["customers"], "staff": ["staff"], "attendance": ["attendance"], "leaves": ["leaves"],
+    "legal": ["agreements", "quotations"], "bills": ["bills"], "website": ["web_branches", "web_flats", "web_services", "web_documents"], "reports": [],
+}
+DX_GROUP_LABELS = {"properties": "Properties", "listings": "Website Listings", "leads": "Leads", "follow_ups": "Follow-ups", "site_visits": "Site Visits", "meetings": "Meetings",
+                   "customers": "Customers", "staff": "Staff", "attendance": "Attendance", "leaves": "Leaves", "legal": "Legal (Agreements + Quotations)", "bills": "Sale Bills",
+                   "website": "Website (Branches, Flats, Services, Documents)", "reports": "Reports (export only)"}
+
+
+def _dx_period(period: str, date_from: Optional[str], date_to: Optional[str]) -> tuple:
+    today = _ist_now().date()
+    if period == "month":
+        return today.replace(day=1).isoformat(), today.isoformat()
+    if period == "quarter":
+        return today.replace(month=3 * ((today.month - 1) // 3) + 1, day=1).isoformat(), today.isoformat()
+    if period == "year":
+        return today.replace(month=1, day=1).isoformat(), today.isoformat()
+    if period == "all":
+        return "", ""
+    if not (date_from and date_to):
+        raise HTTPException(400, "date_from and date_to are required for a custom range")
+    return date_from, date_to
+
+
+async def _dx_fetch(spec: dict, start: str, end: str) -> list:
+    docs = await db[spec["collection"]].find(spec.get("filter") or {}).limit(50000).to_list(50000)
+    if start:
+        docs = [d for d in docs if start <= _dx_dstr(d.get(spec["date_field"])) <= end]
+    docs.sort(key=lambda d: _dx_dstr(d.get(spec["date_field"])), reverse=True)
+    return docs
+
+
+def _dx_write_sheet(ws, spec: dict, docs: list):
+    from openpyxl.styles import Font, PatternFill
+    headers = ["ID"] + [h for h, _ in spec["fields"]]
+    ws.append(headers)
+    for c in ws[1]:
+        c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="0F4C81")
+    for d in docs:
+        ws.append([str(d["_id"])] + [_dx_cell(d.get(k)) for _, k in spec["fields"]])
+    ws.column_dimensions["A"].width = 26
+    for i, (h, _) in enumerate(spec["fields"], start=2):
+        col = ws.cell(row=1, column=i).column_letter
+        ws.column_dimensions[col].width = min(48, max(12, len(h) + 4))
+    ws.freeze_panes = "B2"
+
+
+async def _dx_reports_sheets(wb, start: str, end: str):
+    from openpyxl.styles import Font, PatternFill
+    def hdr(ws):
+        for c in ws[1]:
+            c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="0F4C81")
+    leads = await _dx_fetch(DX_SPECS["leads"], start, end)
+    ws = wb.active; ws.title = "Leads by stage"; ws.append(["Stage", "Leads"]); hdr(ws)
+    for k, v in JOURNEY_LABEL.items():
+        ws.append([v, sum(1 for l in leads if l.get("stage") == k)])
+    ws2 = wb.create_sheet("Leads by source"); ws2.append(["Source", "Leads"]); hdr(ws2)
+    src: dict = {}
+    for l in leads:
+        src[l.get("source") or "—"] = src.get(l.get("source") or "—", 0) + 1
+    for k, v in sorted(src.items(), key=lambda x: -x[1]):
+        ws2.append([k, v])
+    fus = await _dx_fetch(DX_SPECS["follow_ups"], start, end)
+    visits = await _dx_fetch(DX_SPECS["site_visits"], start, end)
+    ws3 = wb.create_sheet("Staff performance"); ws3.append(["Staff", "Leads assigned", "Leads converted (Key handover)", "Lost", "Follow-ups", "Follow-ups completed", "Site visits"]); hdr(ws3)
+    staff: dict = {}
+    for l in leads:
+        s = staff.setdefault(l.get("assigned_to_name") or "Unassigned", [0, 0, 0, 0, 0, 0])
+        s[0] += 1; s[1] += l.get("stage") == "key_handover"; s[2] += l.get("stage") == "lost"
+    for f in fus:
+        s = staff.setdefault(f.get("assigned_to_name") or "Unassigned", [0, 0, 0, 0, 0, 0]); s[3] += 1; s[4] += f.get("status") == "completed"
+    for v in visits:
+        s = staff.setdefault(v.get("created_by_name") or "Unassigned", [0, 0, 0, 0, 0, 0]); s[5] += 1
+    for name, s in sorted(staff.items()):
+        ws3.append([name, *s])
+    bills = await _dx_fetch(DX_SPECS["bills"], start, end)
+    ws4 = wb.create_sheet("Billing summary"); ws4.append(["Bills", "Total agreement value", "Brokerage", "Final payable", "Received", "Balance due"]); hdr(ws4)
+    ws4.append([len(bills)] + [round(sum(float(b.get(k) or 0) for b in bills), 2) for k in ("total_agreement_value", "brokerage_amount", "final_payable", "amount_received", "balance_due")])
+    ws5 = wb.create_sheet("Attendance summary"); ws5.append(["Staff", "Present", "Late", "Absent"]); hdr(ws5)
+    att: dict = {}
+    for a in await _dx_fetch(DX_SPECS["attendance"], start, end):
+        s = att.setdefault(a.get("staff_name") or "—", [0, 0, 0]); i = {"present": 0, "late": 1, "absent": 2}.get(a.get("status"), 0); s[i] += 1
+    for name, s in sorted(att.items()):
+        ws5.append([name, *s])
+
+
+@api.get("/data/modules")
+async def dx_modules(user: dict = Depends(require_role("super_admin"))):
+    return {"modules": [{"key": k, "label": DX_GROUP_LABELS[k], "sheets": [DX_SPECS[s]["label"] for s in v], "importable": bool(v)} for k, v in DX_GROUPS.items()]}
+
+
+@api.get("/data/export.xlsx")
+async def dx_export(module: str, period: Literal["month", "quarter", "year", "custom", "all"] = "month",
+                    date_from: Optional[str] = None, date_to: Optional[str] = None, user: dict = Depends(require_role("super_admin"))):
+    from openpyxl import Workbook
+    if module not in DX_GROUPS:
+        raise HTTPException(404, "Unknown module")
+    start, end = _dx_period(period, date_from, date_to)
+    wb = Workbook()
+    if module == "reports":
+        await _dx_reports_sheets(wb, start, end)
+    else:
+        first = True
+        for key in DX_GROUPS[module]:
+            spec = DX_SPECS[key]
+            ws = wb.active if first else wb.create_sheet()
+            ws.title = spec["label"].split("·")[-1].strip()[:31]
+            first = False
+            _dx_write_sheet(ws, spec, await _dx_fetch(spec, start, end))
+    stream = io.BytesIO(); wb.save(stream); stream.seek(0)
+    fname = f"{module}_{period}{('_' + start + '_' + end) if start else ''}.xlsx"
+    return StreamingResponse(stream, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+def _dx_cast(v, t: str):
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return None if t in ("num", "int") else ([] if t == "list" else ("" if t != "bool" else False))
+    if t == "num":
+        try:
+            return float(str(v).replace(",", "").replace("₹", "").strip())
+        except ValueError:
+            return None
+    if t == "int":
+        try:
+            return int(float(str(v).replace(",", "").strip()))
+        except ValueError:
+            return None
+    if t == "bool":
+        return str(v).strip().lower() in ("yes", "true", "1", "y")
+    if t == "list":
+        return [x.strip() for x in str(v).split(",") if x.strip()]
+    if isinstance(v, datetime):
+        return v.date().isoformat()
+    s = str(v).strip()
+    for fmt in ("%d-%m-%Y", "%d/%m/%Y", "%Y-%m-%d %H:%M:%S", "%d-%m-%Y %H:%M"):
+        try:
+            return datetime.strptime(s, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return s
+
+
+async def _dx_import_sheet(spec: dict, rows: list, user: dict) -> dict:
+    header = [str(h or "").strip().lower() for h in rows[0]]
+    key_by_header = {h.lower(): k for h, k in spec["fields"]}
+    cols = [(i, key_by_header[h]) for i, h in enumerate(header) if h in key_by_header]
+    id_idx = header.index("id") if "id" in header else None
+    if not cols:
+        return {"created": 0, "updated": 0, "errors": [f"{spec['label']}: no recognised columns"]}
+    readonly = set(spec.get("readonly") or [])
+    types = spec.get("types") or {}
+    refs = spec.get("ref") or {}
+    staff_map = {}
+    if "staff" in refs.values():
+        async for u in db.users.find({"role": {"$nin": ["customer"]}}, {"name": 1, "email": 1}):
+            staff_map[(u.get("name") or "").lower()] = (str(u["_id"]), u.get("name") or u.get("email", ""))
+        async for s in db.staff.find({}, {"name": 1}):
+            staff_map.setdefault((s.get("name") or "").lower(), (str(s["_id"]), s.get("name", "")))
+    coll = db[spec["collection"]]
+    created = updated = 0
+    errors: list = []
+    for rn, r in enumerate(rows[1:], start=2):
+        if not any(str(c).strip() for c in r if c is not None):
+            continue
+        doc: dict = {}
+        for i, k in cols:
+            if k in readonly or i >= len(r):
+                continue
+            doc[k] = _dx_cast(r[i], types.get(k, "str"))
+        # reference resolution
+        for k, kind in refs.items():
+            val = (doc.get(k) or "").strip() if isinstance(doc.get(k), str) else doc.get(k)
+            if kind == "staff" and val:
+                hit = staff_map.get(str(val).lower())
+                if not hit:
+                    errors.append(f"Row {rn}: staff '{val}' not found"); doc = None; break
+                if k == "assigned_to_name":
+                    doc["assigned_to"], doc["assigned_to_name"] = hit
+                elif k == "staff_name":
+                    doc["staff_id"], doc["staff_name"] = hit
+                elif k == "user_name":
+                    doc["user_id"], doc["user_name"] = hit
+            elif kind == "lead" and val:
+                lead = await db.leads.find_one({"$or": [{"lead_code": val}, {"phone": {"$regex": re.sub(r"\D", "", str(val))[-10:] + "$"}}], "deleted_at": {"$exists": False}}) if val else None
+                if not lead:
+                    errors.append(f"Row {rn}: lead '{val}' not found"); doc = None; break
+                doc.update({"lead_id": str(lead["_id"]), "lead_code": lead.get("lead_code", ""), "lead_name": lead.get("name", ""), "phone": doc.get("phone") or lead.get("phone", "")})
+        if doc is None:
+            continue
+        # match existing: ID column → unique keys
+        existing = None
+        if id_idx is not None and id_idx < len(r) and r[id_idx]:
+            try:
+                existing = await coll.find_one({"_id": ObjectId(str(r[id_idx]).strip())})
+            except Exception:
+                existing = None
+        if not existing:
+            for uk in spec.get("unique") or []:
+                parts = uk.split("+")
+                if all(doc.get(p) not in (None, "", []) for p in parts):
+                    existing = await coll.find_one({p: doc[p] for p in parts})
+                    if existing:
+                        break
+        doc = {k: v for k, v in doc.items() if not (v is None and k in types)}
+        if existing:
+            await coll.update_one({"_id": existing["_id"]}, {"$set": {**doc, "updated_at": now_iso(), "updated_by_name": user.get("name", "")}})
+            updated += 1
+        else:
+            new_doc = {**(spec.get("defaults") or {}), **doc, "created_at": now_iso(), "created_by": user["id"], "created_by_name": user.get("name", ""), "imported": True}
+            if spec["collection"] == "leads" and not new_doc.get("lead_code"):
+                new_doc["lead_code"] = await _next_lead_code()
+            if spec["collection"] == "listings" and not new_doc.get("listing_code"):
+                new_doc["listing_code"] = await _next_listing_code()
+            if spec["collection"] == "follow_ups":
+                new_doc["history"] = [_hist(user, "created", "Imported from Excel")]
+            await coll.insert_one(new_doc)
+            created += 1
+    return {"created": created, "updated": updated, "errors": errors}
+
+
+@api.post("/data/import")
+async def dx_import(module: str, file: UploadFile = File(...), user: dict = Depends(require_role("super_admin"))):
+    from openpyxl import load_workbook
+    if module not in DX_GROUPS or not DX_GROUPS[module]:
+        raise HTTPException(400, "This module does not support import")
+    raw = await file.read()
+    sheets: dict = {}
+    if (file.filename or "").lower().endswith(".csv"):
+        sheets["__csv__"] = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"))))
+    else:
+        try:
+            wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        except Exception:
+            raise HTTPException(400, "Could not read file — upload .xlsx or .csv")
+        for ws in wb.worksheets:
+            sheets[ws.title] = [list(r) for r in ws.iter_rows(values_only=True)]
+    results = []
+    keys = DX_GROUPS[module]
+    for title, rows in sheets.items():
+        if not rows or len(rows) < 2:
+            continue
+        spec_key = keys[0]
+        if len(keys) > 1:
+            match = [k for k in keys if DX_SPECS[k]["label"].split("·")[-1].strip()[:31].lower() == title.strip().lower()]
+            if not match:
+                results.append({"sheet": title, "created": 0, "updated": 0, "errors": [f"Sheet '{title}' skipped — name it one of: " + ", ".join(DX_SPECS[k]["label"].split("·")[-1].strip() for k in keys)]}); continue
+            spec_key = match[0]
+        res = await _dx_import_sheet(DX_SPECS[spec_key], rows, user)
+        results.append({"sheet": DX_SPECS[spec_key]["label"], **res})
+    return {"ok": True, "created": sum(r["created"] for r in results), "updated": sum(r["updated"] for r in results),
+            "errors": [e for r in results for e in r["errors"]][:100], "error_count": sum(len(r["errors"]) for r in results), "sheets": results}
 
 
 @api.get("/public/homepage")

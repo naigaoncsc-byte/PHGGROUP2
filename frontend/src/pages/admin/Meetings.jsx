@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Plus, Trash2, Pencil, Video, MapPin, CalendarClock, Users as UsersIcon } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import DatePicker from "@/components/DatePicker";
+import { ExportImportBar } from "@/components/ExportImportBar";
 
 const EMPTY = { title: "", meeting_date: "", meeting_time: "", duration_min: 30, location: "", online_link: "", agenda: "", notes: "", status: "scheduled" };
 const STATUS_META = {
@@ -107,6 +108,7 @@ export default function AdminMeetings() {
           </Dialog>
         </div>
       </div>
+      <ExportImportBar module="meetings" label="Meetings" />
 
       {items.length === 0 ? (
         <div className="rounded-xl border border-border bg-card p-16 text-center text-muted-foreground">No meetings scheduled. Click <strong>New meeting</strong> above.</div>

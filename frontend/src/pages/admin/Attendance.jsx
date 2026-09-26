@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { CalendarCheck, Check, X, FileSpreadsheet, FileText, User, Info } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import DatePicker from "@/components/DatePicker";
+import { ExportImportBar } from "@/components/ExportImportBar";
 
 const STATUS_STYLE = {
   present: "bg-emerald-100 text-emerald-800 border-emerald-200",
@@ -108,6 +109,7 @@ export default function AdminAttendance() {
           <Button variant={tab === "summary" ? "default" : "outline"} size="sm" onClick={() => setTab("summary")} data-testid="tab-summary" className={tab === "summary" ? "bg-brand text-white hover:bg-brand-600" : ""}>Range summary</Button>
         </div>
       </div>
+      <ExportImportBar module="attendance" label="Attendance" />
 
       {tab === "daily" ? (
         <>

@@ -13,6 +13,7 @@ import { toast, Toaster } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { API } from "@/lib/api";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
+import { ExportImportBar } from "@/components/ExportImportBar";
 
 const TODAY = new Date().toISOString().slice(0, 10);
 
@@ -477,6 +478,7 @@ export default function AdminLegal() {
           )}
         </div>
       </div>
+      <ExportImportBar module="legal" label="Legal (Agreements + Quotations)" />
 
       <div className="mb-4 flex gap-2 border-b border-border" data-testid="legal-section-tabs">
         <button

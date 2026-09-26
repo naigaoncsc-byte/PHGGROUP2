@@ -14,6 +14,7 @@ import { Link } from "react-router-dom";
 import DatePicker from "@/components/DatePicker";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 import CallHistoryDialog from "@/components/CallHistoryDialog";
+import { ExportImportBar } from "@/components/ExportImportBar";
 
 const EMPTY = { name: "", email: "", phone: "", source: "manual", interest: "", deal_type: "sale", property_nature: "new", stage: "new", temperature: "warm", notes: "", follow_up_date: "", assigned_to: "", assigned_to_name: "", dob: "", anniversary_date: "", city: "", property_type: "" };
 const STAGES = ["new", "contacted", "follow_up", "site_visit", "booking", "sale_agreement", "loan_documentation", "loan_sanction", "loan_disbursement", "key_handover", "lost"];
@@ -232,6 +233,7 @@ export default function AdminLeads() {
           <Button onClick={startNew} className="bg-brand text-white hover:bg-brand-600" data-testid="add-lead-btn"><Plus size={14} className="mr-1" />Add lead</Button>
         </div>
       </div>
+      <ExportImportBar module="leads" label="Leads" />
 
       {selected.size > 0 && (
         <div className="rounded-xl border-2 border-brand bg-brand-50/40 p-3 md:p-4 flex flex-wrap items-center gap-2" data-testid="bulk-toolbar">

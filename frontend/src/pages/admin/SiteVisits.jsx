@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { MapPin, CheckCircle2, Trash2, CalendarClock, ExternalLink, Home } from "lucide-react";
 import { toast, Toaster } from "sonner";
+import { ExportImportBar } from "@/components/ExportImportBar";
 
 const SCOPES = ["scheduled", "completed", "cancelled", "all"];
 
@@ -38,6 +39,7 @@ export default function AdminSiteVisits() {
         <h1 className="font-display text-4xl leading-tight">Site Visits</h1>
         <p className="text-sm text-muted-foreground mt-1">Every visit auto-generates a Google Maps link so agents never get lost.</p>
       </div>
+      <ExportImportBar module="site_visits" label="Site Visits" />
       <Tabs value={scope} onValueChange={setScope}>
         <TabsList data-testid="sv-scope-tabs">
           {SCOPES.map((s) => <TabsTrigger key={s} value={s} data-testid={`sv-scope-${s}`}>{s[0].toUpperCase() + s.slice(1)}</TabsTrigger>)}

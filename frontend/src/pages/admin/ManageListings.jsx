@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { Plus, Search, Pencil, Globe, EyeOff, Archive, Trash2, ExternalLink, IndianRupee, Star, RotateCcw } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import { LISTING_TYPES, TYPE_LABEL, STATUS_META, FALLBACK_IMG } from "@/components/listings/listingMeta";
+import { ExportImportBar } from "@/components/ExportImportBar";
 
 const TABS = ["all", "published", "draft", "unpublished", "archived"];
 
@@ -65,6 +66,7 @@ export default function ManageListings() {
           {meta.can_create && <Link to="/admin/listings/new"><Button size="sm" className="bg-brand hover:bg-brand-600 text-white" data-testid="add-listing-btn"><Plus size={14} className="mr-1.5" />Add Property</Button></Link>}
         </div>
       </div>
+      <ExportImportBar module="listings" label="Website Listings" />
 
       <div className="flex gap-1 overflow-x-auto pb-1" data-testid="listing-status-tabs">
         {TABS.map((s) => (

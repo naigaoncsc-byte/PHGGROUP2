@@ -11,6 +11,7 @@ import { toast, Toaster } from "sonner";
 import CustomerImportDialog from "@/components/CustomerImportDialog";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 import CallHistoryDialog from "@/components/CallHistoryDialog";
+import { ExportImportBar } from "@/components/ExportImportBar";
 
 const EMPTY = { name: "", email: "", phone: "", customer_type: "buyer", address: "", city: "", notes: "" };
 const TYPES = ["buyer", "seller", "tenant", "investor", "owner"];
@@ -64,6 +65,7 @@ export default function AdminCustomers() {
           <Button onClick={() => { setEditing(null); setForm(EMPTY); setOpen(true); }} className="bg-brand text-white hover:bg-brand-600" data-testid="add-customer-btn"><Plus size={14} className="mr-1" />Add customer</Button>
         </div>
       </div>
+      <ExportImportBar module="customers" label="Customers" />
 
       <div className="rounded-xl border border-border bg-card overflow-x-auto">
         <table className="w-full text-sm min-w-[720px]">

@@ -9,6 +9,7 @@ import DateRangePicker from "@/components/DateRangePicker";
 import LeadImportDialog from "@/components/LeadImportDialog";
 import CustomerImportDialog from "@/components/CustomerImportDialog";
 import { useAuth } from "@/context/AuthContext";
+import { ExportImportBar } from "@/components/ExportImportBar";
 
 const COLORS = ["#0F4C81", "#D4AF37", "#0C3D68", "#A8871F", "#4C87BC", "#E5C866"];
 
@@ -150,6 +151,7 @@ export default function AdminReports() {
           <Download size={14} className="mr-2" />Export all (CSV)
         </Button>
       </div>
+      <ExportImportBar module="reports" label="Reports" importable={false} />
 
       {/* Top stats */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">

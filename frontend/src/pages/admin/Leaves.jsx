@@ -11,6 +11,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Plus, Check, X, Trash2, Calendar as CalendarIcon } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import DatePicker from "@/components/DatePicker";
+import { ExportImportBar } from "@/components/ExportImportBar";
 
 const HR_ROLES = ["super_admin", "admin", "manager", "hr"];
 const STATUS_STYLE = {
@@ -93,6 +94,7 @@ export default function AdminLeaves() {
         </div>
         <Button onClick={() => setOpen(true)} className="bg-brand text-white hover:bg-brand-600" data-testid="new-leave-btn"><Plus size={14} className="mr-1" />Request leave</Button>
       </div>
+      <ExportImportBar module="leaves" label="Leaves" />
 
       <Tabs value={status} onValueChange={setStatus}>
         <TabsList data-testid="leave-status-tabs">

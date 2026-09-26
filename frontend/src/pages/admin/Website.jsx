@@ -8,6 +8,7 @@ import Services from "./website/Services";
 import RequiredDocuments from "./website/RequiredDocuments";
 import SiteContent from "./website/SiteContent";
 import { useAuth } from "@/context/AuthContext";
+import { ExportImportBar } from "@/components/ExportImportBar";
 
 const TABS = [
   { key: "site", label: "Site Content", icon: Layout, Comp: SiteContent },
@@ -34,6 +35,7 @@ export default function Website() {
           Edit everything visible on the public homepage — offices, flats, services, required documents and site copy.
         </p>
       </div>
+      <ExportImportBar module="website" label="Website" />
 
       <Tabs value={tab} onValueChange={setTab} className="w-full">
         <TabsList className="flex flex-wrap h-auto p-1 bg-muted/60">

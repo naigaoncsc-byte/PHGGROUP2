@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Dialog
 import { Plus, Pencil, Trash2, Search, Star } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
+import { ExportImportBar } from "@/components/ExportImportBar";
 
 const EMPTY = {
   title: "", description: "", property_type: "flat", listing_type: "sale",
@@ -94,6 +95,7 @@ export default function AdminProperties() {
           <Button onClick={startNew} className="bg-brand text-white hover:bg-brand-600" data-testid="add-property-btn"><Plus size={14} className="mr-1" />Add property</Button>
         </div>
       </div>
+      <ExportImportBar module="properties" label="Properties" />
 
       <div className="rounded-xl border border-border bg-card overflow-x-auto">
         <table className="w-full text-sm min-w-[760px]">
