@@ -128,6 +128,12 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 - Frontend: `pages/admin/TaskTracker.jsx` + `components/tasks/{taskMeta.js,TaskFormDialog,TaskTable (desktop table + mobile cards),TaskFilters,TaskHistoryDialog}`. Header cards styled after user's spreadsheet reference (lavender title, mint Today's Date, pastel count cards, pink table band). Inline priority/status/assignee selects, sortable headers, dd-mm-yyyy dates, Excel export. Dashboard "Open tasks" widget repointed. Old `Tasks.jsx`/`Todos.jsx` deleted.
 - Tested: iteration_19.json — 15/15 backend pytest + full frontend flows (add → In Progress → complete → Completed tab → reopen → back; persists after refresh; RBAC for sales_executive; mobile 390px no overflow).
 
+### Sep 2026 (Website Listings module — Add Property / Manage Properties / public search)
+- User choices: brand-new module (legacy `/admin/properties` + `/buy` `/rent` untouched); photos uploaded from device → **Emergent Object Storage**; access via new `listings` module in Permissions matrix (super admin grants); homepage Featured now pulls from published listings (fallback to legacy website_flats when none).
+- Backend (`server.py` "# ---------- Property Listings"): `listings` collection, `ListingIn` (title, type flat|shop|bungalow|plot|office|other, purpose sale|rent, project/builder, address/location/city, carpet_area, configuration, floor/total_floors, furnishing, parking, possession_status, description, amenities, photos, video_link, price, maintenance_charges, rera_number, featured), status draft|published|unpublished|archived, `listing_code PH-L-0001`. Endpoints: `GET /listings/meta`, `POST /listings/upload` (multipart, jpg/png/webp ≤8 MB → object storage, served via public `GET /listings/media/{token}` w/ immutable cache), `GET/POST /listings` (`?publish=true`), `GET/PUT /listings/{id}` (`?publish=true|false`), `PATCH /listings/{id}/status`, `DELETE` (super_admin), public `GET /public/listings` (q over location/city/address/project/title, purpose, property_type, min/max_price, sort) + `GET /public/listings/{id}` (published only + similar). Permissions defaults: admin all, manager no archive, team_leader publish, sales_exec drafts only (`_LISTINGS_DRAFT`). `InquiryIn.email` now coerces "" → None.
+- Frontend: `/admin/listings` (ManageListings: status tabs w/ counts, search, purpose/type filters, per-row view/edit/publish/unpublish/archive/restore/delete, inline price-change dialog), `/admin/listings/new` + `/admin/listings/:id/edit` (ListingForm full page, Save Draft / Publish / Unpublish, `ListingPhotoUploader` drag-drop w/ cover), Dashboard header "Add Property" + "Manage Properties" buttons, sidebar "Website Listings". Public: nav "Properties" → `/properties` (PropertiesSearch: Buy/Rent toggle, location search w/ city datalist, type, price/rent range, sort, URL-synced, "No properties found" + Clear filters), `/properties/:id` (ListingDetail: gallery, specs, amenities, YouTube embed, map, RERA, enquiry form, similar). Home hero search → `/properties?q=&purpose=`; featured cards link to listing detail.
+- Tested: iteration_20.json — 21/21 backend pytest; frontend admin + public flows on desktop & mobile. Two tester findings fixed & self-verified: inquiry without email (422 → OK), hero redirect (confirmed → /properties?q=).
+
 ## Personas
 1. Super Admin — branches, users, permissions, backups
 2. Sales Executive — leads pipeline, assigned properties
@@ -137,9 +143,8 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 ## Prioritized Backlog
 
 ### P0 (next iteration)
-- **Refactor `server.py` (>6,200 lines) into `routes/`** — CRITICAL, must precede any new feature
+- **Refactor `server.py` (>7,000 lines) into `routes/`** — CRITICAL; user declined once (Task Tracker), raise again before next big feature
 - **Chat / Internal messaging** (image-approved feature; user explicitly next in queue)
-- Property image upload via Emergent object storage
 
 ### P1
 - Finance module: Payments, Receipts, Expenses, Commission, GST, Invoices, Salary

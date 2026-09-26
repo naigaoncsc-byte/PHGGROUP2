@@ -1,0 +1,43 @@
+{
+  "summary": "Comprehensive test of new 'Website Listings' module (iteration 20). Backend: 21/21 pytest cases passed including CRUD, RBAC (super/manager/sales), publish/unpublish/archive, price-zero validation, public search + filters + sorts, image upload, homepage featured. Frontend: full admin flow (Add Property form, publish, price edit, unpublish/republish, archive), sidebar & tabs, public /properties search with Buy/Rent toggle, detail page, mobile responsiveness — all working. Two functional issues found (both in public-facing flow).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {
+        "flow": "Public listing inquiry form",
+        "issue": "Submitting the inquiry form on /properties/{id} without an email returns HTTP 422 ('value is not a valid email address'). The frontend form marks email as OPTIONAL (no required attribute) and defaults to empty string; the backend Pydantic model rejects empty string. Result: inquiry-success is never shown for users who omit email. Fix options: (a) treat empty email as None on the frontend before POST, (b) make email Optional[EmailStr] with pre-validation nulling on the backend, or (c) mark the email field required in the UI.",
+        "affected_selectors": ["[data-testid=\"submit-inquiry\"]", "[data-testid=\"inquiry-email\"]", "[data-testid=\"inquiry-success\"]"]
+      },
+      {
+        "flow": "Homepage hero search -> Properties",
+        "issue": "Clicking hero-search-btn on '/' navigates to '/buy?listing_type=sale&search=Andheri' (legacy Buy page which queries the old /api/properties collection) instead of the new '/properties?q=...' page. The legacy /buy page shows 'No properties match your filters' because the new PH-L-0001 sale listing lives in the listings collection only. Spec requires hero to redirect to /properties?q=...",
+        "affected_selectors": ["[data-testid=\"hero-search-btn\"]"]
+      }
+    ],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration20_listings.py",
+    "/app/test_reports/pytest/iter20_results.xml"
+  ],
+  "action_items": [
+    "Fix inquiry form email handling: either strip empty email to null before POST /api/inquiries OR update Pydantic model to accept empty string / mark email required in the UI.",
+    "Update the homepage hero (Home.jsx) search redirect to /properties?q=<term>&purpose=<sale|rent> instead of the legacy /buy?listing_type=...&search=... route, so listings from the new module surface for users."
+  ],
+  "critical_code_review_comments": [
+    "server.py has grown to ~7024 lines; the Listings section (~275 lines) should be extracted into its own router module for maintainability.",
+    "PUT /api/listings uses full-body replace (ListingIn). This is fine but nullable fields sent as '' or missing overwrite existing values. Consider PATCH semantics for partial updates.",
+    "GET /api/listings/media/{token} does not verify Content-Length header or set attachment disposition; small concern for hot-linking but acceptable given immutable cache header.",
+    "Public listing detail returns 404 for non-published even if the ID is a valid archived/draft — good. But it uses generic 'Not found' — consider a distinct 'listing-not-found' message body for parity with the FE which already uses that testid.",
+    "Frontend inquiry form: email marked optional but backend requires EmailStr — coordinated schema mismatch, should be aligned."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (21/21)", "frontend": "~90% (2 integration bugs on public flows)"},
+  "test_credentials": "Uses seeded super admin + TEST_mgr_iter16 + TEST_sales_tasks (see /app/memory/test_credentials.md). All valid.",
+  "seed_data_creation": "Backend test creates several TEST_ prefixed listings and hard-deletes them in a module-scoped fixture. Existing PH-L-0001 (published sale, Andheri) and PH-L-0002 (draft rent, Vasai) preserved. A stray TEST_UI Andheri Flat created during UI testing was hard-deleted via API.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend regression file /app/backend/tests/test_iteration20_listings.py fully green. The two frontend integration issues (inquiry email 422 + hero redirect to legacy /buy) are the only blockers for the review specification. Manage Properties UI, Add Property form, price dialog (data-testid price-dialog / price-save-btn), publish/unpublish/archive per-row buttons all verified against super_admin.",
+  "rca of the issue": "Inquiry 422: ListingDetail.jsx submits `form.email` (empty string default) directly; the backend Inquiry Pydantic model uses EmailStr which rejects '' with 'must have @-sign'. Empty must be coerced to None before request OR made optional server-side. Home hero redirect: Home.jsx hero-search-btn onClick still points to legacy '/buy?listing_type=...&search=...' — not updated to the new /properties?q=&purpose= route required by the Website Listings spec."
+}

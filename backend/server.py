@@ -256,7 +256,7 @@ class StaffOut(StaffIn):
 
 class InquiryIn(BaseModel):
     name: str
-    email: Optional[EmailStr] = None
+    email: Annotated[Optional[EmailStr], BeforeValidator(lambda v: v.strip() if isinstance(v, str) and v.strip() else None)] = None
     phone: str
     property_id: Optional[str] = None
     property_title: Optional[str] = ""

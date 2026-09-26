@@ -30,7 +30,7 @@ export default function ListingDetail() {
 
   const submit = async (e) => {
     e.preventDefault(); setSubmitting(true);
-    try { await api.post("/inquiries", { ...form, property_id: id, property_title: p?.title }); toast.success("Enquiry received — an advisor will reach you shortly."); setSubmitted(true); }
+    try { await api.post("/inquiries", { ...form, email: form.email.trim() || null, visit_date: form.visit_date || null, property_id: id, property_title: p?.title }); toast.success("Enquiry received — an advisor will reach you shortly."); setSubmitted(true); }
     catch { toast.error("Unable to submit. Please try again."); } finally { setSubmitting(false); }
   };
 
