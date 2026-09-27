@@ -1,0 +1,36 @@
+{
+  "summary": "Iteration 23 — Staff Goals module. Backend: 24/24 pytest passing (test_iteration23_staff_goals.py). Covers /api/goals/meta admin+sales RBAC, GET /api/goals list, POST /api/goals multi-staff create + validations (empty staff_ids → 400, end<start → 400, sales exec setting for others → 403, self OK), PUT /api/goals appends history entry with action 'edited' + previous_targets, DELETE with sales RBAC (403 for others). Actuals accounting verified end-to-end: created a TEST_iter23 lead, POSTed /call-logs → daily.calls achieved +1; POST /follow-ups then PATCH /complete → follow_ups +1; POST /site-visits then PATCH /complete → site_visits +1; advance-journey through contacted→follow_up→site_visit→booking → bookings +1; further advance to sale_agreement does NOT re-count booking (counted once). /goals/records returns items with id/when/title/link + a 'rule' string, and count equals dashboard achieved. Row math verified (status_label, remaining/above, pct = achieved*100/target). /goals/monthly returns rows+summary (summary totals == sum of rows), in_progress=true & days_elapsed>=1 for current month, in_progress=false & days_elapsed=null for 2024-01, sales exec sees only own row. Frontend (super_admin): widget-today-goals + widget-goals-link render on /admin dashboard; /admin/goals renders tabs tab-goal-{dashboard,manage,monthly}; dashboard-staff select visible for admin; all four goal-period-{daily,weekly,monthly,yearly} cards present; clicking goal-achieved-follow_ups opens goal-records-dialog with goal-records-rule; Manage tab labelled 'Manage Goals'; set-goal-btn opens goal-form-dialog with goal-staff-all + goal-staff-list checkbox area; Monthly tab shows monthly-in-progress badge, monthly-summary cards, monthly-table with 11 monthly-row-{staffId} rows. Sales exec: dashboard-staff select hidden (count=0), Manage tab labelled 'My Goals', set-goal-btn dialog has NO goal-staff-list/goal-staff-all (self-only), monthly-staff filter hidden, monthly table has exactly 1 row (own). Mobile 390x844: /admin/goals renders but has 19px horizontal overflow (scrollWidth=409 vs clientWidth=390) — minor CSS issue.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "GoalsPage /admin/goals mobile", "issue": "Page-level horizontal overflow of ~19px at 390px viewport (scrollWidth 409 vs clientWidth 390). Likely an inner container (goal-period card or heading row) exceeds parent width — spec asks for 'no page-level horizontal overflow'.", "selector": "[data-testid=\"goals-page\"]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration23_staff_goals.py",
+    "/app/test_reports/pytest/iter23_results.xml"
+  ],
+  "action_items": [
+    "(Minor) Fix mobile horizontal overflow on /admin/goals — likely inner grid card (goal-period-daily uses md:col-span-2 with padding) or the tab bar exceeding 390px. Wrap the outer page container in overflow-x-hidden or reduce padding for xs breakpoint."
+  ],
+  "critical_code_review_comments": [
+    "server.py is now 7980 lines. The STAFF GOALS block (~7657-7932, ~275 lines) is self-contained and should be extracted to routers/goals.py — this file has been flagged for size in each of the last three iterations.",
+    "_goal_activity() runs 4 unbounded find() streams per call with no server-side date filter (calls filter is in-Python via _ist_dt). This scales poorly; consider indexed range queries on call_date/completed_at.",
+    "_goal_for() sorts by start_date desc; ties broken by updated_at desc. If two goals for the same staff/period have identical start_date, edits win — reasonable, but document it (nothing prevents overlapping goals; consider unique index on staff_id+period+start_date).",
+    "GoalIn.staff_ids is reused as required for PUT /goals/{gid} even though it is ignored on update — Pydantic will still 422 if caller omits it. Consider a separate GoalUpdateIn schema without staff_ids.",
+    "advance-journey is forward-only; the spec's suggestion of PUT /leads/{id} with stage='booking' works too because line 800 pushes journey_history unconditionally on stage change. Tested path uses advance-journey through 4 hops which is what the UI does — fine.",
+    "Booking dedup relies on 'first' journey_history entry with to=='booking'; a re-entry (e.g. lost → booking again) would not double count — good — but attribution stays with the ORIGINAL mover, even if a different user re-books later. Consider whether that is the desired attribution."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration23_staff_goals.py"
+  ],
+  "success_rate": {"backend": "100% (24/24)", "frontend": "95% (all functional flows pass; one minor mobile overflow)"},
+  "test_credentials": "admin@propertyhubs.com / PhG@2026#Launch!7Q, TEST_sales_tasks@propertyhubs.com / TestPass@2026# — both valid, from /app/memory/test_credentials.md.",
+  "seed_data_creation": "Backend suite creates one TEST_iter23 lead + several TEST_iter23-noted goals (weekly + daily) with random 6-digit suffixes. test_zz_cleanup deletes the lead via /api/leads/{id} and iterates /api/goals to soft-remove any goal whose note contains 'TEST_iter23'. Re-runs are idempotent.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Regression file /app/backend/tests/test_iteration23_staff_goals.py runs green with `python -m pytest backend/tests/test_iteration23_staff_goals.py -n 0`. Frontend testids of interest: goals-page, tab-goal-{dashboard,manage,monthly}, dashboard-staff, goal-period-{daily,weekly,monthly,yearly}, goal-{target,achieved,status,pct}-{metric}, goal-records-dialog, goal-records-rule, set-goal-btn, goal-form-dialog, goal-staff-{all,list,<id>}, goal-target-input-{metric}, goal-note, goal-submit, goals-table, goal-{edit,history,delete}-<id>, goals-filter-{staff,period}, monthly-{month,staff,in-progress,summary,table}, monthly-row-<staffId>, monthly-actual-<staffId>-<metric>, widget-today-goals, widget-goals-link. Sales-exec view: TEST_sales_tasks user's dashboard, monthly rows and manage-form correctly restrict to self.",
+  "rca of the issue": "Only one minor UI-only bug: /admin/goals renders 19px wider than the mobile viewport (409 vs 390). Likely the outer grid/card padding or a min-width utility on an inner element (e.g. table min-w-[860px] leaks up when it's rendered under Manage tab or the tab strip's fixed content). Recommend adding `overflow-x-hidden` to the goals-page outer wrapper and/or wrapping min-width tables in `overflow-x-auto` scroll containers (GoalsList table already uses min-w-[860px] and MonthlyComparison uses min-w-[960px]) — verify the ancestor of these tables scrolls without pushing page width."
+}

@@ -9,7 +9,6 @@ Focus:
  (3) Sanity regression on core endpoints touched in iterations 6-12.
 """
 import os
-import io
 import requests
 import pytest
 

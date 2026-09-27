@@ -14,13 +14,13 @@ export function ProgressRow({ row, onOpen, compact = false }) {
   const tone = !row.target ? "text-muted-foreground" : row.diff >= 0 ? "text-emerald-700" : row.pct >= 60 ? "text-amber-700" : "text-red-700";
   return (
     <div data-testid={`goal-row-${row.metric}`} className={compact ? "py-1.5" : "py-2.5"}>
-      <div className="flex items-center justify-between gap-2 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-sm">
         <div className="font-medium truncate">{row.label}</div>
-        <div className="flex items-center gap-3 text-xs shrink-0">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
           <span className="text-muted-foreground">Target <b className="text-foreground" data-testid={`goal-target-${row.metric}`}>{row.target}</b></span>
           <button type="button" onClick={onOpen} className="text-brand underline-offset-2 hover:underline font-semibold" title="View records" data-testid={`goal-achieved-${row.metric}`}>Achieved {row.achieved}</button>
           <span className={`font-medium ${tone}`} data-testid={`goal-status-${row.metric}`}>{row.status_label}</span>
-          <span className={`w-14 text-right font-display text-base ${tone}`} data-testid={`goal-pct-${row.metric}`}>{row.pct}%</span>
+          <span className={`min-w-[3rem] text-right font-display text-base ${tone}`} data-testid={`goal-pct-${row.metric}`}>{row.pct}%</span>
         </div>
       </div>
       <div className="h-2 rounded-full bg-muted overflow-hidden mt-1.5"><div className={`h-full rounded-full transition-all duration-700 ${row.diff >= 0 && row.target ? "bg-emerald-500" : METRIC_COLOR[row.metric]}`} style={{ width: `${pct}%` }} /></div>

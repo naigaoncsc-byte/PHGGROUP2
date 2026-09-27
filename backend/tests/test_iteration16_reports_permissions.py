@@ -8,8 +8,6 @@ Iteration 16 tests:
 """
 import io
 import os
-import csv
-import time
 import pytest
 import requests
 from openpyxl import load_workbook

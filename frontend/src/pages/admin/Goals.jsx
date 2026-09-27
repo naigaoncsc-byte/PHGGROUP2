@@ -15,7 +15,7 @@ export default function Goals() {
   if (meta === null) return <div className="p-6 text-sm text-muted-foreground">Loading…</div>;
   if (!meta) return <div className="p-6 text-sm text-muted-foreground">Could not load goals.</div>;
   return (
-    <div className="space-y-5" data-testid="goals-page">
+    <div className="space-y-5 max-w-full overflow-x-hidden" data-testid="goals-page">
       <Toaster richColors position="top-right" />
       <div>
         <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1 flex items-center gap-1.5"><Target size={12} />Performance</div>
@@ -23,10 +23,10 @@ export default function Goals() {
         <p className="text-sm text-muted-foreground mt-1">Targets vs actual CRM activity — calls, completed follow-ups, completed site visits, confirmed bookings. Asia/Kolkata · today {fmtD(meta.today_ist)}</p>
       </div>
       <Tabs defaultValue="dashboard">
-        <TabsList className="grid grid-cols-3 w-full sm:w-auto sm:inline-grid">
+        <TabsList className="grid grid-cols-3 w-full sm:w-auto sm:inline-grid h-auto">
           <TabsTrigger value="dashboard" data-testid="tab-goal-dashboard">Dashboard</TabsTrigger>
           <TabsTrigger value="goals" data-testid="tab-goal-manage">{meta.is_admin ? "Manage Goals" : "My Goals"}</TabsTrigger>
-          <TabsTrigger value="monthly" data-testid="tab-goal-monthly">Monthly Comparison</TabsTrigger>
+          <TabsTrigger value="monthly" data-testid="tab-goal-monthly"><span className="sm:hidden">Monthly</span><span className="hidden sm:inline">Monthly Comparison</span></TabsTrigger>
         </TabsList>
         <TabsContent value="dashboard" className="mt-5 space-y-4">
           {meta.is_admin && (

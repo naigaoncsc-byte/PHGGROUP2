@@ -3,7 +3,6 @@ Covers: Auth (login/me/logout/refresh/lockout), Properties CRUD, Leads,
 Public Inquiry, Customers, Staff, Dashboard stats.
 """
 import os
-import time
 import uuid
 import pytest
 import requests

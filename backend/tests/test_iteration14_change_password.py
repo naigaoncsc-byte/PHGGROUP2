@@ -11,7 +11,6 @@ Covers:
 Also asserts the super_admin password is restored to the original at end.
 """
 import os
-import time
 import uuid
 import pytest
 import requests

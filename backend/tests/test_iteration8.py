@@ -8,10 +8,6 @@ Iteration 8 backend tests:
 Runs against REACT_APP_BACKEND_URL from /app/frontend/.env
 Super admin: superadmin@propertyhubs.com / Admin@123
 """
-import os
-import io
-import re
-import time
 import uuid
 from datetime import datetime, timezone, timedelta
 import pytest

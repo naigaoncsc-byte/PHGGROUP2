@@ -1,5 +1,4 @@
 """Backend tests for Website Listings module (iteration 20)."""
-import io
 import os
 import struct
 import zlib
