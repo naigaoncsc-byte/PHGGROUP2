@@ -10,6 +10,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Dialog
 import { Plus, Pencil, Trash2, Search, Star } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
+import { SALE_RANGES, RENT_RANGES } from "@/components/listings/listingMeta";
+import { X } from "lucide-react";
 import { ExportImportBar } from "@/components/ExportImportBar";
 
 const EMPTY = {
@@ -27,13 +29,23 @@ export default function AdminProperties() {
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
 
+  const [filters, setFilters] = useState({ city: "all", bedrooms: "all", listing_type: "all", range: "all" });
+  const [cities, setCities] = useState([]);
+  const setF = (k, v) => setFilters((f) => ({ ...f, [k]: v, ...(k === "listing_type" ? { range: "all" } : {}) }));
+  const ranges = filters.listing_type === "rent" ? RENT_RANGES : SALE_RANGES;
+  const filtersDirty = Object.values(filters).some((v) => v !== "all");
   const load = async () => {
     const params = {};
     if (search) params.search = search;
+    if (filters.city !== "all") params.city = filters.city;
+    if (filters.bedrooms !== "all") params.bedrooms = filters.bedrooms;
+    if (filters.listing_type !== "all") params.listing_type = filters.listing_type;
+    if (filters.range !== "all") { const [lo, hi] = filters.range.split("-"); if (lo) params.min_price = lo; if (hi) params.max_price = hi; }
     const { data } = await api.get("/properties", { params });
+    if (data.cities) setCities(data.cities);
     setItems(data.items || []);
   };
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [filters]);
 
   const startNew = () => { setEditing(null); setForm(EMPTY); setOpen(true); };
   const startEdit = (p) => {
@@ -95,6 +107,31 @@ export default function AdminProperties() {
           <Button onClick={startNew} className="bg-brand text-white hover:bg-brand-600" data-testid="add-property-btn"><Plus size={14} className="mr-1" />Add property</Button>
         </div>
       </div>
+      <div className="rounded-xl border border-border bg-card p-3 grid grid-cols-2 md:grid-cols-4 xl:grid-cols-5 gap-2 items-center" data-testid="property-filters">
+        <Select value={filters.city} onValueChange={(v) => setF("city", v)}>
+          <SelectTrigger className="h-9" data-testid="pf-location"><SelectValue placeholder="Location" /></SelectTrigger>
+          <SelectContent><SelectItem value="all">All locations</SelectItem>{cities.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
+        </Select>
+        <Select value={filters.bedrooms} onValueChange={(v) => setF("bedrooms", v)}>
+          <SelectTrigger className="h-9" data-testid="pf-config"><SelectValue placeholder="Configuration" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Any configuration</SelectItem><SelectItem value="0">1 RK / Studio</SelectItem><SelectItem value="1">1 BHK</SelectItem>
+            <SelectItem value="2">2 BHK</SelectItem><SelectItem value="3">3 BHK</SelectItem><SelectItem value="4">4+ BHK</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={filters.listing_type} onValueChange={(v) => setF("listing_type", v)}>
+          <SelectTrigger className="h-9" data-testid="pf-listing-type"><SelectValue /></SelectTrigger>
+          <SelectContent><SelectItem value="all">Sale, Rent & Lease</SelectItem><SelectItem value="sale">For Sale</SelectItem><SelectItem value="rent">For Rent</SelectItem><SelectItem value="lease">For Lease</SelectItem></SelectContent>
+        </Select>
+        <Select value={filters.range} onValueChange={(v) => setF("range", v)}>
+          <SelectTrigger className="h-9" data-testid="pf-range"><SelectValue /></SelectTrigger>
+          <SelectContent>{ranges.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}</SelectContent>
+        </Select>
+        <div className="flex items-center gap-2 text-xs text-muted-foreground col-span-2 md:col-span-4 xl:col-span-1">
+          <span data-testid="pf-count">{items.length} shown</span>
+          {filtersDirty && <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => setFilters({ city: "all", bedrooms: "all", listing_type: "all", range: "all" })} data-testid="pf-clear"><X size={12} className="mr-1" />Clear</Button>}
+        </div>
+      </div>
       <ExportImportBar module="properties" label="Properties" />
 
       <div className="rounded-xl border border-border bg-card overflow-x-auto">
@@ -111,7 +148,7 @@ export default function AdminProperties() {
             </tr>
           </thead>
           <tbody>
-            {items.length === 0 && <tr><td colSpan={7} className="text-center py-16 text-muted-foreground">No properties yet — create your first listing.</td></tr>}
+            {items.length === 0 && <tr><td colSpan={7} className="text-center py-16 text-muted-foreground">{filtersDirty || search ? "No properties match these filters." : "No properties yet — create your first listing."}</td></tr>}
             {items.map((p) => (
               <tr key={p.id} className="border-t border-border hover:bg-muted/30" data-testid={`property-row-${p.id}`}>
                 <td className="px-4 py-3">

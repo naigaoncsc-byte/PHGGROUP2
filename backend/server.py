@@ -509,6 +509,9 @@ async def list_properties(
     featured: Optional[bool] = None,
     status: Optional[str] = None,
     search: Optional[str] = None,
+    bedrooms: Optional[str] = None,      # "0" = 1 RK/studio, "1".."3", "4" = 4+
+    min_price: Optional[float] = None,
+    max_price: Optional[float] = None,
     limit: int = 60,
     skip: int = 0,
 ):
@@ -518,11 +521,24 @@ async def list_properties(
     if property_type:
         q["property_type"] = property_type
     if city:
-        q["city"] = {"$regex": city, "$options": "i"}
+        q["city"] = {"$regex": f"^{re.escape(city.strip())}$", "$options": "i"}
     if featured is not None:
         q["featured"] = featured
     if status:
         q["status"] = status
+    if bedrooms not in (None, "", "all"):
+        try:
+            b = int(bedrooms)
+            q["bedrooms"] = {"$gte": 4} if b >= 4 else b
+        except ValueError:
+            pass
+    price_q: dict = {}
+    if min_price is not None:
+        price_q["$gte"] = min_price
+    if max_price is not None:
+        price_q["$lte"] = max_price
+    if price_q:
+        q["price"] = price_q
     if search:
         q["$or"] = [
             {"title": {"$regex": search, "$options": "i"}},
@@ -532,7 +548,8 @@ async def list_properties(
         ]
     total = await db.properties.count_documents(q)
     docs = await db.properties.find(q).sort("created_at", -1).skip(skip).limit(limit).to_list(limit)
-    return {"total": total, "items": [doc_to_out(d) for d in docs]}
+    cities = sorted({(c or "").strip().title() for c in await db.properties.distinct("city") if c and c.strip()})
+    return {"total": total, "items": [doc_to_out(d) for d in docs], "cities": cities}
 
 
 @api.get("/properties/{pid}")
