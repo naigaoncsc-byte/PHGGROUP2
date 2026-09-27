@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Badge } from "@/components/ui/badge";
 import { Plus, Pencil, Trash2, MapPin, Phone, Mail, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
+import PhoneInput from "@/components/PhoneInput";
 
 const EMPTY = {
   name: "", branch_code: "", address_line1: "", address_line2: "",
@@ -108,7 +109,7 @@ export default function Branches({ canEdit }) {
               <Field label="City"><Input value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} /></Field>
               <Field label="State"><Input value={form.state} onChange={(e) => setForm({ ...form, state: e.target.value })} /></Field>
               <Field label="Pincode"><Input value={form.pincode} onChange={(e) => setForm({ ...form, pincode: e.target.value })} /></Field>
-              <Field label="Phone"><Input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></Field>
+              <Field label="Phone"><PhoneInput required={false} value={form.phone} onChange={(v) => setForm({ ...form, phone: v })} data-testid="branch-phone" /></Field>
               <Field label="Email"><Input value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field>
               <Field label="Manager"><Input value={form.manager_name} onChange={(e) => setForm({ ...form, manager_name: e.target.value })} /></Field>
               <Field label="Google Maps link" className="sm:col-span-2"><Input value={form.map_link} onChange={(e) => setForm({ ...form, map_link: e.target.value })} placeholder="https://maps.google.com/…" /></Field>

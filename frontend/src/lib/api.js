@@ -8,6 +8,16 @@ export const api = axios.create({
   withCredentials: true,
 });
 
+// Normalise FastAPI/pydantic validation errors (array of {msg}) into one readable string
+api.interceptors.response.use(
+  (r) => r,
+  (err) => {
+    const d = err?.response?.data;
+    if (d && Array.isArray(d.detail)) d.detail = d.detail.map((e) => (e?.msg || "").replace(/^Value error, /, "")).filter(Boolean).join(" ");
+    return Promise.reject(err);
+  }
+);
+
 export function formatApiError(detail) {
   if (detail == null) return "Something went wrong. Please try again.";
   if (typeof detail === "string") return detail;

@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ArrowLeft, Save, Globe, EyeOff, IndianRupee } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import { ListingPhotoUploader } from "@/components/listings/ListingPhotoUploader";
-import { LISTING_TYPES, FURNISHING, POSSESSION, EMPTY_LISTING, STATUS_META } from "@/components/listings/listingMeta";
+import { LISTING_TYPES, FURNISHING, POSSESSION, EMPTY_LISTING, STATUS_META, CONFIG_SUGGESTIONS } from "@/components/listings/listingMeta";
 
 const Field = ({ label, children, hint, className = "" }) => (
   <div className={className}><Label className="text-xs">{label}</Label>{children}{hint && <p className="text-[11px] text-muted-foreground mt-1">{hint}</p>}</div>
@@ -84,7 +84,7 @@ export default function ListingForm() {
         </Field>
         <Field label="Project / Building name"><Input value={form.project_name} onChange={(e) => set("project_name", e.target.value)} data-testid="lf-project" /></Field>
         <Field label="Builder name"><Input value={form.builder_name} onChange={(e) => set("builder_name", e.target.value)} data-testid="lf-builder" /></Field>
-        <Field label="Configuration" hint="e.g. 2 BHK, 3 BHK + Study, Shop 250 sqft"><Input value={form.configuration} onChange={(e) => set("configuration", e.target.value)} data-testid="lf-configuration" /></Field>
+        <Field label="Configuration" hint="e.g. 2 BHK, 3 BHK + Study, Shop 250 sqft"><Input value={form.configuration} onChange={(e) => set("configuration", e.target.value)} list="lf-configs" data-testid="lf-configuration" /><datalist id="lf-configs">{CONFIG_SUGGESTIONS.map((c) => <option key={c} value={c} />)}</datalist></Field>
         <Field label="Carpet area (sq ft)"><Input type="number" min="0" value={form.carpet_area} onChange={(e) => set("carpet_area", e.target.value)} data-testid="lf-carpet" /></Field>
       </Section>
 

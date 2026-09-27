@@ -151,6 +151,11 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 - Frontend: `/admin/goals` (Goals.jsx: Dashboard w/ staff selector for admins, Manage Goals list + multi-staff form + change history, Monthly Comparison w/ month/staff filters & in-progress badge); `components/goals/{GoalDashboard.jsx (ProgressRow, RecordsDialog, TodayGoalsWidget), GoalsList.jsx, MonthlyComparison.jsx}`; Today's goals widget on /admin dashboard; sidebar "Staff Goals".
 - Tested: iteration_23.json — 24/24 backend + frontend flows; mobile overflow fixed & verified (390px scrollWidth == clientWidth).
 
+### Sep 2026 (10-digit mobile validation + property search refinements)
+- Backend: `Mobile` / `OptionalMobile` Annotated types (`_normalize_mobile`: strips separators, drops +91/0 prefix, requires exactly 10 digits starting 6-9) applied to LeadIn, CustomerIn, StaffIn, InquiryIn (required) and UserAdminCreate, FollowUpIn, BranchIn (optional). Frontend `api.js` interceptor flattens pydantic 422 `detail` arrays into a readable string; existing `PhoneInput` component now also used on Contact, PropertyDetail, ListingDetail inquiry forms, Follow-up dialog, Website Branches.
+- Public `/properties`: new **configuration** filter (1 RK / 1 BHK / 2 BHK / 3 BHK / 4+ BHK → `GET /public/listings?configuration=2bhk`, regex on `configuration` field) and finer **budget ranges** (Under 10 L, 10–20 L, 20–30 L, 30–40 L, 40–50 L, 50–75 L, 75 L–1 Cr, 1–1.5 Cr, 1.5–2 Cr, 2–3 Cr, 3–5 Cr, 5 Cr+; rent 10k steps). URL param `config`. Admin ListingForm configuration input has suggestions datalist (1 RK … 5 BHK).
+- Self-tested via curl + screenshots (filters, URL sync, no-results, phone sanitising, mobile layout).
+
 ## Personas
 1. Super Admin — branches, users, permissions, backups
 2. Sales Executive — leads pipeline, assigned properties

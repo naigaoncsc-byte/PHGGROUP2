@@ -10,6 +10,7 @@ import secrets
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from typing import List, Optional, Annotated, Literal
+import re
 
 import bcrypt
 import jwt
@@ -55,6 +56,26 @@ def _validate_object_id(v):
     raise ValueError("Invalid ObjectId")
 
 PyObjectId = Annotated[str, BeforeValidator(_validate_object_id)]
+
+
+def _normalize_mobile(v, required: bool):
+    """Indian mobile: exactly 10 digits. Accepts +91 / 0 prefixes and separators, rejects anything else."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        if required:
+            raise ValueError("Mobile number is required (10 digits)")
+        return None if v is None else ""
+    digits = re.sub(r"\D", "", str(v))
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) != 10 or digits[0] not in "6789":
+        raise ValueError("Mobile number must be exactly 10 digits (starting 6-9)")
+    return digits
+
+
+Mobile = Annotated[str, BeforeValidator(lambda v: _normalize_mobile(v, True))]
+OptionalMobile = Annotated[Optional[str], BeforeValidator(lambda v: _normalize_mobile(v, False))]
 
 
 # ---------- Auth helpers ----------
@@ -196,7 +217,7 @@ class PropertyOut(PropertyIn):
 class LeadIn(BaseModel):
     name: str
     email: Optional[EmailStr] = None
-    phone: str
+    phone: Mobile
     source: str = "website"  # website/manual/facebook/whatsapp/meta/email/instagram
     property_id: Optional[str] = None
     interest: Optional[str] = ""
@@ -225,7 +246,7 @@ class LeadOut(LeadIn):
 class CustomerIn(BaseModel):
     name: str
     email: Optional[EmailStr] = None
-    phone: str
+    phone: Mobile
     customer_type: str = "buyer"  # buyer/seller/tenant/investor/owner
     address: Optional[str] = ""
     city: Optional[str] = ""
@@ -240,7 +261,7 @@ class CustomerOut(CustomerIn):
 class StaffIn(BaseModel):
     name: str
     email: EmailStr
-    phone: str
+    phone: Mobile
     role: str
     designation: Optional[str] = ""
     department: Optional[str] = ""
@@ -258,7 +279,7 @@ class StaffOut(StaffIn):
 class InquiryIn(BaseModel):
     name: str
     email: Annotated[Optional[EmailStr], BeforeValidator(lambda v: v.strip() if isinstance(v, str) and v.strip() else None)] = None
-    phone: str
+    phone: Mobile
     property_id: Optional[str] = None
     property_title: Optional[str] = ""
     message: Optional[str] = ""
@@ -897,7 +918,7 @@ class UserAdminCreate(BaseModel):
     password: str = Field(min_length=6)
     name: str
     role: str
-    phone: Optional[str] = ""
+    phone: OptionalMobile = ""
     branch: Optional[str] = ""
 
 
@@ -1890,7 +1911,6 @@ async def delete_call_log(log_id: str, user: dict = Depends(get_current_user)):
 
 # ---------- Customer Import (Excel / CSV / Google Sheet) ----------
 import csv
-import re
 import httpx
 from fastapi import UploadFile, File, Form
 
@@ -4515,7 +4535,7 @@ class FollowUpIn(BaseModel):
     next_follow_up_date: Optional[str] = ""
     next_follow_up_time: Optional[str] = ""
     status: Literal["pending", "in_progress", "completed", "missed"] = "pending"
-    phone: Optional[str] = ""
+    phone: OptionalMobile = ""
 
 
 class FollowUpStatusIn(BaseModel):
@@ -6621,7 +6641,7 @@ class BranchIn(BaseModel):
     city: Optional[str] = ""
     state: Optional[str] = ""
     pincode: Optional[str] = ""
-    phone: Optional[str] = ""
+    phone: OptionalMobile = ""
     email: Optional[str] = ""
     map_link: Optional[str] = ""
     manager_name: Optional[str] = ""
@@ -7260,6 +7280,7 @@ async def public_listings(
     q: Optional[str] = None,
     purpose: Optional[str] = None,
     property_type: Optional[str] = None,
+    configuration: Optional[str] = None,   # 1rk | 1bhk | 2bhk | 3bhk | 4bhk (4+)
     min_price: Optional[float] = None,
     max_price: Optional[float] = None,
     sort: Literal["newest", "price_asc", "price_desc"] = "newest",
@@ -7271,6 +7292,12 @@ async def public_listings(
         query["purpose"] = purpose
     if property_type and property_type in LISTING_TYPES:
         query["property_type"] = property_type
+    if configuration and configuration != "all":
+        m = re.match(r"^(\d)\s*(rk|bhk)$", configuration.strip().lower())
+        if m:
+            n, kind = m.groups()
+            num = r"([4-9]|\d{2})" if (kind == "bhk" and n == "4") else n
+            query["configuration"] = {"$regex": rf"^\s*{num}\s*\.?\d*\s*{kind}\b", "$options": "i"}
     if q and q.strip():
         rx = {"$regex": re.escape(q.strip()), "$options": "i"}
         query["$or"] = [{"location": rx}, {"city": rx}, {"address": rx}, {"project_name": rx}, {"title": rx}]

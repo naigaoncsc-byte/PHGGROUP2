@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { COMPANY, telLink, waLink } from "@/lib/company";
 import { Phone, Mail, MapPin, MessageCircle, CheckCircle2 } from "lucide-react";
 import { toast, Toaster } from "sonner";
+import PhoneInput from "@/components/PhoneInput";
 
 export default function Contact() {
   const [form, setForm] = useState({ name: "", email: "", phone: "", message: "" });
@@ -49,7 +50,7 @@ export default function Contact() {
               <div className="font-display text-2xl">Send us a message</div>
               <div><Label>Name</Label><Input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} data-testid="contact-name" /></div>
               <div className="grid grid-cols-2 gap-3">
-                <div><Label>Phone</Label><Input required value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} data-testid="contact-phone" /></div>
+                <div><Label>Phone</Label><PhoneInput required value={form.phone} onChange={(v) => setForm({ ...form, phone: v })} data-testid="contact-phone" /></div>
                 <div><Label>Email</Label><Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} data-testid="contact-email" /></div>
               </div>
               <div><Label>Message</Label><Textarea rows={4} value={form.message} onChange={(e) => setForm({ ...form, message: e.target.value })} data-testid="contact-message" /></div>

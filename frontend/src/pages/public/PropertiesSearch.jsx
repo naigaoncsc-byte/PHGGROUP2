@@ -6,9 +6,9 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Search, MapPin, SearchX, X, SlidersHorizontal } from "lucide-react";
 import { ListingCard } from "@/components/listings/ListingCard";
-import { LISTING_TYPES, SALE_RANGES, RENT_RANGES } from "@/components/listings/listingMeta";
+import { LISTING_TYPES, SALE_RANGES, RENT_RANGES, CONFIGURATIONS } from "@/components/listings/listingMeta";
 
-const read = (sp) => ({ q: sp.get("q") || "", purpose: sp.get("purpose") || "sale", type: sp.get("type") || "all", range: sp.get("range") || "all", sort: sp.get("sort") || "newest" });
+const read = (sp) => ({ q: sp.get("q") || "", purpose: sp.get("purpose") || "sale", type: sp.get("type") || "all", config: sp.get("config") || "all", range: sp.get("range") || "all", sort: sp.get("sort") || "newest" });
 
 export default function PropertiesSearch() {
   const [sp, setSp] = useSearchParams();
@@ -24,6 +24,7 @@ export default function PropertiesSearch() {
     const params = { purpose: f.purpose, sort: f.sort, limit: 60 };
     if (f.q) params.q = f.q;
     if (f.type !== "all") params.property_type = f.type;
+    if (f.config !== "all") params.configuration = f.config;
     if (f.range !== "all") { const [lo, hi] = f.range.split("-"); if (lo) params.min_price = lo; if (hi) params.max_price = hi; }
     api.get("/public/listings", { params }).then((r) => setData(r.data)).catch(() => setData({ items: [], total: 0, cities: [] })).finally(() => setLoading(false));
   }, [f]);
@@ -35,13 +36,14 @@ export default function PropertiesSearch() {
     if (n.q) next.set("q", n.q);
     if (n.purpose !== "sale") next.set("purpose", n.purpose);
     if (n.type !== "all") next.set("type", n.type);
+    if (n.config !== "all") next.set("config", n.config);
     if (n.range !== "all") next.set("range", n.range);
     if (n.sort !== "newest") next.set("sort", n.sort);
     setSp(next);
   };
   const clear = () => { setQ(""); setSp(new URLSearchParams()); };
   const ranges = f.purpose === "rent" ? RENT_RANGES : SALE_RANGES;
-  const active = useMemo(() => [f.q && `“${f.q}”`, f.type !== "all" && LISTING_TYPES.find((t) => t.value === f.type)?.label, f.range !== "all" && ranges.find((r) => r.value === f.range)?.label].filter(Boolean), [f, ranges]);
+  const active = useMemo(() => [f.q && `“${f.q}”`, f.type !== "all" && LISTING_TYPES.find((t) => t.value === f.type)?.label, f.config !== "all" && CONFIGURATIONS.find((c) => c.value === f.config)?.label, f.range !== "all" && ranges.find((r) => r.value === f.range)?.label].filter(Boolean), [f, ranges]);
 
   return (
     <div data-testid="properties-search-page">
@@ -63,8 +65,12 @@ export default function PropertiesSearch() {
                 <datalist id="listing-cities">{data.cities.map((c) => <option key={c} value={c} />)}</datalist>
               </div>
               <Select value={f.type} onValueChange={(v) => apply({ type: v })}>
-                <SelectTrigger className="md:w-40 h-12 bg-white/95 text-foreground border-0" data-testid="filter-type"><SelectValue /></SelectTrigger>
+                <SelectTrigger className="md:w-36 h-12 bg-white/95 text-foreground border-0" data-testid="filter-type"><SelectValue /></SelectTrigger>
                 <SelectContent><SelectItem value="all">All types</SelectItem>{LISTING_TYPES.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}</SelectContent>
+              </Select>
+              <Select value={f.config} onValueChange={(v) => apply({ config: v })}>
+                <SelectTrigger className="md:w-44 h-12 bg-white/95 text-foreground border-0" data-testid="filter-config"><SelectValue /></SelectTrigger>
+                <SelectContent>{CONFIGURATIONS.map((c) => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}</SelectContent>
               </Select>
               <Select value={f.range} onValueChange={(v) => apply({ range: v })}>
                 <SelectTrigger className="md:w-48 h-12 bg-white/95 text-foreground border-0" data-testid="filter-range"><SelectValue /></SelectTrigger>

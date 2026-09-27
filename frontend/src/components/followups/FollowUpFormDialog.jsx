@@ -10,6 +10,7 @@ import DatePicker from "@/components/DatePicker";
 import { toast } from "sonner";
 import { Search, Phone } from "lucide-react";
 import { FU_STATUSES, FU_STATUS_META, FU_TYPES, EMPTY_FU } from "./fuMeta";
+import PhoneInput from "@/components/PhoneInput";
 
 export function FollowUpFormDialog({ open, onClose, followUp, meta, lead, onSaved }) {
   const [form, setForm] = useState(EMPTY_FU);
@@ -85,7 +86,7 @@ export function FollowUpFormDialog({ open, onClose, followUp, meta, lead, onSave
               </>
             )}
           </div>
-          <div><Label className="text-xs">Phone number</Label><div className="relative"><Phone size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" /><Input value={form.phone} onChange={(e) => set("phone", e.target.value)} className="pl-8" data-testid="fu-phone" /></div></div>
+          <div><Label className="text-xs">Phone number</Label><div className="relative"><Phone size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" /><PhoneInput required={false} value={form.phone} onChange={(v) => set("phone", v)} className="pl-8" data-testid="fu-phone" /></div></div>
           <div><Label className="text-xs">Pipeline stage</Label>
             <Select value={form.stage} onValueChange={(v) => set("stage", v)}><SelectTrigger data-testid="fu-stage"><SelectValue /></SelectTrigger>
               <SelectContent>{meta.stages.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent></Select>

@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { toast, Toaster } from "sonner";
 import { MapPin, BedDouble, Bath, Square, Phone, MessageCircle, CalendarClock, CheckCircle2, ArrowLeft } from "lucide-react";
+import PhoneInput from "@/components/PhoneInput";
 
 export default function PropertyDetail() {
   const { id } = useParams();
@@ -138,7 +139,7 @@ export default function PropertyDetail() {
                 </div>
                 <div>
                   <Label htmlFor="i-phone" className="text-xs">Phone</Label>
-                  <Input id="i-phone" required value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} data-testid="inquiry-phone" />
+                  <PhoneInput id="i-phone" required value={form.phone} onChange={(v) => setForm({ ...form, phone: v })} data-testid="inquiry-phone" />
                 </div>
                 <div>
                   <Label htmlFor="i-email" className="text-xs">Email</Label>

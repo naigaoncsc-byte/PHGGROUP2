@@ -10,6 +10,7 @@ import { toast, Toaster } from "sonner";
 import { MapPin, Square, Phone, MessageCircle, CalendarClock, CheckCircle2, ArrowLeft, Building2, Layers, Car, Sofa, KeyRound, LayoutGrid, ShieldCheck, PlayCircle } from "lucide-react";
 import { ListingCard } from "@/components/listings/ListingCard";
 import { TYPE_LABEL, FURNISHING, POSSESSION, labelOf, FALLBACK_IMG, toYoutubeEmbed } from "@/components/listings/listingMeta";
+import PhoneInput from "@/components/PhoneInput";
 
 const Spec = ({ icon: Icon, label, value }) => value ? (
   <div className="rounded-lg border border-border bg-card p-3" data-testid={`spec-${label.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
@@ -118,7 +119,7 @@ export default function ListingDetail() {
               <form onSubmit={submit} className="space-y-3" data-testid="inquiry-form">
                 <div className="font-display text-xl">Schedule a visit</div>
                 <div><Label htmlFor="i-name" className="text-xs">Full name</Label><Input id="i-name" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} data-testid="inquiry-name" /></div>
-                <div><Label htmlFor="i-phone" className="text-xs">Phone</Label><Input id="i-phone" required value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} data-testid="inquiry-phone" /></div>
+                <div><Label htmlFor="i-phone" className="text-xs">Phone</Label><PhoneInput id="i-phone" required value={form.phone} onChange={(v) => setForm({ ...form, phone: v })} data-testid="inquiry-phone" /></div>
                 <div><Label htmlFor="i-email" className="text-xs">Email</Label><Input id="i-email" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} data-testid="inquiry-email" /></div>
                 <div><Label htmlFor="i-date" className="text-xs">Preferred visit date</Label><Input id="i-date" type="date" value={form.visit_date} onChange={(e) => setForm({ ...form, visit_date: e.target.value })} data-testid="inquiry-date" /></div>
                 <div><Label htmlFor="i-msg" className="text-xs">Message</Label><Textarea id="i-msg" rows={3} value={form.message} onChange={(e) => setForm({ ...form, message: e.target.value })} data-testid="inquiry-message" /></div>
