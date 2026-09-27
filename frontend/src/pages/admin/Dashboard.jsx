@@ -4,6 +4,7 @@ import { Building2, Users, UserCircle2, TrendingUp, Briefcase, ArrowUpRight, Cal
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell, CartesianGrid } from "recharts";
 import WhatsAppTemplateSender from "@/components/WhatsAppTemplateSender";
 import { Link } from "react-router-dom";
+import { TodayGoalsWidget } from "@/components/goals/GoalDashboard";
 
 export default function Dashboard() {
   const [s, setS] = useState(null);
@@ -165,6 +166,8 @@ export default function Dashboard() {
           </div>
         </div>
       )}
+
+      <TodayGoalsWidget />
 
       <div className="grid lg:grid-cols-2 gap-6" data-testid="dashboard-productivity">
         <div className="rounded-xl border border-border bg-card p-4 md:p-6" data-testid="widget-my-tasks">

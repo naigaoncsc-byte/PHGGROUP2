@@ -797,6 +797,7 @@ async def update_lead(lid: str, p: LeadIn, user: dict = Depends(get_current_user
     # Timeline diffs
     if old.get("stage") != update.get("stage"):
         await _log_timeline(lid, "status", f"Stage: {old.get('stage','—')} → {update.get('stage')}", user=user)
+        await db.leads.update_one({"_id": oid}, {"$push": {"journey_history": {"from": old.get("stage"), "to": update.get("stage"), "note": "", "at": now_iso(), "by": user["id"], "by_name": user.get("name", "")}}})
     if old.get("assigned_to") != update.get("assigned_to"):
         new_name = update.get("assigned_to_name") or "—"
         await _log_timeline(lid, "assigned", f"Assigned to {new_name}", user=user)
@@ -4571,6 +4572,7 @@ async def _fu_sync_lead(lead: dict, stage: str, assigned_to: str, assigned_to_na
     if stage and stage != lead.get("stage") and stage in JOURNEY_LABEL:
         upd["stage"] = stage
         await _log_timeline(str(lead["_id"]), "status", f"Stage: {lead.get('stage', '—')} → {stage} (via follow-up)", user=user)
+        await db.leads.update_one({"_id": lead["_id"]}, {"$push": {"journey_history": {"from": lead.get("stage"), "to": stage, "note": "via follow-up", "at": now_iso(), "by": user["id"], "by_name": user.get("name", "")}}})
     if assigned_to and assigned_to != lead.get("assigned_to"):
         upd["assigned_to"] = assigned_to
         upd["assigned_to_name"] = assigned_to_name
@@ -4964,7 +4966,7 @@ async def complete_site_visit(sid: str, user: dict = Depends(get_current_user)):
     doc = await db.site_visits.find_one({"_id": oid})
     if not doc:
         raise HTTPException(404, "Not found")
-    await db.site_visits.update_one({"_id": oid}, {"$set": {"status": "completed", "completed_at": now_iso()}})
+    await db.site_visits.update_one({"_id": oid}, {"$set": {"status": "completed", "completed_at": now_iso(), "completed_by": user["id"], "completed_by_name": user.get("name", "")}})
     await _log_timeline(doc["lead_id"], "site_visit", "Site visit completed", user=user)
     return {"ok": True}
 
@@ -7649,6 +7651,285 @@ async def dx_import(module: str, file: UploadFile = File(...), user: dict = Depe
         results.append({"sheet": DX_SPECS[spec_key]["label"], **res})
     return {"ok": True, "created": sum(r["created"] for r in results), "updated": sum(r["updated"] for r in results),
             "errors": [e for r in results for e in r["errors"]][:100], "error_count": sum(len(r["errors"]) for r in results), "sheets": results}
+
+
+# =====================================================================
+# STAFF GOALS — targets vs CRM activity (calls, follow-ups, site visits, bookings), IST periods
+# =====================================================================
+GOAL_METRICS = ["calls", "follow_ups", "site_visits", "bookings"]
+GOAL_METRIC_LABEL = {"calls": "Calls", "follow_ups": "Completed Follow-ups", "site_visits": "Completed Site Visits", "bookings": "Confirmed Bookings"}
+GOAL_PERIODS = ["daily", "weekly", "monthly", "yearly"]
+GOAL_ADMIN_ROLES = ("super_admin", "admin")
+
+
+class GoalIn(BaseModel):
+    staff_ids: List[str]
+    period: Literal["daily", "weekly", "monthly", "yearly"]
+    targets: dict                    # {calls, follow_ups, site_visits, bookings}
+    start_date: str
+    end_date: Optional[str] = ""
+    note: Optional[str] = ""
+
+
+def _goal_is_admin(user: dict) -> bool:
+    return user["role"] in GOAL_ADMIN_ROLES
+
+
+def _goal_targets(t: dict) -> dict:
+    out = {}
+    for m in GOAL_METRICS:
+        try:
+            out[m] = max(0, int(float(t.get(m) or 0)))
+        except (TypeError, ValueError):
+            out[m] = 0
+    return out
+
+
+def _ist_dt(v) -> Optional[datetime]:
+    """Any stored timestamp/date → aware IST datetime."""
+    if not v:
+        return None
+    if isinstance(v, datetime):
+        return (v if v.tzinfo else v.replace(tzinfo=timezone.utc)).astimezone(IST)
+    s = str(v)
+    try:
+        d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone(IST)
+    except ValueError:
+        pass
+    try:
+        return datetime.strptime(s[:10], "%Y-%m-%d").replace(tzinfo=IST)
+    except ValueError:
+        return None
+
+
+def _period_range(period: str, anchor: Optional[str] = None) -> tuple:
+    """(start_date, end_date) ISO strings in IST for the period containing anchor (default today)."""
+    d = _ist_now().date() if not anchor else datetime.strptime(anchor[:10], "%Y-%m-%d").date()
+    if period == "daily":
+        return d.isoformat(), d.isoformat()
+    if period == "weekly":
+        st = d - timedelta(days=d.weekday())
+        return st.isoformat(), (st + timedelta(days=6)).isoformat()
+    if period == "monthly":
+        st = d.replace(day=1)
+        nxt = (st.replace(year=st.year + 1, month=1) if st.month == 12 else st.replace(month=st.month + 1))
+        return st.isoformat(), (nxt - timedelta(days=1)).isoformat()
+    return d.replace(month=1, day=1).isoformat(), d.replace(month=12, day=31).isoformat()
+
+
+async def _goal_activity(staff_ids: list, start: str, end: str, detail: bool = False) -> dict:
+    """Actuals per staff between IST dates (inclusive). Returns {sid: {metric: count | [records]}}."""
+    ids = set(staff_ids)
+    res = {sid: {m: [] for m in GOAL_METRICS} for sid in ids}
+
+    def in_range(v):
+        dt = _ist_dt(v)
+        return dt is not None and start <= dt.date().isoformat() <= end
+
+    def add(sid, m, rec):
+        if sid in res:
+            res[sid][m].append(rec)
+
+    async for c in db.call_logs.find({"created_by": {"$in": list(ids)}}):
+        when = c.get("call_date") or c.get("created_at")
+        if in_range(when):
+            add(c["created_by"], "calls", {"id": str(c["_id"]), "when": when, "title": c.get("entity_name") or c.get("notes", "")[:60], "sub": c.get("outcome", ""), "link": f"/admin/leads/{c.get('entity_id')}" if c.get("entity_type") == "lead" else "/admin/customers"})
+    async for f in db.follow_ups.find({"status": "completed", "completed_by": {"$in": list(ids)}}):
+        if in_range(f.get("completed_at")):
+            add(f["completed_by"], "follow_ups", {"id": str(f["_id"]), "when": f.get("completed_at"), "title": f.get("lead_name", ""), "sub": JOURNEY_LABEL.get(f.get("stage"), f.get("stage", "")), "link": f"/admin/leads/{f.get('lead_id')}"})
+    async for v in db.site_visits.find({"status": "completed"}):
+        who = v.get("completed_by") or v.get("created_by")
+        when = v.get("completed_at") or v.get("visit_date")
+        if who in ids and in_range(when):
+            add(who, "site_visits", {"id": str(v["_id"]), "when": when, "title": v.get("lead_name", ""), "sub": v.get("property_address", ""), "link": f"/admin/leads/{v.get('lead_id')}"})
+    async for l in db.leads.find({"deleted_at": {"$exists": False}, "journey_history.to": "booking"}, {"name": 1, "lead_code": 1, "journey_history": 1}):
+        first = next((h for h in (l.get("journey_history") or []) if h.get("to") == "booking"), None)   # count a lead's booking once
+        if first and first.get("by") in ids and in_range(first.get("at")):
+            add(first["by"], "bookings", {"id": str(l["_id"]), "when": first.get("at"), "title": l.get("name", ""), "sub": l.get("lead_code", ""), "link": f"/admin/leads/{l['_id']}"})
+    if detail:
+        for sid in res:
+            for m in GOAL_METRICS:
+                res[sid][m].sort(key=lambda r: str(r.get("when") or ""), reverse=True)
+        return res
+    return {sid: {m: len(v[m]) for m in GOAL_METRICS} for sid, v in res.items()}
+
+
+async def _goal_for(sid: str, period: str, on_date: str) -> Optional[dict]:
+    """Active goal (latest start) for staff/period covering on_date."""
+    q = {"staff_id": sid, "period": period, "start_date": {"$lte": on_date}, "$or": [{"end_date": ""}, {"end_date": None}, {"end_date": {"$gte": on_date}}]}
+    return await db.goals.find_one(q, sort=[("start_date", -1), ("updated_at", -1)])
+
+
+def _goal_row(metric: str, target: int, achieved: int) -> dict:
+    diff = achieved - target
+    return {"metric": metric, "label": GOAL_METRIC_LABEL[metric], "target": target, "achieved": achieved,
+            "remaining": max(0, -diff), "above": max(0, diff), "diff": diff,
+            "pct": round(achieved * 100 / target, 1) if target else (100.0 if achieved else 0.0),
+            "status_label": ("on target" if diff == 0 else f"{diff} above target" if diff > 0 else f"{-diff} below target") if target else "no target set"}
+
+
+async def _goal_staff_pool() -> list:
+    users = await db.users.find({"role": {"$nin": ["customer"]}, "active": {"$ne": False}}, {"name": 1, "email": 1, "role": 1}).to_list(1000)
+    return sorted([{"id": str(u["_id"]), "name": u.get("name") or u.get("email", ""), "role": u.get("role", "")} for u in users], key=lambda x: x["name"].lower())
+
+
+@api.get("/goals/meta")
+async def goals_meta(user: dict = Depends(get_current_user)):
+    return {"is_admin": _goal_is_admin(user), "me": {"id": user["id"], "name": user.get("name", ""), "role": user["role"]},
+            "staff": await _goal_staff_pool() if _goal_is_admin(user) else [{"id": user["id"], "name": user.get("name", ""), "role": user["role"]}],
+            "metrics": [{"key": m, "label": GOAL_METRIC_LABEL[m]} for m in GOAL_METRICS], "periods": GOAL_PERIODS, "today_ist": _ist_today()}
+
+
+@api.get("/goals")
+async def list_goals(staff_id: Optional[str] = None, period: Optional[str] = None, user: dict = Depends(get_current_user)):
+    q: dict = {}
+    if not _goal_is_admin(user):
+        q["staff_id"] = user["id"]
+    elif staff_id and staff_id != "all":
+        q["staff_id"] = staff_id
+    if period and period != "all":
+        q["period"] = period
+    docs = await db.goals.find(q).sort([("period", 1), ("start_date", -1)]).limit(2000).to_list(2000)
+    return {"items": [doc_to_out(d) for d in docs]}
+
+
+@api.post("/goals")
+async def create_goals(p: GoalIn, user: dict = Depends(get_current_user)):
+    ids = [i for i in p.staff_ids if i]
+    if not ids:
+        raise HTTPException(400, "Select at least one staff member")
+    if not _goal_is_admin(user) and any(i != user["id"] for i in ids):
+        raise HTTPException(403, "You can only set goals for yourself")
+    if not p.start_date:
+        raise HTTPException(400, "Start date required")
+    if p.end_date and p.end_date < p.start_date:
+        raise HTTPException(400, "End date must be after start date")
+    pool = {s["id"]: s["name"] for s in await _goal_staff_pool()}
+    targets = _goal_targets(p.targets)
+    created = []
+    for sid in ids:
+        if sid not in pool:
+            raise HTTPException(400, "Staff not found")
+        doc = {"staff_id": sid, "staff_name": pool[sid], "period": p.period, "targets": targets, "start_date": p.start_date, "end_date": p.end_date or "",
+               "note": (p.note or "").strip(), "created_at": now_iso(), "updated_at": now_iso(), "created_by": user["id"], "created_by_name": user.get("name", ""),
+               "history": [{"at": now_iso(), "by": user["id"], "by_name": user.get("name", ""), "action": "created", "targets": targets, "start_date": p.start_date, "end_date": p.end_date or "", "note": (p.note or "").strip()}]}
+        r = await db.goals.insert_one(doc)
+        created.append(doc_to_out({**doc, "_id": r.inserted_id}))
+    return {"ok": True, "items": created}
+
+
+@api.put("/goals/{gid}")
+async def update_goal(gid: str, p: GoalIn, user: dict = Depends(get_current_user)):
+    d = await db.goals.find_one({"_id": _task_oid(gid)})
+    if not d:
+        raise HTTPException(404, "Not found")
+    if not _goal_is_admin(user) and d.get("staff_id") != user["id"]:
+        raise HTTPException(403, "Forbidden")
+    if p.end_date and p.end_date < p.start_date:
+        raise HTTPException(400, "End date must be after start date")
+    targets = _goal_targets(p.targets)
+    upd = {"period": p.period, "targets": targets, "start_date": p.start_date, "end_date": p.end_date or "", "note": (p.note or "").strip(), "updated_at": now_iso(), "updated_by_name": user.get("name", "")}
+    hist = {"at": now_iso(), "by": user["id"], "by_name": user.get("name", ""), "action": "edited", "targets": targets, "start_date": p.start_date, "end_date": p.end_date or "", "note": upd["note"], "previous_targets": d.get("targets", {})}
+    await db.goals.update_one({"_id": d["_id"]}, {"$set": upd, "$push": {"history": hist}})
+    return doc_to_out(await db.goals.find_one({"_id": d["_id"]}))
+
+
+@api.delete("/goals/{gid}")
+async def delete_goal(gid: str, user: dict = Depends(get_current_user)):
+    d = await db.goals.find_one({"_id": _task_oid(gid)})
+    if not d:
+        raise HTTPException(404, "Not found")
+    if not _goal_is_admin(user) and d.get("staff_id") != user["id"]:
+        raise HTTPException(403, "Forbidden")
+    await db.goals.delete_one({"_id": d["_id"]})
+    return {"ok": True}
+
+
+@api.get("/goals/dashboard")
+async def goals_dashboard(staff_id: Optional[str] = None, date: Optional[str] = None, user: dict = Depends(get_current_user)):
+    """Target | Achieved | Remaining/Above | % for all four periods containing `date` (IST, default today)."""
+    sid = staff_id if (_goal_is_admin(user) and staff_id) else user["id"]
+    if not _goal_is_admin(user) and sid != user["id"]:
+        raise HTTPException(403, "Forbidden")
+    anchor = date or _ist_today()
+    out = {"staff_id": sid, "date": anchor, "periods": {}}
+    for period in GOAL_PERIODS:
+        start, end = _period_range(period, anchor)
+        goal = await _goal_for(sid, period, anchor)
+        actual = (await _goal_activity([sid], start, end))[sid]
+        targets = (goal or {}).get("targets") or {}
+        out["periods"][period] = {"start": start, "end": end, "goal_id": str(goal["_id"]) if goal else None, "note": (goal or {}).get("note", ""),
+                                  "has_goal": bool(goal), "rows": [_goal_row(m, int(targets.get(m) or 0), actual[m]) for m in GOAL_METRICS]}
+    pool = {s["id"]: s["name"] for s in await _goal_staff_pool()}
+    out["staff_name"] = pool.get(sid, "")
+    return out
+
+
+@api.get("/goals/records")
+async def goals_records(metric: str, start: str, end: str, staff_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    """Underlying records behind an achieved number."""
+    if metric not in GOAL_METRICS:
+        raise HTTPException(400, "Invalid metric")
+    sid = staff_id if (_goal_is_admin(user) and staff_id) else user["id"]
+    if not _goal_is_admin(user) and sid != user["id"]:
+        raise HTTPException(403, "Forbidden")
+    detail = await _goal_activity([sid], start, end, detail=True)
+    rules = {"calls": "Call logs created by the staff member, by call date (IST).",
+             "follow_ups": "Follow-ups with status Completed, counted for the person who completed them, by completion date/time (IST).",
+             "site_visits": "Site visits with status Completed, counted for the person who marked them complete, by completion date (IST).",
+             "bookings": "Leads that first moved to the Booking stage, counted once for the staff who moved them, by that date/time (IST). Lost/cancelled leads are excluded."}
+    return {"metric": metric, "label": GOAL_METRIC_LABEL[metric], "rule": rules[metric], "start": start, "end": end, "items": detail[sid][metric], "count": len(detail[sid][metric])}
+
+
+@api.get("/goals/monthly")
+async def goals_monthly(month: Optional[str] = None, staff_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    """Monthly comparison: selected month vs previous month, per staff + all-staff summary."""
+    today = _ist_now().date()
+    m = month or today.strftime("%Y-%m")
+    y, mo = int(m[:4]), int(m[5:7])
+    cur_start, cur_end = _period_range("monthly", f"{y:04d}-{mo:02d}-01")
+    py, pm = (y - 1, 12) if mo == 1 else (y, mo - 1)
+    prev_start, prev_end = _period_range("monthly", f"{py:04d}-{pm:02d}-01")
+    if _goal_is_admin(user):
+        staff = await _goal_staff_pool()
+        if staff_id and staff_id != "all":
+            staff = [s for s in staff if s["id"] == staff_id]
+    else:
+        staff = [{"id": user["id"], "name": user.get("name", ""), "role": user["role"]}]
+    ids = [s["id"] for s in staff]
+    cur_act = await _goal_activity(ids, cur_start, cur_end)
+    prev_act = await _goal_activity(ids, prev_start, prev_end)
+
+    async def monthly_target(sid, on_date):
+        g = await _goal_for(sid, "monthly", on_date)
+        if g:
+            return {k: int((g.get("targets") or {}).get(k) or 0) for k in GOAL_METRICS}
+        g = await _goal_for(sid, "daily", on_date)   # derive from daily × working days of month if no monthly goal
+        if g:
+            d0 = datetime.strptime(on_date[:10], "%Y-%m-%d").date(); _, last = _period_range("monthly", on_date)
+            days = (datetime.strptime(last, "%Y-%m-%d").date() - d0.replace(day=1)).days + 1
+            return {k: int((g.get("targets") or {}).get(k) or 0) * days for k in GOAL_METRICS}
+        return {k: 0 for k in GOAL_METRICS}
+
+    rows = []
+    for s in staff:
+        tgt = await monthly_target(s["id"], cur_start)
+        ptgt = await monthly_target(s["id"], prev_start)
+        metrics = {}
+        for k in GOAL_METRICS:
+            c, p = cur_act[s["id"]][k], prev_act[s["id"]][k]
+            metrics[k] = {"target": tgt[k], "actual": c, "prev_target": ptgt[k], "prev_actual": p, "change": c - p,
+                          "change_pct": round((c - p) * 100 / p, 1) if p else (100.0 if c else 0.0), "pct": round(c * 100 / tgt[k], 1) if tgt[k] else None}
+        rows.append({"staff_id": s["id"], "staff_name": s["name"], "role": s["role"], "metrics": metrics})
+    summary = {}
+    for k in GOAL_METRICS:
+        c = sum(r["metrics"][k]["actual"] for r in rows); p = sum(r["metrics"][k]["prev_actual"] for r in rows); t = sum(r["metrics"][k]["target"] for r in rows)
+        summary[k] = {"target": t, "actual": c, "prev_actual": p, "change": c - p, "change_pct": round((c - p) * 100 / p, 1) if p else (100.0 if c else 0.0), "pct": round(c * 100 / t, 1) if t else None}
+    in_progress = cur_start <= today.isoformat() <= cur_end
+    return {"month": m, "prev_month": f"{py:04d}-{pm:02d}", "range": [cur_start, cur_end], "prev_range": [prev_start, prev_end],
+            "in_progress": in_progress, "days_elapsed": (min(today, datetime.strptime(cur_end, "%Y-%m-%d").date()) - datetime.strptime(cur_start, "%Y-%m-%d").date()).days + 1 if in_progress else None,
+            "rows": rows, "summary": summary}
 
 
 @api.get("/public/homepage")

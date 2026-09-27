@@ -12,6 +12,7 @@ import ListingDetail from "@/pages/public/ListingDetail";
 import ManageListings from "@/pages/admin/ManageListings";
 import ListingForm from "@/pages/admin/ListingForm";
 import DataCentre from "@/pages/admin/DataCentre";
+import Goals from "@/pages/admin/Goals";
 import About from "@/pages/public/About";
 import Contact from "@/pages/public/Contact";
 import EnquiryPage from "@/pages/public/Enquiry";
@@ -66,6 +67,7 @@ export default function App() {
               <Route path="properties" element={<AdminProperties />} />
               <Route path="listings" element={<ManageListings />} />
               <Route path="data" element={<DataCentre />} />
+              <Route path="goals" element={<Goals />} />
               <Route path="listings/new" element={<ListingForm />} />
               <Route path="listings/:id/edit" element={<ListingForm />} />
               <Route path="leads" element={<Leads />} />
