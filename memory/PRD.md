@@ -166,6 +166,14 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 - Frontend: `components/agenda/{DailyAgendaPopup,AgendaItem,agendaMeta}.jsx`. Auto-opens once per login session (sessionStorage `agenda_seen_<uid>`, cleared on login/logout) and waits for the admin NoticePopup to finish (`notice-popup-done` event). Reopen via header icon (`agenda-open-btn` + badge) or Dashboard "Today's Agenda" button (`openDailyAgenda()` event). Polls every 30 s while open / 2 min in background. Quick actions: Complete, Call (tel:), WhatsApp (wa.me, phone normalised), Reschedule, Remarks, View. Empty state "No Tasks Scheduled". Mobile verified at 390 px.
 - Side change: single global sonner `<Toaster>` now lives in `AdminLayout`; per-page Toasters removed from all admin pages (Login keeps its own).
 - Tested: `/app/test_reports/iteration_24.json` (backend 10/10 + frontend flows); the 3 reported issues (missing toaster on dashboard, wa.me with +91, loose date validation) fixed and self-verified.
+### Nov 2026 (Role-Based Lead Access & Reporting Hierarchy)
+- New role `senior_manager` (between admin and manager; added to ROLES, hierarchy-allowed, default permissions, all manager role tuples). Users carry `employee_id` (auto `PHG-0xxx`), `designation`, `department`, `reports_to` (user id, cycle/self validated), `team_id` (validated). `teams` collection + `GET/POST/PUT/DELETE /api/teams`; `GET /api/hierarchy` (tree; admins whole company, others own subtree).
+- Lead ownership fields: `lead_owner_id`(=assigned_to), `assignment_type` self|manager_assigned, `assigned_by(_name)`, `reporting_manager_id(_name)`, `team_id(_name)`, `reassignment_history[]`; `created_by` never overwritten. Startup `_migrate_lead_ownership()` back-fills existing leads (idempotent).
+- Backend RBAC helpers (after `_log_timeline`): `_subtree_ids`, `_lead_scope` (`assigned_to|assigned_by|reporting_manager_id ∈ my subtree`; admins unrestricted), `_Scoped` collection wrapper, `_leads_for`, `_lead_child_scope` (follow-ups/site visits/timeline/comms by visible lead ids), `_get_lead_or_403`, `_assert_can_assign` (assigners: super_admin/admin/senior_manager/manager/team_leader, only within subtree), `_assignment_fields`. Applied to leads list/detail/update/delete/journey/timeline/comms/call-logs/bulk ops/import, follow-ups (list, load, create, reminders, missed), site visits (list/create/complete/delete), dashboard stats, leaderboard, smart alerts, productivity, schedules, calendar, reports (summary/staff/leads/monthly), eligible-for-leads, task related-search, daily agenda (managers see subtree, staff filter scoped). Unassigned leads → admins only. Previous owner loses access on transfer. Purge/empty-trash cascade-delete child records.
+- Frontend: Users page hierarchy section (Employee ID, Designation, Department, Team, Reports to) + Reports-to/Team columns + Teams dialog (`components/hierarchy/TeamsDialog.jsx`); Leads form "Lead ownership" toggle Self Generated / Manager Assigned (auto by assignee, assign list = reporting team, disabled for non-assigners) + "Self generated / Assigned by X" in list; Lead detail "Ownership & access" card with reassignment history and 403 → "Access denied" redirect; Dashboard "Individual performance" team widget (`components/hierarchy/TeamPerformance.jsx`, scoped `/reports/staff`).
+- Test accounts & hierarchy in `/app/memory/test_credentials.md`; self-test `/app/backend/tests/hier_smoke.py`; report `/app/test_reports/iteration_25.json` (frontend all pass; backend 10/11 → IDOR on site-visit complete/delete + 5 minor leaks fixed, pytest suite now 11/11).
+
+
 
 
 ## Personas
@@ -178,7 +186,7 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 
 ### P0 (next iteration)
 - **Refactor `server.py` (>7,000 lines) into `routes/`** — CRITICAL; user declined once (Task Tracker), raise again before next big feature
-- **Chat / Internal messaging** (image-approved feature; user explicitly next in queue)
+- **Team Chat** (direct + group + lead threads) and **Snooze agenda items** (1 hour / tomorrow) — user picked these next, then pivoted to hierarchy; clarification form was sent but unanswered
 
 ### P1
 - Finance module: Payments, Receipts, Expenses, Commission, GST, Invoices, Salary

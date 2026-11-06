@@ -1072,12 +1072,20 @@ async def purge_lead(lid: str, user: dict = Depends(require_role("super_admin"))
     r = await db.leads.delete_one({"_id": oid, "deleted_at": {"$exists": True}})
     if r.deleted_count == 0:
         raise HTTPException(404, "Not found in bin")
+    for coll in (db.follow_ups, db.site_visits, db.lead_timeline, db.lead_communications):
+        await coll.delete_many({"lead_id": lid})
+    await db.call_logs.delete_many({"entity_type": "lead", "entity_id": lid})
     return {"ok": True, "purged": True}
 
 
 @api.post("/leads/trash/empty")
 async def empty_trash(user: dict = Depends(require_role("super_admin"))):
+    ids = [str(d["_id"]) for d in await db.leads.find({"deleted_at": {"$exists": True}}, {"_id": 1}).to_list(100000)]
     r = await db.leads.delete_many({"deleted_at": {"$exists": True}})
+    if ids:
+        for coll in (db.follow_ups, db.site_visits, db.lead_timeline, db.lead_communications):
+            await coll.delete_many({"lead_id": {"$in": ids}})
+        await db.call_logs.delete_many({"entity_type": "lead", "entity_id": {"$in": ids}})
     return {"ok": True, "purged": r.deleted_count}
 
 
@@ -1142,6 +1150,11 @@ async def _validate_reports_to(uid: Optional[str], reports_to: str):
         raise HTTPException(400, "Invalid hierarchy: that person already reports to this user")
 
 
+async def _validate_team_id(team_id: str):
+    if team_id and not (_oid_or_none(team_id) and await db.teams.find_one({"_id": ObjectId(team_id)}, {"_id": 1})):
+        raise HTTPException(400, "Team not found")
+
+
 async def _next_employee_id() -> str:
     c = await db.counters.find_one_and_update({"_id": "employee_id"}, {"$inc": {"seq": 1}}, upsert=True, return_document=True)
     return f"PHG-{100 + (c or {}).get('seq', 1):04d}"
@@ -1168,6 +1181,7 @@ async def admin_create_user(payload: UserAdminCreate, user: dict = Depends(requi
     if await db.users.find_one({"email": email}):
         raise HTTPException(400, "Email already registered")
     await _validate_reports_to(None, payload.reports_to or "")
+    await _validate_team_id(payload.team_id or "")
     doc = {
         "email": email,
         "password_hash": hash_password(payload.password),
@@ -1219,6 +1233,8 @@ async def admin_update_user(uid: str, payload: UserAdminUpdate, user: dict = Dep
             upd[f] = v.strip() if isinstance(v, str) else v
     if "reports_to" in upd:
         await _validate_reports_to(uid, upd["reports_to"])
+    if "team_id" in upd:
+        await _validate_team_id(upd["team_id"])
     if payload.role is not None:
         if payload.role not in ROLES:
             raise HTTPException(400, "Invalid role")
@@ -2211,7 +2227,9 @@ async def delete_call_log(log_id: str, user: dict = Depends(get_current_user)):
     doc = await db.call_logs.find_one({"_id": oid})
     if not doc:
         raise HTTPException(404, "Not found")
-    if doc.get("created_by") != user["id"] and user["role"] not in ("super_admin", "admin", "senior_manager", "manager"):
+    if doc.get("entity_type") == "lead":
+        await _get_lead_or_403(doc.get("entity_id", ""), user, include_deleted=True)
+    if doc.get("created_by") != user["id"] and user["role"] not in LEAD_ASSIGNER_ROLES:
         raise HTTPException(403, "Cannot delete another user's call log")
     await db.call_logs.delete_one({"_id": oid})
     return {"ok": True}
@@ -4892,11 +4910,13 @@ async def _fu_load(fid: str, user: dict) -> dict:
     d = await db.follow_ups.find_one({"_id": _fu_oid(fid)})
     if not d:
         raise HTTPException(404, "Not found")
-    if user["id"] not in (d.get("assigned_to"), d.get("created_by")):
-        lead_oid = _oid_or_none(d.get("lead_id"))
-        lead = await db.leads.find_one({"_id": lead_oid}) if lead_oid else None
-        if not lead or not await _can_access_lead(user, lead):
+    lead_oid = _oid_or_none(d.get("lead_id"))
+    lead = await db.leads.find_one({"_id": lead_oid}) if lead_oid else None
+    if lead is None:
+        if user["role"] not in LEAD_ADMIN_ROLES and user["id"] not in (d.get("assigned_to"), d.get("created_by")):
             raise HTTPException(403, "Forbidden")
+    elif not await _can_access_lead(user, lead):
+        raise HTTPException(403, "Forbidden")
     return d
 
 
@@ -4986,7 +5006,7 @@ async def list_followups(
     query: dict = {}
     if lead_id:
         query["lead_id"] = lead_id
-    query = _and_q(query, await _lead_child_scope(user, "assigned_to"))
+    query = _and_q(query, await _lead_child_scope(user))
     now = _ist_now()
     today = now.date().isoformat()
     all_items = [_fu_out(d, now) for d in await db.follow_ups.find(query).limit(5000).to_list(5000)]
@@ -5272,7 +5292,7 @@ async def list_site_visits(lead_id: Optional[str] = None, status: Optional[str] 
         q["lead_id"] = lead_id
     if status and status != "all":
         q["status"] = status
-    q = _and_q(q, await _lead_child_scope(user, "created_by"))
+    q = _and_q(q, await _lead_child_scope(user))
     docs = await db.site_visits.find(q).sort([("visit_date", 1), ("visit_time", 1)]).limit(500).to_list(500)
     return [doc_to_out(d) for d in docs]
 
@@ -5303,6 +5323,7 @@ async def complete_site_visit(sid: str, user: dict = Depends(get_current_user)):
     doc = await db.site_visits.find_one({"_id": oid})
     if not doc:
         raise HTTPException(404, "Not found")
+    await _get_lead_or_403(doc.get("lead_id", ""), user, include_deleted=True)
     await db.site_visits.update_one({"_id": oid}, {"$set": {"status": "completed", "completed_at": now_iso(), "completed_by": user["id"], "completed_by_name": user.get("name", "")}})
     await _log_timeline(doc["lead_id"], "site_visit", "Site visit completed", user=user)
     return {"ok": True}
@@ -5314,6 +5335,10 @@ async def delete_site_visit(sid: str, user: dict = Depends(get_current_user)):
         oid = ObjectId(sid)
     except Exception:
         raise HTTPException(404, "Not found")
+    doc = await db.site_visits.find_one({"_id": oid})
+    if not doc:
+        raise HTTPException(404, "Not found")
+    await _get_lead_or_403(doc.get("lead_id", ""), user, include_deleted=True)
     await db.site_visits.delete_one({"_id": oid})
     return {"ok": True}
 
@@ -5389,11 +5414,10 @@ async def bulk_assign(p: BulkAssignIn, user: dict = Depends(require_role("super_
 @api.post("/leads/bulk-status")
 async def bulk_status(p: BulkStatusIn, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "team_leader"))):
     ids = [o for o in (_oid_or_none(i) for i in p.lead_ids) if o]
-    r = await db.leads.update_many(
-        _and_q({"_id": {"$in": ids}, "deleted_at": {"$exists": False}}, await _lead_scope(user)),
-        {"$set": {"stage": p.stage, "updated_at": now_iso()}},
-    )
-    for lid in p.lead_ids:
+    match = _and_q({"_id": {"$in": ids}, "deleted_at": {"$exists": False}}, await _lead_scope(user))
+    allowed = [str(d["_id"]) for d in await db.leads.find(match, {"_id": 1}).to_list(len(ids))]
+    r = await db.leads.update_many({"_id": {"$in": [ObjectId(i) for i in allowed]}}, {"$set": {"stage": p.stage, "updated_at": now_iso()}})
+    for lid in allowed:
         await _log_timeline(lid, "status", f"Bulk stage change → {p.stage}", user=user)
     return {"ok": True, "matched": r.matched_count, "modified": r.modified_count}
 
@@ -5514,7 +5538,7 @@ async def monthly_sales_report(months: int = 6, user: dict = Depends(require_rol
 @api.get("/reports/missed-followups")
 async def missed_followups_report(user: dict = Depends(get_current_user)):
     today = datetime.now(timezone.utc).date().isoformat()
-    q = _and_q({"due_date": {"$lt": today}, "status": {"$ne": "done"}}, await _lead_child_scope(user, "assigned_to"))
+    q = _and_q({"due_date": {"$lt": today}, "status": {"$ne": "done"}}, await _lead_child_scope(user))
     docs = await db.follow_ups.find(q).sort("due_date", 1).limit(500).to_list(500)
     result = []
     for d in docs:

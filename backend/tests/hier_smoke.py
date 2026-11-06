@@ -34,6 +34,8 @@ mB = ensure_user(adm, "test_mgr_b@propertyhubs.com", "TEST Manager B", "manager"
 tA = ensure_user(adm, "test_tc_a@propertyhubs.com", "TEST Telecaller A", "telecaller", mA["id"], teams["TEST Team A"]["id"])
 tB = ensure_user(adm, "test_tc_b@propertyhubs.com", "TEST Telecaller B", "telecaller", mA["id"], teams["TEST Team A"]["id"])
 tC = ensure_user(adm, "test_tc_c@propertyhubs.com", "TEST Telecaller C", "telecaller", mB["id"], teams["TEST Team B"]["id"])
+adm.put(f"{API}/teams/{teams['TEST Team A']['id']}", json={"name": "TEST Team A", "manager_id": mA["id"]})
+adm.put(f"{API}/teams/{teams['TEST Team B']['id']}", json={"name": "TEST Team B", "manager_id": mB["id"]})
 print("hierarchy ready; employee_id A:", tA.get("employee_id"))
 
 sA, _ = login(mA["email"], PW); sB, _ = login(mB["email"], PW); sSM, _ = login(sm["email"], PW)
