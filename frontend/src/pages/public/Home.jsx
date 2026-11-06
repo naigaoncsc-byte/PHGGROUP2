@@ -95,7 +95,7 @@ export default function Home() {
       <section className="max-w-7xl mx-auto px-5 lg:px-10 py-24 lg:py-32">
         <div className="grid lg:grid-cols-12 gap-10">
           <div className="lg:col-span-5">
-            <div className="text-[10px] uppercase tracking-[0.32em] text-brand mb-4">Why Property Hubs</div>
+            <div className="text-[10px] uppercase tracking-[0.32em] text-brand mb-4">Why Property Hub</div>
             <h2 className="font-display text-4xl lg:text-5xl leading-tight">{site.about_title || "A single, seamless bridge between you and your next address."}</h2>
             {site.about_body && <p className="mt-6 text-muted-foreground leading-relaxed">{site.about_body}</p>}
           </div>

@@ -127,7 +127,7 @@ export default function EnquiryForm({ title = "Send an enquiry", subtitle = "Tel
           <Textarea rows={3} value={f.message} onChange={(e) => setF({ ...f, message: e.target.value })} data-testid={`${testIdPrefix}-message`} placeholder="Anything specific we should know?" />
         </div>
         <div className="md:col-span-2 flex items-center justify-between gap-4 pt-2">
-          <p className="text-xs text-muted-foreground">By submitting you agree to be contacted by Property Hubs Group.</p>
+          <p className="text-xs text-muted-foreground">By submitting you agree to be contacted by Property Hub Group.</p>
           <Button type="submit" disabled={busy} className="bg-brand hover:bg-brand-600 text-white h-11 px-6" data-testid={`${testIdPrefix}-submit`}>
             <Send size={14} className="mr-2" />{busy ? "Sending…" : "Send enquiry"}
           </Button>

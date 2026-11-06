@@ -93,7 +93,7 @@ export default function Bills() {
     try {
       const res = await api.post(`/bills/${shareBill.id}/share`, {});
       const url = res.data.share_url;
-      const msg = `Hi ${shareBill.customer_name},\nPlease find your Bill / Invoice ${shareBill.bill_no} from Property Hubs here:\n${url}\n\nAmount: ${fmt(shareBill.final_payable)} · Balance Due: ${fmt(shareBill.balance_due)}\n\nRegards,\nProperty Hubs`;
+      const msg = `Hi ${shareBill.customer_name},\nPlease find your Bill / Invoice ${shareBill.bill_no} from Property Hub here:\n${url}\n\nAmount: ${fmt(shareBill.final_payable)} · Balance Due: ${fmt(shareBill.balance_due)}\n\nRegards,\nProperty Hub`;
       window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
       toast.success("Opening WhatsApp with the bill link");
       setShareOpen(false);
@@ -107,7 +107,7 @@ export default function Bills() {
       <Toaster position="top-right" richColors />
       <div className="flex items-end justify-between flex-wrap gap-3">
         <div>
-          <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1">Property Hubs</div>
+          <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1">Property Hub</div>
           <h1 className="font-display text-4xl leading-tight">Sale Bill / Invoice</h1>
           <p className="text-sm text-muted-foreground mt-1">Generate professional bills for flats purchased from builders/developers.</p>
         </div>

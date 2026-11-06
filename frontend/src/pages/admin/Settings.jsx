@@ -114,7 +114,7 @@ export default function Settings() {
 
         <div className="rounded-xl border border-border bg-card p-6">
           <div className="text-[10px] uppercase tracking-[0.24em] text-brand mb-3">Roles &amp; permissions</div>
-          <p className="text-sm text-muted-foreground leading-relaxed">Property Hubs ships with 12 pre-defined roles: Super Admin, Admin, Manager, Team Leader, Sales Executive, Telecaller, Reception, HR, Accountant, Legal, Document Executive and Customer.</p>
+          <p className="text-sm text-muted-foreground leading-relaxed">Property Hub ships with 12 pre-defined roles: Super Admin, Admin, Manager, Team Leader, Sales Executive, Telecaller, Reception, HR, Accountant, Legal, Document Executive and Customer.</p>
           <p className="mt-3 text-sm text-muted-foreground leading-relaxed">Only <b>Sales Executive, Telecaller, Team Leader, Manager</b> and <b>Reception</b> appear in the Lead assignment picker. Super Admin can edit the permission matrix from the Permissions module.</p>
         </div>
       </div>

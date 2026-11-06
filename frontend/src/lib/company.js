@@ -1,6 +1,6 @@
 // Central place to edit company contact details / branding
 export const COMPANY = {
-  name: "Property Hubs Group",
+  name: "Property Hub Group",
   tagline: "Estate · Advisory · Investment",
   phone: "+91 92094 63396",
   phoneRaw: "919209463396", // for tel: & wa.me

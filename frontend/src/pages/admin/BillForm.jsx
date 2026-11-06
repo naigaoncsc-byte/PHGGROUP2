@@ -164,7 +164,7 @@ export default function BillForm() {
     try {
       const res = await api.post(`/bills/${id}/share`, {});
       const url = res.data.share_url;
-      const msg = `Hi ${form.customer_name},\nPlease find your Bill / Invoice ${form.bill_no} from Property Hubs here:\n${url}\n\nAmount: ${fmt(calc.finalPayable)} · Balance Due: ${fmt(calc.balanceDue)}\n\nRegards,\nProperty Hubs`;
+      const msg = `Hi ${form.customer_name},\nPlease find your Bill / Invoice ${form.bill_no} from Property Hub here:\n${url}\n\nAmount: ${fmt(calc.finalPayable)} · Balance Due: ${fmt(calc.balanceDue)}\n\nRegards,\nProperty Hub`;
       window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
       toast.success("Opening WhatsApp with the bill link");
       setShareOpen(false);
@@ -195,7 +195,7 @@ export default function BillForm() {
       {/* Company banner (auto from settings) */}
       <div className="rounded-xl border border-gold/40 bg-gold/5 p-4 text-sm" data-testid="company-banner">
         <div className="text-[10px] uppercase tracking-widest text-gold-dark mb-1">Billed by (from Admin → Company Settings)</div>
-        <div className="font-semibold">{company?.company_name || "PROPERTY HUBS"} · Real Estate Consultant</div>
+        <div className="font-semibold">{company?.company_name || "PROPERTY HUB"} · Real Estate Consultant</div>
         <div className="text-xs text-muted-foreground mt-0.5">
           MahaRERA: {company?.rera_number || "—"} · {company?.office_address || ""} · Mob: {company?.mobile || "—"} · {company?.email || "—"} · {company?.website || "—"}
         </div>

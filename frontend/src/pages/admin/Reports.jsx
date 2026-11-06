@@ -113,7 +113,7 @@ export default function AdminReports() {
 
   const exportAll = () => {
     const rows = [];
-    rows.push(["Property Hubs Group — Full Reports Export"]);
+    rows.push(["Property Hub Group — Full Reports Export"]);
     rows.push(["Generated at", r.generated_at]);
     rows.push([]);
     rows.push(["Summary Totals"]);

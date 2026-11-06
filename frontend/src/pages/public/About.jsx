@@ -8,7 +8,7 @@ export default function About() {
           <div>
             <div className="text-[10px] uppercase tracking-[0.32em] text-gold-light mb-4">Our Story</div>
             <h1 className="font-display text-5xl lg:text-6xl leading-[0.95]">Twelve years. Twelve branches. One obsession — <span className="italic text-gold-light">the right address.</span></h1>
-            <p className="mt-6 text-white/75 max-w-lg leading-relaxed">Property Hubs Group was founded in 2012 with a simple conviction: that a home, an office, or an investment deserves more than a transactional broker — it deserves an advisor.</p>
+            <p className="mt-6 text-white/75 max-w-lg leading-relaxed">Property Hub Group was founded in 2012 with a simple conviction: that a home, an office, or an investment deserves more than a transactional broker — it deserves an advisor.</p>
           </div>
           <img src="https://images.unsplash.com/photo-1714974528718-b3b52f91c334?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDk1NzZ8MHwxfHNlYXJjaHwzfHxidXNpbmVzcyUyMHBlb3BsZSUyMGNvcnBvcmF0ZSUyMG1lZXRpbmclMjBtb2Rlcm58ZW58MHx8fHwxNzgzMDgxNTgzfDA&ixlib=rb-4.1.0&q=85" alt="" className="rounded-xl aspect-[4/5] object-cover" />
         </div>
@@ -33,7 +33,7 @@ export default function About() {
         <div className="max-w-4xl mx-auto px-5 lg:px-10 text-center">
           <div className="text-[10px] uppercase tracking-[0.32em] text-brand mb-4">Our Philosophy</div>
           <h2 className="font-display text-4xl lg:text-5xl leading-tight">"Every square foot has a story. Our job is to make sure it becomes yours."</h2>
-          <p className="mt-6 text-muted-foreground max-w-2xl mx-auto leading-relaxed">We reject the volume game. Every advisor at Property Hubs Group is trained to spend more time understanding you than showing you listings. It's why 62% of our transactions come from repeat clients.</p>
+          <p className="mt-6 text-muted-foreground max-w-2xl mx-auto leading-relaxed">We reject the volume game. Every advisor at Property Hub Group is trained to spend more time understanding you than showing you listings. It's why 62% of our transactions come from repeat clients.</p>
         </div>
       </section>
     </div>

@@ -4,7 +4,7 @@ import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Building2, LockKeyhole } from "lucide-react";
+import { LockKeyhole } from "lucide-react";
 import { toast, Toaster } from "sonner";
 
 export default function AdminLogin() {
@@ -36,8 +36,8 @@ export default function AdminLogin() {
         <img src="https://images.unsplash.com/photo-1624204386084-dd8c05e32226?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwxfHxsdXh1cnklMjBoaWdocmlzZSUyMGFwYXJ0bWVudCUyMGJ1aWxkaW5nJTIwZXh0ZXJpb3J8ZW58MHx8fHwxNzgxODU2NzQ4fDA&ixlib=rb-4.1.0&q=85" alt="" className="absolute inset-0 w-full h-full object-cover opacity-25" />
         <div className="relative z-10 h-full flex flex-col justify-between p-12 text-white">
           <Link to="/" className="flex items-center gap-2.5">
-            <div className="grid place-items-center w-10 h-10 rounded-md bg-white text-brand"><Building2 size={20} strokeWidth={2.4} /></div>
-            <div><div className="font-display text-2xl leading-none">Property Hubs</div><div className="text-[10px] uppercase tracking-[0.28em] text-gold-light">Group</div></div>
+            <div className="grid place-items-center h-14 w-20 rounded-md bg-white overflow-hidden p-1"><img src="/brand/logo.png" alt="Property Hub Group" className="h-full w-full object-contain" data-testid="login-brand-logo" /></div>
+            <div><div className="font-display text-2xl leading-none">Property Hub</div><div className="text-[10px] uppercase tracking-[0.28em] text-gold-light">Group</div></div>
           </Link>
           <div>
             <div className="text-[10px] uppercase tracking-[0.32em] text-gold-light mb-4">Command Center</div>
@@ -52,7 +52,7 @@ export default function AdminLogin() {
         <div className="w-full max-w-md">
           <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-3 flex items-center gap-2"><LockKeyhole size={12} /> Staff Sign-in</div>
           <div className="font-display text-4xl leading-tight">Welcome back.</div>
-          <p className="text-muted-foreground mt-2">Sign in to your Property Hubs workspace.</p>
+          <p className="text-muted-foreground mt-2">Sign in to your Property Hub workspace.</p>
 
           <form onSubmit={submit} className="mt-8 space-y-4" data-testid="login-form">
             <div>

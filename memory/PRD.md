@@ -1,7 +1,7 @@
-# Property Hubs Group — Product Requirements Document
+# Property Hub Group — Product Requirements Document
 
 ## Original Problem Statement
-Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Property Hubs Group** — a commercial SaaS-quality platform for 50–100 staff, multiple branches, thousands of customers/properties/leads/transactions. Modules requested: 12 RBAC roles, Dashboard, CRM (Leads, Customers, Properties), Staff, Finance, Legal, Reports, Public Website, Integrations (WhatsApp, Email, SMS, Google Maps, Cloudinary), Security (JWT + refresh, RBAC, audit logs, rate limiting), Dark/Light mode, tables + filters + export.
+Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Property Hub Group** — a commercial SaaS-quality platform for 50–100 staff, multiple branches, thousands of customers/properties/leads/transactions. Modules requested: 12 RBAC roles, Dashboard, CRM (Leads, Customers, Properties), Staff, Finance, Legal, Reports, Public Website, Integrations (WhatsApp, Email, SMS, Google Maps, Cloudinary), Security (JWT + refresh, RBAC, audit logs, rate limiting), Dark/Light mode, tables + filters + export.
 
 ## User Choices Confirmed
 - Stack: React (CRA) + FastAPI + MongoDB
@@ -101,7 +101,7 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
   - Endpoints: `POST/GET/PATCH/DELETE /api/bills`, `GET /api/bills/{id}`, `POST /api/bills/{id}/duplicate`, `GET /api/bills/{id}/pdf`, `POST /api/bills/preview-pdf`, `POST /api/bills/{id}/share` (WhatsApp public link)
   - Filters on list: customer, builder, project, flat, bill_no, date_from/date_to, payment_status
   - Server-enforced auto-calc `_bill_compute`: brokerage_amt = %×agreement, final_payable = brokerage+doc+other+tax−discount, balance_amount = total−booking−down−loan, balance_due = final−received, payment_status auto (paid/partially_paid/unpaid)
-  - Professional A4 PDF `_generate_bill_pdf`: navy/gold Property Hubs header (name, Real Estate Consultant, MahaRERA, contact line from settings), BILL/INVOICE meta strip, Customer/Builder/Property/Transaction section tables, PARTICULARS charges table with gold FINAL PAYABLE row, PAYMENT details with status, triple-RERA info line, T&C block (from company settings), 3-way signature row (Customer / Company Stamp / Authorized Signatory)
+  - Professional A4 PDF `_generate_bill_pdf`: navy/gold Property Hub header (name, Real Estate Consultant, MahaRERA, contact line from settings), BILL/INVOICE meta strip, Customer/Builder/Property/Transaction section tables, PARTICULARS charges table with gold FINAL PAYABLE row, PAYMENT details with status, triple-RERA info line, T&C block (from company settings), 3-way signature row (Customer / Company Stamp / Authorized Signatory)
   - Frontend: `/admin/bills` (history list + filters + 7 row actions: View/Edit/Duplicate/Print/Download/WhatsApp/Delete), `/admin/bills/new` + `/admin/bills/:id/edit` (full-page form with live auto-calc fields, Preview/Save/Print/Download/WhatsApp buttons, `?view=1` read-only mode), sidebar nav "Sale Bill / Invoice" added to AdminLayout
   - Verified: bill_no PH/SALE/2026/0001-0003, brokerage 1%×55L=55,000, final 79,900, status auto partially_paid→paid, filters, duplicate, PDF 2-page render, public share URL works without auth via object storage
 
@@ -155,6 +155,9 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 - Backend: `Mobile` / `OptionalMobile` Annotated types (`_normalize_mobile`: strips separators, drops +91/0 prefix, requires exactly 10 digits starting 6-9) applied to LeadIn, CustomerIn, StaffIn, InquiryIn (required) and UserAdminCreate, FollowUpIn, BranchIn (optional). Frontend `api.js` interceptor flattens pydantic 422 `detail` arrays into a readable string; existing `PhoneInput` component now also used on Contact, PropertyDetail, ListingDetail inquiry forms, Follow-up dialog, Website Branches.
 - Public `/properties`: new **configuration** filter (1 RK / 1 BHK / 2 BHK / 3 BHK / 4+ BHK → `GET /public/listings?configuration=2bhk`, regex on `configuration` field) and finer **budget ranges** (Under 10 L, 10–20 L, 20–30 L, 30–40 L, 40–50 L, 50–75 L, 75 L–1 Cr, 1–1.5 Cr, 1.5–2 Cr, 2–3 Cr, 3–5 Cr, 5 Cr+; rent 10k steps). URL param `config`. Admin ListingForm configuration input has suggestions datalist (1 RK … 5 BHK).
 - Self-tested via curl + screenshots (filters, URL sync, no-results, phone sanitising, mobile layout).
+### Nov 2026 (Rebrand: Property Hub Group + logo)
+- Company name changed everywhere from "Property Hubs (Group)" → "Property Hub (Group)" in frontend (13 files), backend strings (API title, WA templates, reports, legal COMPANY_INFO, bill defaults, site content defaults) and DB docs (settings, site_settings, wa_templates, website_* , notices). Emails/domains (`propertyhubs.com`) intentionally unchanged.
+- Logo: user-uploaded PNG saved to `frontend/public/brand/logo.png` (800×533) + `brand/icon.png` (favicon/apple-touch) and `backend/brand_logo.png` (`BRAND_LOGO_PATH`). Placed in public header + footer, admin sidebar, login page, browser tab icon, and Sale Bill PDF header (white logo badge beside navy header; subtitle now "Real Estate & Legal Consultancy").
 - Admin **Inventory → Properties** (`/admin/properties`, legacy collection) got the same filter row: Location select (distinct cities from `GET /properties` → `cities`), Configuration (bedrooms 0=1 RK, 1–3, 4+ → `?bedrooms=`), Sale/Rent/Lease, price/rent range (`min_price`/`max_price`), Clear + count. Verified via screenshot (12 → 3 → 1 → 0 → clear).
 
 ## Personas

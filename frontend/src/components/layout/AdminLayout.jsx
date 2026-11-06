@@ -59,9 +59,9 @@ export default function AdminLayout() {
     <>
       <div className="px-6 py-6 border-b border-white/10">
         <div className="flex items-center gap-2.5">
-          <div className="grid place-items-center w-9 h-9 rounded-md bg-white text-brand"><Building2 size={18} strokeWidth={2.4} /></div>
+          <div className="grid place-items-center h-11 w-14 rounded-md bg-white overflow-hidden p-0.5"><img src="/brand/logo.png" alt="Property Hub Group" className="h-full w-full object-contain" data-testid="admin-brand-logo" /></div>
           <div>
-            <div className="font-display text-lg leading-none">Property Hubs</div>
+            <div className="font-display text-lg leading-none">Property Hub</div>
             <div className="text-[10px] uppercase tracking-[0.28em] text-gold-light">Command Center</div>
           </div>
         </div>
@@ -127,7 +127,7 @@ export default function AdminLayout() {
                 </SheetContent>
               </Sheet>
               <div className="min-w-0">
-                <div className="text-[10px] uppercase tracking-[0.24em] text-muted-foreground hidden sm:block">Property Hubs • ERP</div>
+                <div className="text-[10px] uppercase tracking-[0.24em] text-muted-foreground hidden sm:block">Property Hub • ERP</div>
                 <div className="font-display text-base md:text-lg leading-none mt-0.5 truncate">Welcome back, {user?.name?.split(" ")[0]}</div>
               </div>
             </div>

@@ -23,7 +23,7 @@ function normalisePhone(raw) {
 }
 
 /** Replace {name}, {phone}, {interest}, {follow_up_date}, {budget}, {agent_name}, {city} placeholders */
-export function fillTemplate(message, lead, agentName = "Property Hubs Team") {
+export function fillTemplate(message, lead, agentName = "Property Hub Team") {
   const vars = {
     name: lead?.name || "there",
     phone: lead?.phone || "",

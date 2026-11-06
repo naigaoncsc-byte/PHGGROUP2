@@ -41,7 +41,7 @@ JWT_ALGO = "HS256"
 client = AsyncIOMotorClient(MONGO_URL)
 db = client[DB_NAME]
 
-app = FastAPI(title="Property Hubs Group API")
+app = FastAPI(title="Property Hub Group API")
 api = APIRouter(prefix="/api")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -2511,7 +2511,7 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
 
 @api.get("/")
 async def root():
-    return {"service": "Property Hubs Group", "status": "ok"}
+    return {"service": "Property Hub Group", "status": "ok"}
 
 
 # ---------- Reports ----------
@@ -2779,7 +2779,7 @@ async def staff_reports_export(
     header_fill = PatternFill("solid", fgColor="0F4C81")
     center = Alignment(horizontal="center", vertical="center")
 
-    ws["A1"] = "Property Hubs Group — Staff Performance Report"
+    ws["A1"] = "Property Hub Group — Staff Performance Report"
     ws["A1"].font = title_font
     ws["A1"].fill = header_fill
     ws["A1"].alignment = center
@@ -2910,8 +2910,9 @@ async def calendar_followups(
 
 
 # ---------- Legal (Sale / Rent / Leave & License Agreements) ----------
+BRAND_LOGO_PATH = str(ROOT_DIR / "brand_logo.png")
 COMPANY_INFO = {
-    "name": "Property Hubs Group",
+    "name": "Property Hub Group",
     "phone": "+91 92094 63396",
     "email": "hello@propertyhubs.com",
     "address": "Shop No. 06, Ramdev Park Building, Parera Nagar, Naigaon East, Vasai, Palghar, Maharashtra",
@@ -4308,20 +4309,20 @@ DEFAULT_WA_TEMPLATES = [
         "name": "Follow-up call reminder",
         "category": "follow_up",
         "message": (
-            "Hi {name}, this is {agent_name} from Property Hubs Group. "
+            "Hi {name}, this is {agent_name} from Property Hub Group. "
             "Just following up on our earlier conversation regarding {interest}. "
             "Do you have a couple of minutes now to discuss? "
-            "If not, please suggest a convenient time.\n\n— Property Hubs Group"
+            "If not, please suggest a convenient time.\n\n— Property Hub Group"
         ),
     },
     {
         "name": "Welcome — new enquiry",
         "category": "welcome",
         "message": (
-            "Hello {name}, thank you for your enquiry with Property Hubs Group. "
+            "Hello {name}, thank you for your enquiry with Property Hub Group. "
             "Our senior advisor will connect with you within one business hour "
             "to understand your requirements around {interest}. Meanwhile, "
-            "you can browse our latest listings at propertyhubs.com.\n\n— Property Hubs Group"
+            "you can browse our latest listings at propertyhubs.com.\n\n— Property Hub Group"
         ),
     },
     {
@@ -4331,7 +4332,7 @@ DEFAULT_WA_TEMPLATES = [
             "Hi {name}, your site visit is confirmed for {follow_up_date}. "
             "Property: {interest}. Our advisor {agent_name} will meet you at the location. "
             "Please carry a valid photo ID. For directions or any change, WhatsApp us back on this number.\n\n"
-            "— Property Hubs Group"
+            "— Property Hub Group"
         ),
     },
     {
@@ -4340,7 +4341,7 @@ DEFAULT_WA_TEMPLATES = [
         "message": (
             "Hi {name}, a new property just came onto our shortlist that matches what you're looking for "
             "({interest}). Budget: {budget}. Would you like the details and a visit slot this week?\n\n"
-            "— {agent_name}, Property Hubs Group"
+            "— {agent_name}, Property Hub Group"
         ),
     },
     {
@@ -4349,7 +4350,7 @@ DEFAULT_WA_TEMPLATES = [
         "message": (
             "Hi {name}, thank you for visiting the property today. "
             "Could you share a quick word on what you liked and any concerns? "
-            "We'll shortlist the next options accordingly.\n\n— {agent_name}, Property Hubs Group"
+            "We'll shortlist the next options accordingly.\n\n— {agent_name}, Property Hub Group"
         ),
     },
 ]
@@ -5703,7 +5704,7 @@ async def export_attendance_pdf(
     label = date if date else f"{start_date or '…'} → {end_date or '…'}"
     elements = [
         Paragraph("Staff Attendance Report", title_style),
-        Paragraph(f"Property Hubs Group · Period: {label} · Generated: {datetime.now(timezone.utc).strftime('%d-%b-%Y %H:%M UTC')}", sub_style),
+        Paragraph(f"Property Hub Group · Period: {label} · Generated: {datetime.now(timezone.utc).strftime('%d-%b-%Y %H:%M UTC')}", sub_style),
         Spacer(1, 8),
     ]
     header = ["Date", "Staff", "Role", "Branch", "Status", "Reason", "Marked by"]
@@ -6031,7 +6032,7 @@ async def update_settings(p: SettingsIn, user: dict = Depends(require_role("supe
 
 
 # ============================================================
-# SALE BILL / INVOICE MODULE (Property Hubs → Sale Bill / Invoice)
+# SALE BILL / INVOICE MODULE (Property Hub → Sale Bill / Invoice)
 # ============================================================
 
 # ---------- Company profile (from Admin Company Settings — never hard-coded in bills) ----------
@@ -6057,7 +6058,7 @@ DEFAULT_BILL_TERMS = (
 async def _get_company_profile() -> dict:
     doc = await db.settings.find_one({"_id": "company"}) or {}
     return {
-        "company_name": doc.get("company_name") or "PROPERTY HUBS",
+        "company_name": doc.get("company_name") or "PROPERTY HUB",
         "office_address": doc.get("office_address") or COMPANY_INFO.get("address", ""),
         "mobile": doc.get("mobile") or COMPANY_INFO.get("phone", ""),
         "email": doc.get("email") or COMPANY_INFO.get("email", ""),
@@ -6387,14 +6388,20 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
             return "Rs. 0.00"
 
     # ---------- HEADER ----------
-    hdr = Table([
-        [Paragraph(company.get("company_name", "PROPERTY HUBS"), co_name)],
-        [Paragraph("Real Estate Consultant", co_sub)],
+    hdr_text = Table([
+        [Paragraph(company.get("company_name", "PROPERTY HUB"), co_name)],
+        [Paragraph("Real Estate & Legal Consultancy", co_sub)],
         [Paragraph(f"MahaRERA Registration Number: {company.get('rera_number', '')}", co_small)],
         [Paragraph(f"{company.get('office_address', '')}  ·  Mob: {company.get('mobile', '')}  ·  {company.get('email', '')}  ·  {company.get('website', '')}", co_small)],
-    ], colWidths=[182*mm])
+    ], colWidths=[146*mm])
+    hdr_text.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1)]))
+    from reportlab.platypus import Image as _RLImage
+    logo_cell = _RLImage(BRAND_LOGO_PATH, width=34*mm, height=22.6*mm) if os.path.exists(BRAND_LOGO_PATH) else Paragraph("", co_small)
+    hdr = Table([[logo_cell, hdr_text]], colWidths=[36*mm, 146*mm])
     hdr.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), NAVY),
+        ("BACKGROUND", (0, 0), (0, 0), colors.white),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("TOPPADDING", (0, 0), (-1, 0), 10),
         ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
         ("LINEABOVE", (0, 0), (-1, 0), 3, GOLD),
@@ -6547,7 +6554,7 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
     sig_tbl = Table([[
         Paragraph("<b>Customer Signature</b><br/><br/><br/>___________________<br/>" + (bill.get("customer_name") or ""), small_g),
         Paragraph("<b>Company Stamp</b><br/><br/><br/>", small_g),
-        Paragraph("<b>Authorized Signatory</b><br/><br/><br/>___________________<br/>For " + company.get("company_name", "PROPERTY HUBS"), small_g),
+        Paragraph("<b>Authorized Signatory</b><br/><br/><br/>___________________<br/>For " + company.get("company_name", "PROPERTY HUB"), small_g),
     ]], colWidths=[60.6*mm, 60.6*mm, 60.6*mm])
     sig_tbl.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
@@ -6933,7 +6940,7 @@ DEFAULT_SITE_CONTENT = {
         {"value": "96%", "label": "Client Retention"},
     ],
     "about_title": "A single, seamless bridge between you and your next address.",
-    "about_body": "Property Hubs Group is a boutique real-estate advisory built on integrity, curation and end-to-end service. From first enquiry to registration, we stay.",
+    "about_body": "Property Hub Group is a boutique real-estate advisory built on integrity, curation and end-to-end service. From first enquiry to registration, we stay.",
     "featured_title": "Featured Signatures",
     "featured_subtitle": "A curated collection of homes we're proud to represent.",
     "services_title": "Our Services",

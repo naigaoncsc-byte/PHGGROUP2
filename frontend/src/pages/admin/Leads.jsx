@@ -467,7 +467,7 @@ export default function AdminLeads() {
                 </SelectContent>
               </Select>
             </div>
-            <div><Label>Message</Label><Textarea rows={6} value={bulkMsgBody} onChange={(e) => setBulkMsgBody(e.target.value)} data-testid="bulk-msg-body" placeholder="Hi {name}, quick update from Property Hubs…" /></div>
+            <div><Label>Message</Label><Textarea rows={6} value={bulkMsgBody} onChange={(e) => setBulkMsgBody(e.target.value)} data-testid="bulk-msg-body" placeholder="Hi {name}, quick update from Property Hub…" /></div>
             <p className="text-xs text-muted-foreground flex items-center gap-1"><Zap size={11} className="text-brand" />This logs the broadcast into each lead's communication history and auto-touches New → Contacted.</p>
           </div>
           <DialogFooter>
