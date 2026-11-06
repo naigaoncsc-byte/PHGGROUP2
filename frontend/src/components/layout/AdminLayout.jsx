@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import NoticePopup from "@/components/NoticePopup";
 import { ReminderBell } from "@/components/followups/ReminderBell";
+import { DailyAgendaPopup } from "@/components/agenda/DailyAgendaPopup";
+import { openDailyAgenda } from "@/components/agenda/agendaMeta";
 
 const baseNav = [
   { to: "/admin", label: "Dashboard", icon: LayoutDashboard, end: true },
@@ -36,6 +38,7 @@ export default function AdminLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [agendaCount, setAgendaCount] = useState(0);
 
   useEffect(() => { setMobileOpen(false); }, [location.pathname]);
 
@@ -132,6 +135,10 @@ export default function AdminLayout() {
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              <Button variant="ghost" size="icon" className="relative" onClick={openDailyAgenda} title="Today & Tomorrow agenda" data-testid="agenda-open-btn">
+                <CalendarCheck size={18} />
+                {agendaCount > 0 && <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-brand text-white text-[9px] font-bold grid place-items-center" data-testid="agenda-badge">{agendaCount}</span>}
+              </Button>
               <ReminderBell user={user} />
               <div className="md:hidden">
                 <Button variant="outline" size="sm" onClick={doLogout} data-testid="logout-btn-mobile"><LogOut size={14} /></Button>
@@ -141,6 +148,7 @@ export default function AdminLayout() {
         </header>
         <main className="p-4 md:p-6 lg:p-10 flex-1 min-w-0">
           <NoticePopup />
+          <DailyAgendaPopup user={user} onCount={(c) => setAgendaCount(c?.total || 0)} />
           <Outlet />
         </main>
       </div>

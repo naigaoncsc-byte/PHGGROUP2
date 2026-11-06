@@ -15,23 +15,26 @@ export default function NoticePopup() {
 
   useEffect(() => {
     let cancelled = false;
+    const done = () => { window.__noticeDone = true; window.dispatchEvent(new CustomEvent("notice-popup-done")); };
     api.get("/notices/active")
       .then((r) => {
         if (cancelled) return;
         const n = r.data;
-        if (!n) return;
+        if (!n) return done();
         const seen = sessionStorage.getItem(`notice_seen_${n.id}`);
-        if (seen) return;
+        if (seen) return done();
         setNotice(n);
         setOpen(true);
       })
-      .catch(() => {});
+      .catch(() => done());
     return () => { cancelled = true; };
   }, []);
 
   const dismiss = () => {
     if (notice) sessionStorage.setItem(`notice_seen_${notice.id}`, "1");
     setOpen(false);
+    window.__noticeDone = true;
+    window.dispatchEvent(new CustomEvent("notice-popup-done"));
   };
 
   if (!notice) return null;

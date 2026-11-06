@@ -8026,5 +8026,186 @@ async def shutdown():
     client.close()
 
 
+
+# ==========================================================================
+# DAILY AGENDA POPUP — Today / Tomorrow tasks, follow-ups & site visits (IST)
+# ==========================================================================
+AGENDA_ADMIN_ROLES = ("super_admin", "admin", "manager")
+
+
+def _agenda_is_admin(user: dict) -> bool:
+    return user["role"] in AGENDA_ADMIN_ROLES
+
+
+def _agenda_bucket(date_s: str, time_s: str, status: str, done_statuses: tuple, now: datetime) -> str:
+    today = now.date().isoformat()
+    if status in done_statuses:
+        return "completed"
+    if status in ("missed", "cancelled"):
+        return "missed"
+    if date_s and (date_s < today or (date_s == today and (time_s or "23:59") < now.strftime("%H:%M"))):
+        return "overdue"
+    return "in_progress" if status == "in_progress" else "pending"
+
+
+def _agenda_item(kind: str, d: dict, lead: dict, now: datetime) -> dict:
+    lead = lead or {}
+    if kind == "task":
+        date_s, time_s = d.get("due_date") or "", d.get("due_time") or ""
+        status = d.get("status", "not_started")
+        bucket = _agenda_bucket(date_s, time_s, status, ("completed",), now)
+        customer = d.get("related_name") if d.get("related_type") in ("lead", "customer") else (lead.get("name") or "")
+        prop = d.get("related_name") if d.get("related_type") == "property" else (lead.get("interest") or lead.get("city") or "")
+        return {
+            "key": f"task:{d['_id']}", "kind": "task", "id": str(d["_id"]), "title": d.get("title", ""), "description": d.get("description") or d.get("title", ""),
+            "customer_name": customer or "", "phone": lead.get("phone") or "", "property": prop or d.get("category") or "", "lead_id": d.get("related_id") if d.get("related_type") == "lead" else "",
+            "assigned_to": d.get("assigned_to") or "", "assigned_to_name": d.get("assigned_to_name") or "", "date": date_s, "time": time_s,
+            "status": status, "bucket": bucket, "priority": d.get("priority") or "", "remarks": d.get("remarks") or "", "stage": d.get("category") or "",
+        }
+    if kind == "follow_up":
+        date_s, time_s = d.get("follow_up_date") or "", d.get("follow_up_time") or ""
+        status = d.get("status", "pending")
+        bucket = _agenda_bucket(date_s, time_s, status, ("completed",), now)
+        return {
+            "key": f"follow_up:{d['_id']}", "kind": "follow_up", "id": str(d["_id"]), "title": f"{JOURNEY_LABEL.get(d.get('stage'), 'Follow-up')} · {d.get('type') or 'Phone Call'}",
+            "description": d.get("next_action") or d.get("conversation") or "Follow-up call", "customer_name": d.get("lead_name") or lead.get("name") or "",
+            "phone": d.get("phone") or lead.get("phone") or "", "property": lead.get("interest") or lead.get("city") or "", "lead_id": d.get("lead_id") or "",
+            "assigned_to": d.get("assigned_to") or "", "assigned_to_name": d.get("assigned_to_name") or "", "date": date_s, "time": time_s,
+            "status": status, "bucket": bucket, "priority": d.get("priority") or "", "remarks": d.get("remarks") or d.get("conversation") or "", "stage": d.get("stage") or "",
+        }
+    date_s, time_s = d.get("visit_date") or "", d.get("visit_time") or ""
+    status = d.get("status", "scheduled")
+    bucket = _agenda_bucket(date_s, time_s, status, ("completed",), now)
+    return {
+        "key": f"site_visit:{d['_id']}", "kind": "site_visit", "id": str(d["_id"]), "title": "Site Visit", "description": d.get("notes") or f"Site visit at {d.get('property_address', '')}",
+        "customer_name": lead.get("name") or "", "phone": lead.get("phone") or "", "property": d.get("property_address") or "", "lead_id": d.get("lead_id") or "",
+        "assigned_to": d.get("assigned_to") or lead.get("assigned_to") or d.get("created_by") or "", "assigned_to_name": d.get("assigned_to_name") or lead.get("assigned_to_name") or d.get("created_by_name") or "",
+        "date": date_s, "time": time_s, "status": status, "bucket": bucket, "priority": "", "remarks": d.get("remarks") or d.get("notes") or "", "stage": "site_visit", "maps_url": d.get("google_maps_url") or "",
+    }
+
+
+async def _agenda_leads(ids: set) -> dict:
+    oids = []
+    for i in ids:
+        try:
+            oids.append(ObjectId(i))
+        except Exception:
+            pass
+    if not oids:
+        return {}
+    docs = await db.leads.find({"_id": {"$in": oids}}, {"name": 1, "phone": 1, "interest": 1, "city": 1, "assigned_to": 1, "assigned_to_name": 1}).to_list(len(oids))
+    return {str(d["_id"]): d for d in docs}
+
+
+@api.get("/daily-agenda")
+async def daily_agenda(staff_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    """Login popup feed: today's + tomorrow's tasks, follow-ups & site visits for me (admins: everyone, filterable)."""
+    now = _ist_now()
+    today = now.date().isoformat()
+    tomorrow = (now.date() + timedelta(days=1)).isoformat()
+    is_admin = _agenda_is_admin(user)
+    who = (staff_id if (is_admin and staff_id and staff_id != "all") else None) or (None if is_admin else user["id"])
+
+    tq: dict = {"$or": [{"due_date": {"$in": [today, tomorrow]}}, {"status": {"$in": TASK_OPEN_STATUSES}}]}
+    fq: dict = {"$or": [{"follow_up_date": {"$in": [today, tomorrow]}}, {"status": {"$in": list(FU_OPEN)}, "follow_up_date": {"$lt": today, "$ne": ""}}]}
+    sq: dict = {"$or": [{"visit_date": {"$in": [today, tomorrow]}}, {"status": "scheduled", "visit_date": {"$lt": today}}]}
+    if who:
+        tq["assigned_to"] = who
+        fq["assigned_to"] = who
+    tasks = await db.tasks.find(tq).limit(2000).to_list(2000)
+    fus = await db.follow_ups.find(fq).limit(2000).to_list(2000)
+    svs = await db.site_visits.find(sq).limit(2000).to_list(2000)
+
+    lead_ids = {d.get("lead_id") for d in fus + svs if d.get("lead_id")} | {d.get("related_id") for d in tasks if d.get("related_type") == "lead" and d.get("related_id")}
+    leads = await _agenda_leads(lead_ids)
+    if who:
+        svs = [d for d in svs if who in (d.get("assigned_to"), d.get("created_by"), (leads.get(d.get("lead_id")) or {}).get("assigned_to"))]
+
+    seen, items = set(), []
+    for kind, docs, lid_key in (("task", tasks, "related_id"), ("follow_up", fus, "lead_id"), ("site_visit", svs, "lead_id")):
+        for d in docs:
+            it = _agenda_item(kind, d, leads.get(d.get(lid_key) or ""), now)
+            if it["key"] in seen:
+                continue
+            seen.add(it["key"])
+            items.append(it)
+    items.sort(key=lambda x: (x["date"] or "9999-12-31", x["time"] or "23:59"))
+
+    def sec(pred):
+        return [i for i in items if pred(i)]
+    open_b = ("pending", "in_progress", "overdue")
+    today_s = {
+        "tasks": sec(lambda i: i["kind"] == "task" and i["date"] == today),
+        "follow_ups": sec(lambda i: i["kind"] == "follow_up" and i["date"] == today),
+        "site_visits": sec(lambda i: i["kind"] == "site_visit" and i["date"] == today),
+        "pending": sec(lambda i: i["kind"] == "task" and i["bucket"] in ("pending", "in_progress") and i["date"] not in (today, tomorrow)),
+        "overdue": sec(lambda i: i["bucket"] == "overdue" and i["date"] < today),
+    }
+    tomorrow_s = {
+        "tasks": sec(lambda i: i["kind"] == "task" and i["date"] == tomorrow),
+        "follow_ups": sec(lambda i: i["kind"] == "follow_up" and i["date"] == tomorrow),
+        "site_visits": sec(lambda i: i["kind"] == "site_visit" and i["date"] == tomorrow),
+    }
+    today_keys = {i["key"] for s in today_s.values() for i in s}
+    tomorrow_keys = {i["key"] for s in tomorrow_s.values() for i in s}
+    today_items = [i for i in items if i["key"] in today_keys]
+    counts = {
+        "today": len(today_keys), "tomorrow": len(tomorrow_keys), "total": len(today_keys | tomorrow_keys),
+        "today_open": sum(1 for i in today_items if i["bucket"] in open_b), "today_completed": sum(1 for i in today_items if i["bucket"] == "completed"),
+        "overdue": len(today_s["overdue"]), "pending": len(today_s["pending"]),
+    }
+    staff = []
+    if is_admin:
+        docs = await db.users.find({"role": {"$nin": ["customer"]}, "active": {"$ne": False}}, {"name": 1, "email": 1, "role": 1}).to_list(1000)
+        staff = sorted([{"id": str(u["_id"]), "name": u.get("name") or u.get("email", ""), "role": u.get("role", "")} for u in docs], key=lambda x: x["name"].lower())
+    return {"today": today_s, "tomorrow": tomorrow_s, "counts": counts, "is_admin": is_admin, "staff": staff, "staff_id": who or "all",
+            "today_ist": today, "tomorrow_ist": tomorrow, "generated_at": now.isoformat(), "me": {"id": user["id"], "name": user.get("name", "")}}
+
+
+class AgendaActionIn(BaseModel):
+    action: Literal["complete", "reschedule", "remark"]
+    date: Optional[str] = ""
+    time: Optional[str] = ""
+    remarks: Optional[str] = ""
+
+
+@api.post("/daily-agenda/{kind}/{item_id}/action")
+async def daily_agenda_action(kind: Literal["task", "follow_up", "site_visit"], item_id: str, p: AgendaActionIn, user: dict = Depends(get_current_user)):
+    """Quick actions from the login popup: mark completed, reschedule, add remarks."""
+    oid = _fu_oid(item_id)
+    coll = {"task": db.tasks, "follow_up": db.follow_ups, "site_visit": db.site_visits}[kind]
+    d = await coll.find_one({"_id": oid})
+    if not d:
+        raise HTTPException(404, "Not found")
+    if not _agenda_is_admin(user) and user["id"] not in (d.get("assigned_to"), d.get("created_by")) and user["role"] not in ("team_leader",):
+        raise HTTPException(403, "Forbidden")
+    date_f, time_f = {"task": ("due_date", "due_time"), "follow_up": ("follow_up_date", "follow_up_time"), "site_visit": ("visit_date", "visit_time")}[kind]
+    upd: dict = {"updated_at": now_iso()}
+    if p.action == "complete":
+        upd.update({"status": "completed", "completed_at": now_iso(), "completed_by": user["id"], "completed_by_name": user.get("name", "")})
+        h = _hist(user, "completed", "via daily agenda")
+    elif p.action == "reschedule":
+        if not p.date or not re.match(r"^\d{4}-\d{2}-\d{2}$", p.date):
+            raise HTTPException(400, "Valid date (YYYY-MM-DD) required")
+        upd[date_f] = p.date
+        upd[time_f] = p.time or ""
+        if d.get("status") in ("missed",):
+            upd["status"] = "pending"
+        h = _hist(user, "rescheduled", f"{_fmt_in_date(d.get(date_f))} {d.get(time_f) or ''} → {_fmt_in_date(p.date)} {p.time or ''}".strip())
+    else:
+        if not (p.remarks or "").strip():
+            raise HTTPException(400, "Remarks required")
+        upd["remarks"] = p.remarks.strip()
+        h = _hist(user, "remark", p.remarks.strip()[:500])
+    await coll.update_one({"_id": oid}, {"$set": upd, "$push": {"history": h}})
+    lead_id = d.get("lead_id") or (d.get("related_id") if d.get("related_type") == "lead" else "")
+    if lead_id:
+        label = {"task": "Task", "follow_up": "Follow-up", "site_visit": "Site visit"}[kind]
+        await _log_timeline(lead_id, "followup" if kind == "follow_up" else kind, f"{label} {h['action']} (daily agenda)", h.get("details", ""), user=user)
+        if kind == "follow_up" and p.action == "reschedule":
+            await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": {"follow_up_date": p.date, "updated_at": now_iso()}})
+    return {"ok": True, "action": p.action}
+
+
 # ---------- Router registration (must be last, after all endpoints) ----------
 app.include_router(api)

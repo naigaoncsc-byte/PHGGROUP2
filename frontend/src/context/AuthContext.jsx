@@ -22,6 +22,8 @@ export function AuthProvider({ children }) {
     setError("");
     try {
       const { data } = await api.post("/auth/login", { email, password });
+      sessionStorage.removeItem(`agenda_seen_${data.id}`);
+      window.__noticeDone = false;
       setUser(data);
       return { ok: true };
     } catch (e) {
@@ -33,6 +35,7 @@ export function AuthProvider({ children }) {
 
   const logout = async () => {
     try { await api.post("/auth/logout"); } catch { /* ignore */ }
+    if (user?.id) sessionStorage.removeItem(`agenda_seen_${user.id}`);
     setUser(false);
   };
 
