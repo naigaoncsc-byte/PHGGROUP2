@@ -146,7 +146,7 @@ def require_role(*roles: str):
 
 # ---------- Models ----------
 ROLES = [
-    "super_admin", "admin", "manager", "team_leader", "sales_executive",
+    "super_admin", "admin", "senior_manager", "manager", "team_leader", "sales_executive",
     "telecaller", "reception", "hr", "accountant", "legal",
     "document_executive", "customer",
 ]
@@ -161,6 +161,11 @@ class UserOut(BaseModel):
     phone: Optional[str] = None
     branch: Optional[str] = None
     permissions_override: Optional[dict] = None  # {module: {action: bool}} — overrides role default
+    employee_id: Optional[str] = None
+    designation: Optional[str] = None
+    department: Optional[str] = None
+    reports_to: Optional[str] = None
+    team_id: Optional[str] = None
     created_at: Optional[str] = None
 
 
@@ -241,6 +246,18 @@ class LeadOut(LeadIn):
     id: str
     created_at: str
     updated_at: Optional[str] = None
+    lead_code: Optional[str] = None
+    created_by: Optional[str] = None
+    created_by_name: Optional[str] = None
+    lead_owner_id: Optional[str] = None
+    assignment_type: Optional[str] = None       # self | manager_assigned
+    assigned_by: Optional[str] = None
+    assigned_by_name: Optional[str] = None
+    reporting_manager_id: Optional[str] = None
+    reporting_manager_name: Optional[str] = None
+    team_id: Optional[str] = None
+    team_name: Optional[str] = None
+    reassignment_history: Optional[List[dict]] = None
 
 
 class CustomerIn(BaseModel):
@@ -322,6 +339,152 @@ async def _log_timeline(lead_id: str, event_type: str, title: str, detail: str =
         "at": now_iso(),
     }
     await db.lead_timeline.insert_one(entry)
+
+
+# ---------- Reporting hierarchy & lead visibility (backend RBAC) ----------
+LEAD_ADMIN_ROLES = ("super_admin", "admin")                                        # see every lead
+LEAD_ASSIGNER_ROLES = ("super_admin", "admin", "senior_manager", "manager", "team_leader")  # may assign to their reporting tree
+
+
+def _oid_or_none(v):
+    try:
+        return ObjectId(v)
+    except Exception:
+        return None
+
+
+async def _subtree_ids(uid: str) -> set:
+    """uid + everyone who (transitively) reports to uid."""
+    ids, frontier = {uid}, [uid]
+    for _ in range(12):
+        if not frontier:
+            break
+        docs = await db.users.find({"reports_to": {"$in": frontier}}, {"_id": 1}).to_list(5000)
+        frontier = [str(d["_id"]) for d in docs if str(d["_id"]) not in ids]
+        ids.update(frontier)
+    return ids
+
+
+async def _lead_scope(user: dict) -> Optional[dict]:
+    """Mongo filter restricting leads to the user's reporting chain. None = unrestricted (admins)."""
+    if user["role"] in LEAD_ADMIN_ROLES:
+        return None
+    ids = list(await _subtree_ids(user["id"]))
+    return {"$or": [{"assigned_to": {"$in": ids}}, {"assigned_by": {"$in": ids}}, {"reporting_manager_id": {"$in": ids}}]}
+
+
+def _and_q(q: Optional[dict], scope: Optional[dict]) -> dict:
+    if scope is None:
+        return q or {}
+    return {"$and": [q, scope]} if q else dict(scope)
+
+
+class _Scoped:
+    """Thin wrapper that applies a visibility filter to every read on a collection."""
+    def __init__(self, coll, scope: Optional[dict]):
+        self.c, self.s = coll, scope
+
+    def find(self, q=None, *a, **k):
+        return self.c.find(_and_q(q, self.s), *a, **k)
+
+    async def find_one(self, q, *a, **k):
+        return await self.c.find_one(_and_q(q, self.s), *a, **k)
+
+    async def count_documents(self, q=None):
+        return await self.c.count_documents(_and_q(q, self.s))
+
+    def aggregate(self, pipeline):
+        return self.c.aggregate(([{"$match": self.s}] if self.s else []) + pipeline)
+
+    async def distinct(self, key, q=None):
+        return await self.c.distinct(key, _and_q(q, self.s))
+
+
+async def _leads_for(user: dict) -> _Scoped:
+    return _Scoped(db.leads, await _lead_scope(user))
+
+
+async def _visible_lead_ids(user: dict) -> Optional[list]:
+    scope = await _lead_scope(user)
+    if scope is None:
+        return None
+    return [str(d["_id"]) for d in await db.leads.find(scope, {"_id": 1}).to_list(50000)]
+
+
+async def _lead_child_scope(user: dict, owner_field: Optional[str] = None) -> Optional[dict]:
+    """Filter for follow_ups / site_visits / timeline / comms: rows of visible leads (or owned by my tree)."""
+    ids = await _visible_lead_ids(user)
+    if ids is None:
+        return None
+    q = {"lead_id": {"$in": ids}}
+    if owner_field:
+        q = {"$or": [q, {owner_field: {"$in": list(await _subtree_ids(user["id"]))}}]}
+    return q
+
+
+async def _can_access_lead(user: dict, lead: dict) -> bool:
+    if user["role"] in LEAD_ADMIN_ROLES:
+        return True
+    ids = await _subtree_ids(user["id"])
+    return any((lead.get(f) or "") in ids for f in ("assigned_to", "assigned_by", "reporting_manager_id"))
+
+
+async def _get_lead_or_403(lid: str, user: dict, include_deleted: bool = False) -> dict:
+    oid = _oid_or_none(lid)
+    doc = await db.leads.find_one({"_id": oid}) if oid else None
+    if not doc or (doc.get("deleted_at") and not include_deleted):
+        raise HTTPException(404, "Not found")
+    if not await _can_access_lead(user, doc):
+        raise HTTPException(403, "You are not authorised to access this lead")
+    return doc
+
+
+async def _owner_context(owner_id: str) -> dict:
+    """Ownership fields derived from the owner's user record (reporting manager, team)."""
+    oid = _oid_or_none(owner_id)
+    u = (await db.users.find_one({"_id": oid}) if oid else None) or {}
+    rm_oid, team_oid = _oid_or_none(u.get("reports_to")), _oid_or_none(u.get("team_id"))
+    rm = await db.users.find_one({"_id": rm_oid}, {"name": 1}) if rm_oid else None
+    team = await db.teams.find_one({"_id": team_oid}, {"name": 1}) if team_oid else None
+    return {
+        "lead_owner_id": owner_id or "", "assigned_to_name": u.get("name") or u.get("email") or "",
+        "reporting_manager_id": u.get("reports_to") or "", "reporting_manager_name": (rm or {}).get("name", ""),
+        "team_id": u.get("team_id") or "", "team_name": (team or {}).get("name", ""),
+    }
+
+
+async def _assert_can_assign(user: dict, target_id: str):
+    if user["role"] in LEAD_ADMIN_ROLES or target_id == user["id"]:
+        return
+    if user["role"] not in LEAD_ASSIGNER_ROLES:
+        raise HTTPException(403, "Only managers can assign leads to other staff")
+    if target_id not in await _subtree_ids(user["id"]):
+        raise HTTPException(403, "You can only assign leads to staff in your reporting team")
+
+
+async def _assignment_fields(user: dict, owner_id: str, prev: Optional[dict] = None, reason: str = "") -> dict:
+    """Fields to $set when a lead is (re)assigned; also returns a `_history` entry when prev is given."""
+    ctx = await _owner_context(owner_id)
+    self_gen = owner_id == user["id"]
+    fields = {**ctx, "assigned_to": owner_id, "assignment_type": "self" if self_gen else "manager_assigned",
+              "assigned_by": "" if self_gen else user["id"], "assigned_by_name": "" if self_gen else user.get("name", "")}
+    if prev is not None:
+        fields["_history"] = {"from": prev.get("assigned_to") or "", "from_name": prev.get("assigned_to_name") or "", "to": owner_id,
+                              "to_name": ctx["assigned_to_name"], "by": user["id"], "by_name": user.get("name", ""), "at": now_iso(), "reason": reason}
+    return fields
+
+
+async def _migrate_lead_ownership():
+    """Back-fill ownership fields on existing leads (idempotent)."""
+    async for d in db.leads.find({"assigned_to": {"$nin": [None, ""]}, "lead_owner_id": {"$exists": False}}):
+        ctx = await _owner_context(d["assigned_to"])
+        self_gen = d.get("created_by") == d["assigned_to"]
+        await db.leads.update_one({"_id": d["_id"]}, {"$set": {
+            **ctx, "assigned_to_name": d.get("assigned_to_name") or ctx["assigned_to_name"],
+            "assignment_type": "self" if self_gen else "manager_assigned",
+            "assigned_by": "" if self_gen else (d.get("created_by") or ""), "assigned_by_name": "" if self_gen else (d.get("created_by_name") or ""),
+            "reassignment_history": d.get("reassignment_history") or [],
+        }})
 
 
 # ---------- Auth Routes ----------
@@ -564,7 +727,7 @@ async def get_property(pid: str):
 
 
 @api.post("/properties", response_model=PropertyOut)
-async def create_property(p: PropertyIn, user: dict = Depends(require_role("super_admin", "admin", "manager", "sales_executive"))):
+async def create_property(p: PropertyIn, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "sales_executive"))):
     doc = p.model_dump()
     doc["created_at"] = now_iso()
     doc["created_by"] = user["id"]
@@ -575,7 +738,7 @@ async def create_property(p: PropertyIn, user: dict = Depends(require_role("supe
 
 
 @api.put("/properties/{pid}", response_model=PropertyOut)
-async def update_property(pid: str, p: PropertyIn, user: dict = Depends(require_role("super_admin", "admin", "manager", "sales_executive"))):
+async def update_property(pid: str, p: PropertyIn, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "sales_executive"))):
     update = p.model_dump()
     update["updated_at"] = now_iso()
     r = await db.properties.update_one({"_id": ObjectId(pid)}, {"$set": update})
@@ -608,9 +771,8 @@ async def list_leads(stage: Optional[str] = None, source: Optional[str] = None, 
             {"email": {"$regex": search, "$options": "i"}},
             {"lead_code": {"$regex": search, "$options": "i"}},
         ]
-    # Sales executives only see their own
-    if user["role"] == "sales_executive":
-        q["assigned_to"] = user["id"]
+    # Visibility follows the reporting hierarchy (admins: all)
+    q = _and_q(q, await _lead_scope(user))
     docs = await db.leads.find(q).sort("created_at", -1).limit(500).to_list(500)
     now = datetime.now(timezone.utc)
     out = []
@@ -645,6 +807,10 @@ async def create_lead(p: LeadIn, request: Request, user: dict = Depends(get_curr
         )
 
     doc = p.model_dump()
+    owner = p.assigned_to or user["id"]
+    await _assert_can_assign(user, owner)
+    doc.update(await _assignment_fields(user, owner))
+    doc["reassignment_history"] = []
     doc["created_at"] = now_iso()
     doc["created_by"] = user["id"]
     doc["created_by_name"] = user.get("name", "")
@@ -657,16 +823,15 @@ async def create_lead(p: LeadIn, request: Request, user: dict = Depends(get_curr
         lead_id=doc["id"],
         event_type="created",
         title=f"Lead created ({doc['lead_code']})",
-        detail=f"Source: {doc.get('source','')} · Stage: {doc.get('stage','new')}",
+        detail=f"Source: {doc.get('source','')} · Stage: {doc.get('stage','new')} · {'Self generated' if doc['assignment_type'] == 'self' else 'Manager assigned'}",
         user=user,
     )
-    if doc.get("assigned_to"):
-        await _log_timeline(
-            lead_id=doc["id"],
-            event_type="assigned",
-            title=f"Assigned to {doc.get('assigned_to_name','—')}",
-            user=user,
-        )
+    await _log_timeline(
+        lead_id=doc["id"],
+        event_type="assigned",
+        title=f"Owner: {doc.get('assigned_to_name','—')}" + ("" if doc["assignment_type"] == "self" else f" (assigned by {user.get('name','')})"),
+        user=user,
+    )
     return doc
 
 
@@ -822,36 +987,39 @@ async def webhook_generic(request: Request):
 
 @api.put("/leads/{lid}", response_model=LeadOut)
 async def update_lead(lid: str, p: LeadIn, user: dict = Depends(get_current_user)):
-    try:
-        oid = ObjectId(lid)
-    except Exception:
-        raise HTTPException(404, "Not found")
-    old = await db.leads.find_one({"_id": oid})
-    if not old:
-        raise HTTPException(404, "Not found")
+    old = await _get_lead_or_403(lid, user)
+    oid = old["_id"]
     update = p.model_dump()
     update["updated_at"] = now_iso()
-    await db.leads.update_one({"_id": oid}, {"$set": update})
+    new_owner = update.get("assigned_to") or old.get("assigned_to") or ""
+    reassigned = bool(new_owner) and new_owner != (old.get("assigned_to") or "")
+    hist = None
+    if reassigned:
+        await _assert_can_assign(user, new_owner)
+        fields = await _assignment_fields(user, new_owner, prev=old)
+        hist = fields.pop("_history")
+        update.update(fields)
+    else:
+        # ownership fields are managed server-side; never let a plain edit alter them
+        for k in ("assigned_to", "assigned_to_name"):
+            update[k] = old.get(k)
+    await db.leads.update_one({"_id": oid}, {"$set": update, **({"$push": {"reassignment_history": hist}} if hist else {})})
     # Timeline diffs
     if old.get("stage") != update.get("stage"):
         await _log_timeline(lid, "status", f"Stage: {old.get('stage','—')} → {update.get('stage')}", user=user)
         await db.leads.update_one({"_id": oid}, {"$push": {"journey_history": {"from": old.get("stage"), "to": update.get("stage"), "note": "", "at": now_iso(), "by": user["id"], "by_name": user.get("name", "")}}})
-    if old.get("assigned_to") != update.get("assigned_to"):
-        new_name = update.get("assigned_to_name") or "—"
-        await _log_timeline(lid, "assigned", f"Assigned to {new_name}", user=user)
-        if update.get("assigned_to"):
-            await _fu_reassign_for_lead(lid, update["assigned_to"], update.get("assigned_to_name") or "", user)
+    if reassigned:
+        await _log_timeline(lid, "assigned", f"Reassigned: {hist['from_name'] or '—'} → {hist['to_name']}", f"by {user.get('name','')}", user=user)
+        await _fu_reassign_for_lead(lid, new_owner, hist["to_name"], user)
     doc = await db.leads.find_one({"_id": oid})
     return doc_to_out(doc)
 
 
 @api.delete("/leads/{lid}")
-async def delete_lead(lid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "team_leader", "sales_executive", "telecaller"))):
+async def delete_lead(lid: str, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "team_leader", "sales_executive", "telecaller"))):
     """Soft-delete: move to recycle bin (super_admin can restore)."""
-    try:
-        oid = ObjectId(lid)
-    except Exception:
-        raise HTTPException(404, "Not found")
+    await _get_lead_or_403(lid, user)
+    oid = ObjectId(lid)
     r = await db.leads.update_one(
         {"_id": oid, "deleted_at": {"$exists": False}},
         {"$set": {
@@ -885,9 +1053,8 @@ async def restore_lead(lid: str, payload: RestoreLeadIn, user: dict = Depends(re
         raise HTTPException(404, "Not found")
     unset = {"deleted_at": "", "deleted_by": "", "deleted_by_name": "", "deleted_by_role": ""}
     set_ = {"restored_at": now_iso(), "restored_by": user["id"]}
-    if payload.assigned_to is not None:
-        set_["assigned_to"] = payload.assigned_to
-        set_["assigned_to_name"] = payload.assigned_to_name or ""
+    if payload.assigned_to is not None and payload.assigned_to:
+        set_.update({k: v for k, v in (await _assignment_fields(user, payload.assigned_to)).items()})
     r = await db.leads.update_one({"_id": oid, "deleted_at": {"$exists": True}}, {"$set": set_, "$unset": unset})
     if r.matched_count == 0:
         raise HTTPException(404, "Not found or not in bin")
@@ -920,8 +1087,8 @@ async def empty_trash(user: dict = Depends(require_role("super_admin"))):
 # Anyone else → cannot create users.
 
 USER_HIERARCHY_ALLOWED = {
-    "super_admin": {"admin", "manager", "team_leader", "sales_executive", "telecaller", "reception", "hr", "accountant", "legal", "document_executive", "customer", "super_admin"},
-    "admin": {"manager", "team_leader", "sales_executive", "telecaller", "reception", "hr", "accountant", "legal", "document_executive", "customer"},
+    "super_admin": {"admin", "senior_manager", "manager", "team_leader", "sales_executive", "telecaller", "reception", "hr", "accountant", "legal", "document_executive", "customer", "super_admin"},
+    "admin": {"senior_manager", "manager", "team_leader", "sales_executive", "telecaller", "reception", "hr", "accountant", "legal", "document_executive", "customer"},
 }
 
 
@@ -937,6 +1104,11 @@ class UserAdminCreate(BaseModel):
     role: str
     phone: OptionalMobile = ""
     branch: Optional[str] = ""
+    employee_id: Optional[str] = ""
+    designation: Optional[str] = ""
+    department: Optional[str] = ""
+    reports_to: Optional[str] = ""     # user id of reporting manager
+    team_id: Optional[str] = ""
 
 
 class UserAdminUpdate(BaseModel):
@@ -946,6 +1118,33 @@ class UserAdminUpdate(BaseModel):
     branch: Optional[str] = None
     password: Optional[str] = None
     active: Optional[bool] = None
+    employee_id: Optional[str] = None
+    designation: Optional[str] = None
+    department: Optional[str] = None
+    reports_to: Optional[str] = None
+    team_id: Optional[str] = None
+
+
+HIER_FIELDS = ("employee_id", "designation", "department", "reports_to", "team_id")
+
+
+async def _validate_reports_to(uid: Optional[str], reports_to: str):
+    """Reporting manager must exist, must not be self, and must not create a cycle."""
+    if not reports_to:
+        return
+    if uid and reports_to == uid:
+        raise HTTPException(400, "A user cannot report to themselves")
+    mgr_oid = _oid_or_none(reports_to)
+    mgr = await db.users.find_one({"_id": mgr_oid}, {"role": 1}) if mgr_oid else None
+    if not mgr:
+        raise HTTPException(400, "Reporting manager not found")
+    if uid and reports_to in await _subtree_ids(uid):
+        raise HTTPException(400, "Invalid hierarchy: that person already reports to this user")
+
+
+async def _next_employee_id() -> str:
+    c = await db.counters.find_one_and_update({"_id": "employee_id"}, {"$inc": {"seq": 1}}, upsert=True, return_document=True)
+    return f"PHG-{100 + (c or {}).get('seq', 1):04d}"
 
 
 @api.get("/users")
@@ -968,6 +1167,7 @@ async def admin_create_user(payload: UserAdminCreate, user: dict = Depends(requi
     email = payload.email.lower()
     if await db.users.find_one({"email": email}):
         raise HTTPException(400, "Email already registered")
+    await _validate_reports_to(None, payload.reports_to or "")
     doc = {
         "email": email,
         "password_hash": hash_password(payload.password),
@@ -975,6 +1175,11 @@ async def admin_create_user(payload: UserAdminCreate, user: dict = Depends(requi
         "role": payload.role,
         "phone": payload.phone,
         "branch": payload.branch,
+        "employee_id": (payload.employee_id or "").strip() or await _next_employee_id(),
+        "designation": payload.designation or "",
+        "department": payload.department or "",
+        "reports_to": payload.reports_to or "",
+        "team_id": payload.team_id or "",
         "active": True,
         "created_at": now_iso(),
         "created_by": user["id"],
@@ -1008,6 +1213,12 @@ async def admin_update_user(uid: str, payload: UserAdminUpdate, user: dict = Dep
         upd["branch"] = payload.branch
     if payload.active is not None:
         upd["active"] = payload.active
+    for f in HIER_FIELDS:
+        v = getattr(payload, f)
+        if v is not None:
+            upd[f] = v.strip() if isinstance(v, str) else v
+    if "reports_to" in upd:
+        await _validate_reports_to(uid, upd["reports_to"])
     if payload.role is not None:
         if payload.role not in ROLES:
             raise HTTPException(400, "Invalid role")
@@ -1019,10 +1230,92 @@ async def admin_update_user(uid: str, payload: UserAdminUpdate, user: dict = Dep
     upd["updated_at"] = now_iso()
     upd["updated_by"] = user["id"]
     await db.users.update_one({"_id": oid}, {"$set": upd})
+    if any(k in upd for k in ("reports_to", "team_id", "name")):
+        ctx = await _owner_context(uid)
+        await db.leads.update_many({"assigned_to": uid}, {"$set": {k: ctx[k] for k in ("reporting_manager_id", "reporting_manager_name", "team_id", "team_name", "assigned_to_name")}})
     doc = await db.users.find_one({"_id": oid})
     doc["id"] = str(doc.pop("_id"))
     doc.pop("password_hash", None)
     return doc
+
+
+# ---------- Teams & reporting hierarchy ----------
+class TeamIn(BaseModel):
+    name: str
+    manager_id: Optional[str] = ""
+    department: Optional[str] = ""
+
+
+@api.get("/teams")
+async def list_teams(user: dict = Depends(get_current_user)):
+    docs = await db.teams.find({}).sort("name", 1).to_list(500)
+    counts = {r["_id"]: r["n"] for r in await db.users.aggregate([{"$match": {"team_id": {"$nin": [None, ""]}}}, {"$group": {"_id": "$team_id", "n": {"$sum": 1}}}]).to_list(500)}
+    return [{"members": counts.get(str(d["_id"]), 0), **doc_to_out(d)} for d in docs]
+
+
+@api.post("/teams")
+async def create_team(p: TeamIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    if not p.name.strip():
+        raise HTTPException(400, "Team name required")
+    mgr_oid = _oid_or_none(p.manager_id)
+    mgr = await db.users.find_one({"_id": mgr_oid}, {"name": 1}) if mgr_oid else None
+    doc = {"name": p.name.strip(), "manager_id": p.manager_id if mgr else "", "manager_name": (mgr or {}).get("name", ""),
+           "department": p.department or "", "created_at": now_iso(), "created_by": user["id"]}
+    res = await db.teams.insert_one(doc)
+    return doc_to_out({**doc, "_id": res.inserted_id})
+
+
+@api.put("/teams/{tid}")
+async def update_team(tid: str, p: TeamIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    oid = _oid_or_none(tid)
+    if not oid or not await db.teams.find_one({"_id": oid}):
+        raise HTTPException(404, "Not found")
+    mgr_oid = _oid_or_none(p.manager_id)
+    mgr = await db.users.find_one({"_id": mgr_oid}, {"name": 1}) if mgr_oid else None
+    upd = {"name": p.name.strip(), "manager_id": p.manager_id if mgr else "", "manager_name": (mgr or {}).get("name", ""), "department": p.department or "", "updated_at": now_iso()}
+    await db.teams.update_one({"_id": oid}, {"$set": upd})
+    await db.leads.update_many({"team_id": tid}, {"$set": {"team_name": upd["name"]}})
+    return doc_to_out(await db.teams.find_one({"_id": oid}))
+
+
+@api.delete("/teams/{tid}")
+async def delete_team(tid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    oid = _oid_or_none(tid)
+    if not oid:
+        raise HTTPException(404, "Not found")
+    if await db.users.count_documents({"team_id": tid}):
+        raise HTTPException(400, "Move the team's members to another team first")
+    await db.teams.delete_one({"_id": oid})
+    return {"ok": True}
+
+
+@api.get("/hierarchy")
+async def hierarchy_tree(user: dict = Depends(get_current_user)):
+    """Reporting tree. Admins see the whole company; others see their own subtree."""
+    users = await db.users.find({"role": {"$ne": "customer"}}, {"password_hash": 0}).to_list(5000)
+    teams = {str(t["_id"]): t.get("name", "") for t in await db.teams.find({}, {"name": 1}).to_list(500)}
+    nodes = {}
+    for u in users:
+        uid = str(u["_id"])
+        nodes[uid] = {"id": uid, "name": u.get("name") or u.get("email", ""), "email": u.get("email", ""), "role": u.get("role", ""), "designation": u.get("designation", ""),
+                      "employee_id": u.get("employee_id", ""), "department": u.get("department", ""), "team_id": u.get("team_id", ""), "team_name": teams.get(u.get("team_id") or "", ""),
+                      "reports_to": u.get("reports_to") or "", "active": u.get("active", True) is not False, "children": []}
+    for n in nodes.values():
+        parent = nodes.get(n["reports_to"])
+        if parent and parent["id"] != n["id"]:
+            parent["children"].append(n)
+    allowed = None if user["role"] in LEAD_ADMIN_ROLES else await _subtree_ids(user["id"])
+    if allowed is None:
+        roots = [n for n in nodes.values() if not nodes.get(n["reports_to"])]
+    else:
+        roots = [nodes[user["id"]]] if user["id"] in nodes else []
+    order = {r: i for i, r in enumerate(ROLES)}
+    def sort_tree(lst):
+        lst.sort(key=lambda n: (order.get(n["role"], 99), n["name"].lower()))
+        for n in lst:
+            sort_tree(n["children"])
+    sort_tree(roots)
+    return {"roots": roots, "teams": [{"id": k, "name": v} for k, v in teams.items()], "my_tree_ids": sorted(allowed) if allowed else None}
 
 
 @api.delete("/users/{uid}")
@@ -1118,8 +1411,7 @@ async def upcoming_reminders(days: int = 1, user: dict = Depends(get_current_use
         "follow_up_date": {"$gte": today, "$lte": end_date},
         "stage": {"$nin": ["converted", "key_handover", "lost"]},
     }
-    if user["role"] == "sales_executive":
-        q["assigned_to"] = user["id"]
+    q = _and_q(q, await _lead_scope(user))
     docs = await db.leads.find(q).sort("follow_up_date", 1).limit(100).to_list(100)
     return [doc_to_out(d) for d in docs]
 
@@ -1134,6 +1426,7 @@ _LISTINGS_DRAFT = {"view": True, "create": True, "edit": False, "delete": False}
 DEFAULT_PERMISSIONS = {
     "super_admin":       {m: {a: True for a in ACTIONS} for m in MODULES},
     "admin":             {m: {a: True for a in ACTIONS} for m in MODULES},
+    "senior_manager":    {m: {a: (a != "delete") for a in ACTIONS} for m in MODULES},
     "manager":           {m: {a: (a != "delete") for a in ACTIONS} for m in MODULES},
     "team_leader":       {m: {"view": True, "create": True, "edit": True, "delete": False} for m in MODULES},
     "sales_executive":   {**{m: {"view": True, "create": False, "edit": False, "delete": False} for m in MODULES},
@@ -1240,7 +1533,7 @@ async def update_customer(cid: str, p: CustomerIn, user: dict = Depends(get_curr
 
 
 @api.delete("/customers/{cid}")
-async def delete_customer(cid: str, user: dict = Depends(require_role("super_admin", "admin", "manager"))):
+async def delete_customer(cid: str, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager"))):
     r = await db.customers.delete_one({"_id": ObjectId(cid)})
     if r.deleted_count == 0:
         raise HTTPException(404, "Not found")
@@ -1274,7 +1567,7 @@ TASK_STATUSES = ["not_started", "in_progress", "delegated", "completed"]
 TASK_OPEN_STATUSES = ["not_started", "in_progress", "delegated"]
 TODO_DEFAULT_CATEGORIES = ["Personal", "Office Work", "Sales", "Legal", "Finance", "Other"]
 PRIORITY_SORT_KEY = {"now": 0, "very_high": 1, "high": 2, "medium": 3, "low": 4}
-TASK_MANAGE_ROLES = ("super_admin", "admin", "manager")
+TASK_MANAGE_ROLES = ("super_admin", "admin", "senior_manager", "manager")
 
 
 def _ist_now() -> datetime:
@@ -1404,6 +1697,8 @@ async def tasks_related_search(type: str, q: str = "", user: dict = Depends(get_
     coll = {"lead": db.leads, "customer": db.customers, "property": db.properties}.get(type)
     if coll is None:
         return {"items": []}
+    if type == "lead":
+        coll = await _leads_for(user)
     query: dict = {"deleted_at": {"$exists": False}}
     if q:
         query["$or"] = [{"name": {"$regex": q, "$options": "i"}}, {"title": {"$regex": q, "$options": "i"}},
@@ -1820,21 +2115,16 @@ async def delete_note(nid: str, user: dict = Depends(get_current_user)):
 async def productivity_summary(user: dict = Depends(get_current_user)):
     today = datetime.now(timezone.utc).date().isoformat()
     tomorrow = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
+    L = await _leads_for(user)
     lead_q = {"deleted_at": {"$exists": False}, "created_at": {"$gte": today}}
-    if user["role"] in ("sales_executive", "telecaller"):
-        lead_q["assigned_to"] = user["id"]
-    todays_leads = await db.leads.count_documents(lead_q)
+    todays_leads = await L.count_documents(lead_q)
     yest_q = {"deleted_at": {"$exists": False},
               "created_at": {"$gte": (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat(), "$lt": today}}
-    if user["role"] in ("sales_executive", "telecaller"):
-        yest_q["assigned_to"] = user["id"]
-    yesterday_leads = await db.leads.count_documents(yest_q)
+    yesterday_leads = await L.count_documents(yest_q)
     delta_pct = round(((todays_leads - yesterday_leads) / yesterday_leads) * 100, 2) if yesterday_leads else 0.0
     fu_q = {"deleted_at": {"$exists": False}, "follow_up_date": today, "stage": {"$nin": ["converted", "key_handover", "lost"]}}
-    if user["role"] in ("sales_executive", "telecaller"):
-        fu_q["assigned_to"] = user["id"]
-    todays_followups = await db.leads.count_documents(fu_q)
-    fu_done = await db.leads.count_documents({**fu_q, "stage": {"$in": ["converted", "key_handover"]}})
+    todays_followups = await L.count_documents(fu_q)
+    fu_done = await L.count_documents({**fu_q, "stage": {"$in": ["converted", "key_handover"]}})
     task_q = {"due_date": today}
     if user["role"] in ("sales_executive", "telecaller", "reception", "document_executive"):
         task_q["assigned_to"] = user["id"]
@@ -1855,10 +2145,9 @@ async def productivity_summary(user: dict = Depends(get_current_user)):
 @api.get("/leads/by-status")
 async def leads_by_status(user: dict = Depends(get_current_user)):
     base = {"deleted_at": {"$exists": False}}
-    if user["role"] in ("sales_executive", "telecaller"):
-        base["assigned_to"] = user["id"]
+    L = await _leads_for(user)
     async def q(stages):
-        return await db.leads.find({**base, "stage": {"$in": stages}}).sort("created_at", -1).limit(10).to_list(10)
+        return await L.find({**base, "stage": {"$in": stages}}).sort("created_at", -1).limit(10).to_list(10)
     new = [doc_to_out(d) for d in await q(["new"])]
     processing = [doc_to_out(d) for d in await q(["contacted", "qualified", "site_visit", "negotiation"])]
     close_by = [doc_to_out(d) for d in await q(["converted"])]
@@ -1869,9 +2158,7 @@ async def leads_by_status(user: dict = Depends(get_current_user)):
 async def schedules(user: dict = Depends(get_current_user)):
     today = datetime.now(timezone.utc).date().isoformat()
     fu_q = {"deleted_at": {"$exists": False}, "follow_up_date": {"$gte": today}, "stage": {"$nin": ["converted", "key_handover", "lost"]}}
-    if user["role"] in ("sales_executive", "telecaller"):
-        fu_q["assigned_to"] = user["id"]
-    reminders_docs = await db.leads.find(fu_q).sort("follow_up_date", 1).limit(15).to_list(15)
+    reminders_docs = await (await _leads_for(user)).find(fu_q).sort("follow_up_date", 1).limit(15).to_list(15)
     reminders = [{"id": str(d["_id"]), "name": d.get("name"), "date": d.get("follow_up_date"), "phone": d.get("phone"), "temperature": d.get("temperature", "warm")} for d in reminders_docs]
     m_q = {"meeting_date": {"$gte": today}, "status": {"$ne": "cancelled"}}
     if user["role"] in ("sales_executive", "telecaller", "reception", "document_executive"):
@@ -1891,6 +2178,8 @@ async def list_call_logs(
     user: dict = Depends(get_current_user),
 ):
     """Return call history for a given lead or customer, newest first."""
+    if entity_type == "lead":
+        await _get_lead_or_403(entity_id, user)
     q = {"entity_type": entity_type, "entity_id": entity_id}
     docs = await db.call_logs.find(q).sort("call_date", -1).limit(500).to_list(500)
     return [doc_to_out(d) for d in docs]
@@ -1900,6 +2189,8 @@ async def list_call_logs(
 async def create_call_log(payload: CallLogIn, user: dict = Depends(get_current_user)):
     if not await _entity_exists(payload.entity_type, payload.entity_id):
         raise HTTPException(404, f"{payload.entity_type.capitalize()} not found")
+    if payload.entity_type == "lead":
+        await _get_lead_or_403(payload.entity_id, user)
     doc = payload.model_dump()
     doc["created_at"] = now_iso()
     doc["created_by"] = user["id"]
@@ -1920,7 +2211,7 @@ async def delete_call_log(log_id: str, user: dict = Depends(get_current_user)):
     doc = await db.call_logs.find_one({"_id": oid})
     if not doc:
         raise HTTPException(404, "Not found")
-    if doc.get("created_by") != user["id"] and user["role"] not in ("super_admin", "admin", "manager"):
+    if doc.get("created_by") != user["id"] and user["role"] not in ("super_admin", "admin", "senior_manager", "manager"):
         raise HTTPException(403, "Cannot delete another user's call log")
     await db.call_logs.delete_one({"_id": oid})
     return {"ok": True}
@@ -2035,7 +2326,7 @@ async def _load_rows_from_upload(file: Optional[UploadFile], source_url: Optiona
 async def customer_import_preview(
     file: Optional[UploadFile] = File(None),
     source_url: Optional[str] = Form(None),
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "hr")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "hr")),
 ):
     headers_norm, rows, fmt = await _load_rows_from_upload(file, source_url)
     sample_mapped = []
@@ -2057,7 +2348,7 @@ async def customer_import(
     source_url: Optional[str] = Form(None),
     default_customer_type: str = Form("buyer"),
     skip_duplicates: bool = Form(True),
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "hr")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "hr")),
 ):
     headers_norm, rows, fmt = await _load_rows_from_upload(file, source_url)
 
@@ -2110,7 +2401,7 @@ async def customer_import(
 
 
 @api.get("/customers/import/template.csv")
-async def customer_import_template(user: dict = Depends(require_role("super_admin", "admin", "manager", "hr"))):
+async def customer_import_template(user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "hr"))):
     csv_body = "name,phone,email,customer_type,city,address,notes\nRakesh Kadam,9876543210,rakesh@example.com,buyer,Vasai,Ramdev Park,Prefers 2BHK\nPriya Shah,9998877665,priya@example.com,seller,Naigaon,Sunshine Apts,Ready to move\n"
     return StreamingResponse(
         iter([csv_body.encode("utf-8")]),
@@ -2149,7 +2440,7 @@ async def import_leads(
     file: UploadFile = File(...),
     skip_duplicates: bool = Form(True),
     default_source: str = Form("import"),
-    user: dict = Depends(require_role("super_admin", "admin", "manager")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager")),
 ):
     """Bulk-import leads from Excel (.xlsx) or CSV (.csv)."""
     content = await file.read()
@@ -2216,10 +2507,11 @@ async def import_leads(
                 "city": mapped.get("city", ""),
                 "stage": stage,
                 "temperature": temperature,
-                "assigned_to": "",
-                "assigned_to_name": "",
                 "created_at": now,
                 "created_by": user["id"],
+                "created_by_name": user.get("name", ""),
+                "reassignment_history": [],
+                **(await _assignment_fields(user, user["id"])),
             }
             await db.leads.insert_one(doc)
             imported += 1
@@ -2230,7 +2522,7 @@ async def import_leads(
 
 
 @api.get("/leads/import/template.csv")
-async def lead_import_template(user: dict = Depends(require_role("super_admin", "admin", "manager"))):
+async def lead_import_template(user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager"))):
     csv_body = (
         "name,phone,email,source,interest,budget,city,stage,temperature,notes\n"
         "Rakesh Kadam,9876543210,rakesh@example.com,facebook,2BHK Vasai,55L,Vasai,new,warm,Prefers north-facing\n"
@@ -2345,7 +2637,7 @@ async def export_all_data(
 
 # ---------- Staff ----------
 @api.get("/staff")
-async def list_staff(search: Optional[str] = None, user: dict = Depends(require_role("super_admin", "admin", "manager", "hr"))):
+async def list_staff(search: Optional[str] = None, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "hr"))):
     q = {}
     if search:
         q["$or"] = [
@@ -2357,7 +2649,7 @@ async def list_staff(search: Optional[str] = None, user: dict = Depends(require_
     return [doc_to_out(d) for d in docs]
 
 
-LEAD_ELIGIBLE_ROLES = ["sales_executive", "telecaller", "team_leader", "manager", "reception"]
+LEAD_ELIGIBLE_ROLES = ["sales_executive", "telecaller", "team_leader", "manager", "senior_manager", "reception"]
 
 
 @api.get("/staff/all-delegatable")
@@ -2382,8 +2674,12 @@ async def staff_all_delegatable(user: dict = Depends(get_current_user)):
 async def staff_eligible_for_leads(user: dict = Depends(get_current_user)):
     """Return the pool of users who can be assigned leads. Sourced from both
     the users collection (login accounts) and the staff HR collection."""
-    users_docs = await db.users.find({"role": {"$in": LEAD_ELIGIBLE_ROLES}}).to_list(500)
-    staff_docs = await db.staff.find({"role": {"$in": LEAD_ELIGIBLE_ROLES}, "status": "active"}).to_list(500)
+    uq: dict = {"role": {"$in": LEAD_ELIGIBLE_ROLES}, "active": {"$ne": False}}
+    scoped = user["role"] not in LEAD_ADMIN_ROLES
+    if scoped:
+        uq["_id"] = {"$in": [ObjectId(i) for i in await _subtree_ids(user["id"])]}
+    users_docs = await db.users.find(uq).to_list(500)
+    staff_docs = [] if scoped else await db.staff.find({"role": {"$in": LEAD_ELIGIBLE_ROLES}, "status": "active"}).to_list(500)
 
     pool = {}
     for u in users_docs:
@@ -2444,19 +2740,20 @@ async def delete_staff(sid: str, user: dict = Depends(require_role("super_admin"
 
 @api.get("/dashboard/stats")
 async def dashboard_stats(user: dict = Depends(get_current_user)):
+    L = await _leads_for(user)
     total_properties = await db.properties.count_documents({})
     active_listings = await db.properties.count_documents({"status": "available"})
-    total_leads = await db.leads.count_documents({})
+    total_leads = await L.count_documents({})
     today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-    today_leads = await db.leads.count_documents({"created_at": {"$gte": today_start}})
+    today_leads = await L.count_documents({"created_at": {"$gte": today_start}})
     total_customers = await db.customers.count_documents({})
     total_staff = await db.staff.count_documents({})
-    converted = await db.leads.count_documents({"stage": {"$in": ["converted", "key_handover"]}})
+    converted = await L.count_documents({"stage": {"$in": ["converted", "key_handover"]}})
 
     # Lead pipeline breakdown
     pipeline = {}
     for stage in ["new", "contacted", "follow_up", "site_visit", "booking", "sale_agreement", "loan_documentation", "loan_sanction", "loan_disbursement", "key_handover", "lost"]:
-        pipeline[stage] = await db.leads.count_documents({"stage": stage})
+        pipeline[stage] = await L.count_documents({"stage": stage})
 
     # Property type breakdown
     types = {}
@@ -2476,7 +2773,7 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
     from datetime import date
     today_d = date.today().isoformat()
     tomorrow_d = (date.today() + timedelta(days=1)).isoformat()
-    followups_upcoming = await db.leads.count_documents({
+    followups_upcoming = await L.count_documents({
         "follow_up_date": {"$gte": today_d, "$lte": tomorrow_d},
         "stage": {"$nin": ["converted", "key_handover", "lost"]},
     })
@@ -2489,7 +2786,7 @@ async def dashboard_stats(user: dict = Depends(get_current_user)):
     })
 
     # Recent leads
-    recent = await db.leads.find({}).sort("created_at", -1).limit(8).to_list(8)
+    recent = await L.find({}).sort("created_at", -1).limit(8).to_list(8)
     recent_leads = [doc_to_out(d) for d in recent]
 
     return {
@@ -2520,7 +2817,7 @@ def _month_start(dt: datetime) -> datetime:
 
 
 @api.get("/reports/summary")
-async def reports_summary(user: dict = Depends(require_role("super_admin", "admin", "manager", "hr", "accountant"))):
+async def reports_summary(user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "hr", "accountant"))):
     now = datetime.now(timezone.utc)
     # Build 6-month buckets
     months = []
@@ -2536,10 +2833,11 @@ async def reports_summary(user: dict = Depends(require_role("super_admin", "admi
     labels = [d.strftime("%b %Y") for d in months]
 
     # Leads per month
+    L = await _leads_for(user)
     leads_series = []
     for i, start in enumerate(months):
         end = months[i + 1] if i + 1 < len(months) else now
-        count = await db.leads.count_documents({
+        count = await L.count_documents({
             "created_at": {"$gte": start.isoformat(), "$lt": end.isoformat()}
         })
         leads_series.append(count)
@@ -2557,7 +2855,7 @@ async def reports_summary(user: dict = Depends(require_role("super_admin", "admi
     # Lead source breakdown
     sources = {}
     for src in ["website", "manual", "facebook", "whatsapp"]:
-        sources[src] = await db.leads.count_documents({"source": src})
+        sources[src] = await L.count_documents({"source": src})
 
     # Sales report: property listings by listing_type & status
     sales = {}
@@ -2582,8 +2880,8 @@ async def reports_summary(user: dict = Depends(require_role("super_admin", "admi
 
     # Totals
     conversion = 0
-    total_leads = await db.leads.count_documents({})
-    converted = await db.leads.count_documents({"stage": {"$in": ["converted", "key_handover"]}})
+    total_leads = await L.count_documents({})
+    converted = await L.count_documents({"stage": {"$in": ["converted", "key_handover"]}})
     if total_leads:
         conversion = round((converted / total_leads) * 100, 1)
 
@@ -2616,7 +2914,7 @@ async def staff_reports(
     branch: Optional[str] = None,
     start_date: Optional[str] = None,  # ISO date YYYY-MM-DD
     end_date: Optional[str] = None,    # ISO date YYYY-MM-DD (inclusive)
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "hr", "accountant")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "team_leader", "hr", "accountant")),
 ):
     """Per-staff performance across leads. Groups by assigned_to.
 
@@ -2633,6 +2931,9 @@ async def staff_reports(
     user_q = {"role": role_query}
     if branch:
         user_q["branch"] = branch
+    lead_scope = await _lead_scope(user)
+    if lead_scope is not None:
+        user_q["_id"] = {"$in": [ObjectId(i) for i in await _subtree_ids(user["id"])]}
     pool = {}
     for u in await db.users.find(user_q).to_list(1000):
         pool[str(u["_id"])] = {
@@ -2643,7 +2944,7 @@ async def staff_reports(
             "branch": u.get("branch") or "",
             "kind": "user",
         }
-    for s in await db.staff.find(user_q).to_list(1000):
+    for s in (await db.staff.find({k: v for k, v in user_q.items() if k != "_id"}).to_list(1000) if lead_scope is None else []):
         sid = str(s["_id"])
         if any(p.get("email") == s.get("email") for p in pool.values()):
             continue
@@ -2680,7 +2981,7 @@ async def staff_reports(
             "assigned_name_any": {"$first": "$assigned_to_name"},
         }},
     ]
-    agg = await db.leads.aggregate(pipeline).to_list(1000)
+    agg = await _Scoped(db.leads, lead_scope).aggregate(pipeline).to_list(1000)
     stats = {row["_id"]: row for row in agg if row["_id"]}
 
     unassigned_row = next(
@@ -2761,7 +3062,7 @@ async def staff_reports_export(
     branch: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "hr", "accountant")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "hr", "accountant")),
 ):
     """Excel (.xlsx) export of the staff performance report."""
     data = await staff_reports(
@@ -2868,10 +3169,9 @@ async def calendar_followups(
         if end:
             rng["$lte"] = end
         q["follow_up_date"] = {**q["follow_up_date"], **rng}
-    if user["role"] == "sales_executive":
-        q["assigned_to"] = user["id"]
-    elif assigned_to:
+    if assigned_to:
         q["assigned_to"] = assigned_to
+    q = _and_q(q, await _lead_scope(user))
 
     docs = await db.leads.find(q).sort("follow_up_date", 1).limit(1000).to_list(1000)
     today = datetime.now(timezone.utc).date().isoformat()
@@ -2993,7 +3293,7 @@ class CustomAgreementTypeIn(BaseModel):
 
 
 @api.get("/legal/custom-types")
-async def list_custom_types(user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant"))):
+async def list_custom_types(user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive", "accountant"))):
     docs = await db.custom_agreement_types.find().sort("name", 1).to_list(500)
     return [{
         "id": str(d.get("_id")),
@@ -3006,7 +3306,7 @@ async def list_custom_types(user: dict = Depends(require_role("super_admin", "ad
 @api.post("/legal/custom-types")
 async def create_custom_type(
     payload: CustomAgreementTypeIn,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive")),
 ):
     name = payload.name.strip()
     slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
@@ -3028,7 +3328,7 @@ async def create_custom_type(
 
 
 @api.delete("/legal/custom-types/{cid}")
-async def delete_custom_type(cid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "legal"))):
+async def delete_custom_type(cid: str, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal"))):
     try:
         await db.custom_agreement_types.delete_one({"_id": ObjectId(cid)})
     except Exception:
@@ -3039,7 +3339,7 @@ async def delete_custom_type(cid: str, user: dict = Depends(require_role("super_
 @api.post("/legal/agreements")
 async def create_agreement(
     payload: AgreementIn,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive")),
 ):
     doc = payload.model_dump()
     doc["agreement_no"] = await _next_agreement_no(payload.agreement_type)
@@ -3056,7 +3356,7 @@ async def create_agreement(
 async def list_agreements(
     agreement_type: Optional[str] = None,
     search: Optional[str] = None,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive", "accountant")),
 ):
     q = {}
     if agreement_type:
@@ -3075,7 +3375,7 @@ async def list_agreements(
 @api.get("/legal/agreements/upcoming-renewals")
 async def upcoming_renewals(
     days: int = 30,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive", "accountant")),
 ):
     """Rent + Leave & License agreements whose renewal_date falls within the
     next `days` days (inclusive of today). Used by the dashboard reminder tile.
@@ -3109,7 +3409,7 @@ async def upcoming_renewals(
 @api.get("/legal/agreements/{aid}")
 async def get_agreement(
     aid: str,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive", "accountant")),
 ):
     try:
         doc = await db.legal_agreements.find_one({"_id": ObjectId(aid)})
@@ -3132,7 +3432,7 @@ async def delete_agreement(aid: str, user: dict = Depends(require_role("super_ad
 async def advance_agreement_status(
     aid: str,
     payload: WorkflowStatusIn,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive")),
 ):
     try:
         oid = ObjectId(aid)
@@ -3169,7 +3469,7 @@ async def advance_agreement_status(
 @api.get("/legal/agreements/{aid}/pdf")
 async def download_agreement_pdf(
     aid: str,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive", "accountant")),
 ):
     try:
         doc = await db.legal_agreements.find_one({"_id": ObjectId(aid)})
@@ -3190,7 +3490,7 @@ async def download_agreement_pdf(
 @api.post("/legal/preview")
 async def preview_agreement(
     payload: AgreementIn,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive")),
 ):
     doc = payload.model_dump()
     doc["agreement_no"] = "PREVIEW"
@@ -3820,7 +4120,7 @@ class QuotationStatusIn(BaseModel):
 @api.post("/legal/quotations")
 async def create_quotation(
     payload: AgreementIn,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive")),
 ):
     body = payload.model_dump()
     qn = await _next_quotation_no()
@@ -3848,7 +4148,7 @@ async def create_quotation(
 @api.get("/legal/quotations")
 async def list_quotations(
     status: Optional[str] = None,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive", "accountant")),
 ):
     q = {"deleted_at": None}
     if status and status in QUOTATION_STATUSES:
@@ -3893,7 +4193,7 @@ async def restore_quotation(qid: str, user: dict = Depends(require_role("super_a
 
 
 @api.get("/legal/quotations/{qid}")
-async def get_quotation(qid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive", "accountant"))):
+async def get_quotation(qid: str, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive", "accountant"))):
     try:
         d = await db.quotations.find_one({"_id": ObjectId(qid)})
     except Exception:
@@ -3911,7 +4211,7 @@ async def get_quotation(qid: str, user: dict = Depends(require_role("super_admin
 async def update_quotation(
     qid: str,
     payload: AgreementIn,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive")),
 ):
     body = payload.model_dump()
     _rows, total = _quotation_rows(body)
@@ -3937,7 +4237,7 @@ async def update_quotation(
 async def update_quotation_status(
     qid: str,
     payload: QuotationStatusIn,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive")),
 ):
     try:
         r = await db.quotations.update_one(
@@ -3955,7 +4255,7 @@ async def update_quotation_status(
 async def delete_quotation(
     qid: str,
     permanent: bool = False,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal")),
 ):
     """Soft-delete for regular staff (goes to Super Admin trash).
     Super Admin can pass ?permanent=true to hard-delete."""
@@ -3986,7 +4286,7 @@ async def delete_quotation(
 
 
 @api.get("/legal/quotations/{qid}/pdf")
-async def download_saved_quotation_pdf(qid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive"))):
+async def download_saved_quotation_pdf(qid: str, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive"))):
     try:
         d = await db.quotations.find_one({"_id": ObjectId(qid)})
     except Exception:
@@ -4000,7 +4300,7 @@ async def download_saved_quotation_pdf(qid: str, user: dict = Depends(require_ro
 
 
 @api.get("/legal/quotations/{qid}/docx")
-async def download_saved_quotation_docx(qid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive"))):
+async def download_saved_quotation_docx(qid: str, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive"))):
     try:
         d = await db.quotations.find_one({"_id": ObjectId(qid)})
     except Exception:
@@ -4023,7 +4323,7 @@ async def share_saved_quotation(
     qid: str,
     payload: SavedQuotationShareIn,
     request: Request,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive")),
 ):
     try:
         d = await db.quotations.find_one({"_id": ObjectId(qid)})
@@ -4050,7 +4350,7 @@ async def share_saved_quotation(
 @api.post("/legal/quotation/preview.pdf")
 async def quotation_preview_pdf(
     payload: AgreementIn,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive")),
 ):
     pdf = _generate_quotation_pdf(payload.model_dump())
     return StreamingResponse(
@@ -4063,7 +4363,7 @@ async def quotation_preview_pdf(
 @api.post("/legal/quotation/preview.docx")
 async def quotation_preview_docx(
     payload: AgreementIn,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive")),
 ):
     docx_bytes = _generate_quotation_docx(payload.model_dump())
     return StreamingResponse(
@@ -4074,7 +4374,7 @@ async def quotation_preview_docx(
 
 
 @api.get("/legal/agreements/{aid}/quotation.pdf")
-async def saved_agreement_quotation_pdf(aid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive"))):
+async def saved_agreement_quotation_pdf(aid: str, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive"))):
     try:
         doc = await db.legal_agreements.find_one({"_id": ObjectId(aid)})
     except Exception:
@@ -4090,7 +4390,7 @@ async def saved_agreement_quotation_pdf(aid: str, user: dict = Depends(require_r
 
 
 @api.get("/legal/agreements/{aid}/quotation.docx")
-async def saved_agreement_quotation_docx(aid: str, user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive"))):
+async def saved_agreement_quotation_docx(aid: str, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive"))):
     try:
         doc = await db.legal_agreements.find_one({"_id": ObjectId(aid)})
     except Exception:
@@ -4209,7 +4509,7 @@ class QuotationShareIn(AgreementIn):
 async def share_quotation(
     payload: QuotationShareIn,
     request: Request,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive")),
 ):
     body = payload.model_dump()
     fmt = body.pop("share_format", "pdf")
@@ -4240,7 +4540,7 @@ async def share_saved_agreement(
     aid: str,
     payload: AgreementShareIn,
     request: Request,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "legal", "document_executive")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive")),
 ):
     try:
         doc = await db.legal_agreements.find_one({"_id": ObjectId(aid)})
@@ -4371,7 +4671,7 @@ async def list_wa_templates(user: dict = Depends(get_current_user)):
 @api.post("/whatsapp/templates")
 async def create_wa_template(
     payload: WATemplateIn,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "team_leader", "sales_executive", "telecaller")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "team_leader", "sales_executive", "telecaller")),
 ):
     doc = payload.model_dump()
     doc["created_at"] = now_iso()
@@ -4386,7 +4686,7 @@ async def create_wa_template(
 async def update_wa_template(
     tid: str,
     payload: WATemplateIn,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "team_leader", "sales_executive", "telecaller")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "team_leader", "sales_executive", "telecaller")),
 ):
     try:
         oid = ObjectId(tid)
@@ -4404,7 +4704,7 @@ async def update_wa_template(
 @api.delete("/whatsapp/templates/{tid}")
 async def delete_wa_template(
     tid: str,
-    user: dict = Depends(require_role("super_admin", "admin", "manager")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager")),
 ):
     try:
         oid = ObjectId(tid)
@@ -4530,6 +4830,10 @@ async def startup():
     await db.lead_timeline.create_index([("lead_id", 1), ("at", -1)])
     await db.attendance.create_index([("staff_id", 1), ("date", -1)])
     await db.attendance.create_index("date")
+    await db.users.create_index("reports_to")
+    await db.leads.create_index("assigned_by")
+    await db.leads.create_index("reporting_manager_id")
+    await _migrate_lead_ownership()
     await seed_admin()
     await seed_demo_properties()
     await seed_wa_templates()
@@ -4560,7 +4864,7 @@ class FollowUpStatusIn(BaseModel):
     status: Literal["pending", "in_progress", "completed", "missed"]
 
 
-FU_MANAGE_ROLES = ("super_admin", "admin", "manager", "team_leader")
+FU_MANAGE_ROLES = ("super_admin", "admin", "senior_manager", "manager", "team_leader")
 FU_OPEN = ("pending", "in_progress")
 
 
@@ -4588,16 +4892,19 @@ async def _fu_load(fid: str, user: dict) -> dict:
     d = await db.follow_ups.find_one({"_id": _fu_oid(fid)})
     if not d:
         raise HTTPException(404, "Not found")
-    if not _fu_can_manage(user) and user["id"] not in (d.get("assigned_to"), d.get("created_by")):
-        raise HTTPException(403, "Forbidden")
+    if user["id"] not in (d.get("assigned_to"), d.get("created_by")):
+        lead_oid = _oid_or_none(d.get("lead_id"))
+        lead = await db.leads.find_one({"_id": lead_oid}) if lead_oid else None
+        if not lead or not await _can_access_lead(user, lead):
+            raise HTTPException(403, "Forbidden")
     return d
 
 
 async def _fu_resolve_assignee(assigned_to: str, user: dict) -> tuple:
     if not assigned_to:
         return user["id"], user.get("name", "")
-    if assigned_to != user["id"] and not _fu_can_manage(user):
-        raise HTTPException(403, "Only admins can assign follow-ups to other staff")
+    if assigned_to != user["id"]:
+        await _assert_can_assign(user, assigned_to)
     u = await db.users.find_one({"_id": _fu_oid(assigned_to)}, {"name": 1, "email": 1})
     if not u:
         raise HTTPException(400, "Assigned staff not found")
@@ -4652,7 +4959,7 @@ async def followup_reminders(user: dict = Depends(get_current_user)):
     today = now.date().isoformat()
     tomorrow = (now.date() + timedelta(days=1)).isoformat()
     q: dict = {"status": {"$in": list(FU_OPEN)}, "follow_up_date": {"$lte": tomorrow, "$ne": ""}}
-    if user["role"] != "super_admin":
+    if user["role"] not in LEAD_ADMIN_ROLES:
         q["assigned_to"] = user["id"]
     docs = await db.follow_ups.find(q).sort([("follow_up_date", 1), ("follow_up_time", 1)]).limit(50).to_list(50)
     items = []
@@ -4679,8 +4986,7 @@ async def list_followups(
     query: dict = {}
     if lead_id:
         query["lead_id"] = lead_id
-    if not _fu_can_manage(user):
-        query["$or"] = [{"assigned_to": user["id"]}, {"created_by": user["id"]}]
+    query = _and_q(query, await _lead_child_scope(user, "assigned_to"))
     now = _ist_now()
     today = now.date().isoformat()
     all_items = [_fu_out(d, now) for d in await db.follow_ups.find(query).limit(5000).to_list(5000)]
@@ -4833,11 +5139,7 @@ async def get_followup(fid: str, user: dict = Depends(get_current_user)):
 
 @api.post("/follow-ups")
 async def create_followup(p: FollowUpIn, user: dict = Depends(get_current_user)):
-    lead = await db.leads.find_one({"_id": _fu_oid(p.lead_id), "deleted_at": {"$exists": False}})
-    if not lead:
-        raise HTTPException(404, "Lead not found")
-    if not _fu_can_manage(user) and lead.get("assigned_to") not in (None, "", user["id"]):
-        raise HTTPException(403, "This lead is assigned to someone else")
+    lead = await _get_lead_or_403(p.lead_id, user)
     if p.stage not in JOURNEY_LABEL:
         raise HTTPException(400, "Invalid stage")
     aid, aname = await _fu_resolve_assignee(p.assigned_to or lead.get("assigned_to") or "", user)
@@ -4970,17 +5272,14 @@ async def list_site_visits(lead_id: Optional[str] = None, status: Optional[str] 
         q["lead_id"] = lead_id
     if status and status != "all":
         q["status"] = status
-    if user["role"] in ("sales_executive", "telecaller"):
-        q["created_by"] = user["id"]
+    q = _and_q(q, await _lead_child_scope(user, "created_by"))
     docs = await db.site_visits.find(q).sort([("visit_date", 1), ("visit_time", 1)]).limit(500).to_list(500)
     return [doc_to_out(d) for d in docs]
 
 
 @api.post("/site-visits")
 async def create_site_visit(p: SiteVisitIn, user: dict = Depends(get_current_user)):
-    lead = await db.leads.find_one({"_id": ObjectId(p.lead_id)})
-    if not lead:
-        raise HTTPException(404, "Lead not found")
+    lead = await _get_lead_or_403(p.lead_id, user)
     doc = p.model_dump()
     if not doc.get("google_maps_url") and doc.get("property_address"):
         from urllib.parse import quote_plus
@@ -5021,6 +5320,7 @@ async def delete_site_visit(sid: str, user: dict = Depends(get_current_user)):
 
 @api.get("/leads/{lid}/communications")
 async def list_comms(lid: str, user: dict = Depends(get_current_user)):
+    await _get_lead_or_403(lid, user)
     docs = await db.lead_communications.find({"lead_id": lid}).sort("at", -1).limit(500).to_list(500)
     return [doc_to_out(d) for d in docs]
 
@@ -5029,9 +5329,7 @@ async def list_comms(lid: str, user: dict = Depends(get_current_user)):
 async def create_comm(lid: str, p: CommIn, user: dict = Depends(get_current_user)):
     if p.lead_id != lid:
         raise HTTPException(400, "lead_id mismatch")
-    lead = await db.leads.find_one({"_id": ObjectId(lid)})
-    if not lead:
-        raise HTTPException(404, "Lead not found")
+    lead = await _get_lead_or_403(lid, user)
     doc = p.model_dump()
     doc["at"] = now_iso()
     doc["by"] = user["id"]
@@ -5047,6 +5345,7 @@ async def create_comm(lid: str, p: CommIn, user: dict = Depends(get_current_user
 
 @api.get("/leads/{lid}/timeline")
 async def get_timeline(lid: str, user: dict = Depends(get_current_user)):
+    await _get_lead_or_403(lid, user)
     docs = await db.lead_timeline.find({"lead_id": lid}).sort("at", -1).limit(500).to_list(500)
     return [doc_to_out(d) for d in docs]
 
@@ -5069,23 +5368,29 @@ class BulkMessageIn(BaseModel):
 
 
 @api.post("/leads/bulk-assign")
-async def bulk_assign(p: BulkAssignIn, user: dict = Depends(require_role("super_admin", "admin", "manager", "team_leader"))):
-    ids = [ObjectId(i) for i in p.lead_ids]
-    r = await db.leads.update_many(
-        {"_id": {"$in": ids}, "deleted_at": {"$exists": False}},
-        {"$set": {"assigned_to": p.assigned_to, "assigned_to_name": p.assigned_to_name, "updated_at": now_iso()}},
-    )
-    for lid in p.lead_ids:
-        await _log_timeline(lid, "bulk", f"Bulk-assigned to {p.assigned_to_name}", user=user)
-        await _fu_reassign_for_lead(lid, p.assigned_to, p.assigned_to_name, user)
-    return {"ok": True, "matched": r.matched_count, "modified": r.modified_count}
+async def bulk_assign(p: BulkAssignIn, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "team_leader"))):
+    await _assert_can_assign(user, p.assigned_to)
+    ids = [o for o in (_oid_or_none(i) for i in p.lead_ids) if o]
+    leads = await (await _leads_for(user)).find({"_id": {"$in": ids}, "deleted_at": {"$exists": False}}).to_list(len(ids))
+    modified = 0
+    for lead in leads:
+        lid = str(lead["_id"])
+        if lead.get("assigned_to") == p.assigned_to:
+            continue
+        fields = await _assignment_fields(user, p.assigned_to, prev=lead, reason="bulk")
+        hist = fields.pop("_history")
+        await db.leads.update_one({"_id": lead["_id"]}, {"$set": {**fields, "updated_at": now_iso()}, "$push": {"reassignment_history": hist}})
+        await _log_timeline(lid, "assigned", f"Bulk-assigned: {hist['from_name'] or '—'} → {hist['to_name']}", f"by {user.get('name','')}", user=user)
+        await _fu_reassign_for_lead(lid, p.assigned_to, hist["to_name"], user)
+        modified += 1
+    return {"ok": True, "matched": len(leads), "modified": modified}
 
 
 @api.post("/leads/bulk-status")
-async def bulk_status(p: BulkStatusIn, user: dict = Depends(require_role("super_admin", "admin", "manager", "team_leader"))):
-    ids = [ObjectId(i) for i in p.lead_ids]
+async def bulk_status(p: BulkStatusIn, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "team_leader"))):
+    ids = [o for o in (_oid_or_none(i) for i in p.lead_ids) if o]
     r = await db.leads.update_many(
-        {"_id": {"$in": ids}, "deleted_at": {"$exists": False}},
+        _and_q({"_id": {"$in": ids}, "deleted_at": {"$exists": False}}, await _lead_scope(user)),
         {"$set": {"stage": p.stage, "updated_at": now_iso()}},
     )
     for lid in p.lead_ids:
@@ -5095,8 +5400,8 @@ async def bulk_status(p: BulkStatusIn, user: dict = Depends(require_role("super_
 
 @api.post("/leads/bulk-message")
 async def bulk_message(p: BulkMessageIn, user: dict = Depends(get_current_user)):
-    ids = [ObjectId(i) for i in p.lead_ids]
-    leads = await db.leads.find({"_id": {"$in": ids}}).to_list(len(ids))
+    ids = [o for o in (_oid_or_none(i) for i in p.lead_ids) if o]
+    leads = await (await _leads_for(user)).find({"_id": {"$in": ids}}).to_list(len(ids))
     for lead in leads:
         lid = str(lead["_id"])
         await db.lead_communications.insert_one({
@@ -5129,7 +5434,7 @@ async def leaderboard(user: dict = Depends(get_current_user)):
         {"$sort": {"converted": -1, "total_leads": -1}},
         {"$limit": 10},
     ]
-    rows = await db.leads.aggregate(pipeline).to_list(10)
+    rows = await (await _leads_for(user)).aggregate(pipeline).to_list(10)
     return [{
         "user_id": r["_id"].get("id", ""),
         "user_name": r["_id"].get("name") or "Unassigned",
@@ -5146,10 +5451,9 @@ async def smart_alerts(user: dict = Depends(get_current_user)):
     yesterday_iso = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
 
     q_lead = {"deleted_at": {"$exists": False}}
-    if user["role"] in ("sales_executive", "telecaller"):
-        q_lead["assigned_to"] = user["id"]
+    L = await _leads_for(user)
 
-    all_leads = await db.leads.find(q_lead).to_list(2000)
+    all_leads = await L.find(q_lead).to_list(2000)
     birthdays, anniversaries = [], []
     for l in all_leads:
         dob = l.get("dob") or ""
@@ -5163,7 +5467,7 @@ async def smart_alerts(user: dict = Depends(get_current_user)):
         {"updated_at": {"$lt": yesterday_iso}},
         {"updated_at": {"$exists": False}, "created_at": {"$lt": yesterday_iso}},
     ]}
-    stale_docs = await db.leads.find(stale_q).sort("created_at", -1).limit(20).to_list(20)
+    stale_docs = await L.find(stale_q).sort("created_at", -1).limit(20).to_list(20)
     escalations = []
     now_utc = datetime.now(timezone.utc)
     for d in stale_docs:
@@ -5186,7 +5490,7 @@ async def smart_alerts(user: dict = Depends(get_current_user)):
 
 
 @api.get("/reports/monthly-sales")
-async def monthly_sales_report(months: int = 6, user: dict = Depends(require_role("super_admin", "admin", "manager", "hr"))):
+async def monthly_sales_report(months: int = 6, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "hr"))):
     now = datetime.now(timezone.utc)
     result = []
     for i in range(months - 1, -1, -1):
@@ -5198,7 +5502,7 @@ async def monthly_sales_report(months: int = 6, user: dict = Depends(require_rol
         start = datetime(y, m, 1, tzinfo=timezone.utc)
         ny, nm = (y + 1, 1) if m == 12 else (y, m + 1)
         end = datetime(ny, nm, 1, tzinfo=timezone.utc)
-        count = await db.leads.count_documents({
+        count = await (await _leads_for(user)).count_documents({
             "deleted_at": {"$exists": False},
             "stage": {"$in": ["converted", "key_handover"]},
             "updated_at": {"$gte": start.isoformat(), "$lt": end.isoformat()},
@@ -5210,9 +5514,7 @@ async def monthly_sales_report(months: int = 6, user: dict = Depends(require_rol
 @api.get("/reports/missed-followups")
 async def missed_followups_report(user: dict = Depends(get_current_user)):
     today = datetime.now(timezone.utc).date().isoformat()
-    q = {"due_date": {"$lt": today}, "status": {"$ne": "done"}}
-    if user["role"] in ("sales_executive", "telecaller"):
-        q["created_by"] = user["id"]
+    q = _and_q({"due_date": {"$lt": today}, "status": {"$ne": "done"}}, await _lead_child_scope(user, "assigned_to"))
     docs = await db.follow_ups.find(q).sort("due_date", 1).limit(500).to_list(500)
     result = []
     for d in docs:
@@ -5238,7 +5540,7 @@ async def leads_wise_report(
     assigned_to: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
-    user: dict = Depends(require_role("super_admin", "admin", "manager", "team_leader", "hr", "accountant")),
+    user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "team_leader", "hr", "accountant")),
 ):
     """Detailed per-lead report with follow-up / site-visit / comm counts + last activity."""
     q = {"deleted_at": {"$exists": False}}
@@ -5253,7 +5555,7 @@ async def leads_wise_report(
         if start_date: rng["$gte"] = start_date
         if end_date: rng["$lte"] = end_date + "T23:59:59.999Z"
         q["created_at"] = rng
-    docs = await db.leads.find(q).sort("created_at", -1).limit(1000).to_list(1000)
+    docs = await (await _leads_for(user)).find(q).sort("created_at", -1).limit(1000).to_list(1000)
     now_utc = datetime.now(timezone.utc)
     result = []
     for d in docs:
@@ -5298,16 +5600,9 @@ async def leads_wise_report(
 
 @api.get("/leads/{lid}/detail")
 async def get_lead_detail(lid: str, user: dict = Depends(get_current_user)):
-    try:
-        oid = ObjectId(lid)
-    except Exception:
-        raise HTTPException(404, "Not found")
-    doc = await db.leads.find_one({"_id": oid})
-    if not doc:
-        raise HTTPException(404, "Not found")
-    if user["role"] == "sales_executive" and doc.get("assigned_to") != user["id"]:
-        raise HTTPException(403, "Forbidden")
+    doc = await _get_lead_or_403(lid, user, include_deleted=True)
     d = doc_to_out(doc)
+    d["can_reassign"] = user["role"] in LEAD_ASSIGNER_ROLES
     try:
         created = datetime.fromisoformat(d["created_at"].replace("Z", "+00:00"))
         d["aging_days"] = max(0, (datetime.now(timezone.utc) - created).days)
@@ -5358,15 +5653,8 @@ async def journey_stages_meta(user: dict = Depends(get_current_user)):
 
 @api.post("/leads/{lid}/advance-journey")
 async def advance_journey(lid: str, p: JourneyAdvanceIn, user: dict = Depends(get_current_user)):
-    try:
-        oid = ObjectId(lid)
-    except Exception:
-        raise HTTPException(404, "Not found")
-    doc = await db.leads.find_one({"_id": oid})
-    if not doc:
-        raise HTTPException(404, "Not found")
-    if user["role"] == "sales_executive" and doc.get("assigned_to") != user["id"]:
-        raise HTTPException(403, "Forbidden")
+    doc = await _get_lead_or_403(lid, user)
+    oid = doc["_id"]
     current = doc.get("stage", "new")
     target = p.to
     if target not in JOURNEY_STAGES and target != "lost":
@@ -5398,15 +5686,8 @@ async def advance_journey(lid: str, p: JourneyAdvanceIn, user: dict = Depends(ge
 
 @api.get("/leads/{lid}/journey")
 async def get_lead_journey(lid: str, user: dict = Depends(get_current_user)):
-    try:
-        oid = ObjectId(lid)
-    except Exception:
-        raise HTTPException(404, "Not found")
-    doc = await db.leads.find_one({"_id": oid})
-    if not doc:
-        raise HTTPException(404, "Not found")
-    if user["role"] == "sales_executive" and doc.get("assigned_to") != user["id"]:
-        raise HTTPException(403, "Forbidden")
+    doc = await _get_lead_or_403(lid, user, include_deleted=True)
+    oid = doc["_id"]
     current = doc.get("stage", "new")
     is_lost = current == "lost"
     current_idx = -1 if is_lost else (JOURNEY_STAGES.index(current) if current in JOURNEY_STAGES else 0)
@@ -5462,7 +5743,7 @@ class AttendanceStatusIn(BaseModel):
     reason: Optional[str] = ""
 
 
-ATTENDANCE_ADMIN_ROLES = ("super_admin", "admin", "manager", "hr")
+ATTENDANCE_ADMIN_ROLES = ("super_admin", "admin", "senior_manager", "manager", "hr")
 
 
 async def _collect_staff_pool():
@@ -5889,7 +6170,7 @@ class LeaveReviewIn(BaseModel):
     review_note: Optional[str] = ""
 
 
-HR_ROLES = ("super_admin", "admin", "manager", "hr")
+HR_ROLES = ("super_admin", "admin", "senior_manager", "manager", "hr")
 
 
 @api.get("/leaves")
@@ -6191,8 +6472,8 @@ async def _next_bill_no() -> str:
     return f"PH/SALE/{year}/{count:04d}"
 
 
-BILL_ROLES_VIEW = ("super_admin", "admin", "manager", "accountant", "legal", "document_executive")
-BILL_ROLES_EDIT = ("super_admin", "admin", "manager", "accountant")
+BILL_ROLES_VIEW = ("super_admin", "admin", "senior_manager", "manager", "accountant", "legal", "document_executive")
+BILL_ROLES_EDIT = ("super_admin", "admin", "senior_manager", "manager", "accountant")
 
 
 def _bill_out(d: dict) -> dict:
@@ -6639,7 +6920,7 @@ async def share_bill(bid: str, payload: BillShareIn, request: Request,
 # All admin routes RBAC gated; public read endpoints open.
 # ============================================================
 
-WEBSITE_ROLES_EDIT = ("super_admin", "admin", "manager")
+WEBSITE_ROLES_EDIT = ("super_admin", "admin", "senior_manager", "manager")
 
 # ---- Utility: strip Mongo _id and normalise ----
 def _wdoc(d: dict) -> dict:
@@ -8030,7 +8311,7 @@ async def shutdown():
 # ==========================================================================
 # DAILY AGENDA POPUP — Today / Tomorrow tasks, follow-ups & site visits (IST)
 # ==========================================================================
-AGENDA_ADMIN_ROLES = ("super_admin", "admin", "manager")
+AGENDA_ADMIN_ROLES = LEAD_ASSIGNER_ROLES  # may view team members' agendas (scoped to their reporting tree)
 
 
 def _agenda_is_admin(user: dict) -> bool:
@@ -8104,22 +8385,28 @@ async def daily_agenda(staff_id: Optional[str] = None, user: dict = Depends(get_
     today = now.date().isoformat()
     tomorrow = (now.date() + timedelta(days=1)).isoformat()
     is_admin = _agenda_is_admin(user)
-    who = (staff_id if (is_admin and staff_id and staff_id != "all") else None) or (None if is_admin else user["id"])
+    tree = None if user["role"] in LEAD_ADMIN_ROLES else await _subtree_ids(user["id"])
+    if is_admin and staff_id and staff_id != "all":
+        who = [staff_id] if (tree is None or staff_id in tree) else []
+    elif is_admin:
+        who = None if tree is None else list(tree)
+    else:
+        who = [user["id"]]
 
     tq: dict = {"$or": [{"due_date": {"$in": [today, tomorrow]}}, {"status": {"$in": TASK_OPEN_STATUSES}}]}
     fq: dict = {"$or": [{"follow_up_date": {"$in": [today, tomorrow]}}, {"status": {"$in": list(FU_OPEN)}, "follow_up_date": {"$lt": today, "$ne": ""}}]}
     sq: dict = {"$or": [{"visit_date": {"$in": [today, tomorrow]}}, {"status": "scheduled", "visit_date": {"$lt": today}}]}
-    if who:
-        tq["assigned_to"] = who
-        fq["assigned_to"] = who
+    if who is not None:
+        tq["assigned_to"] = {"$in": who}
+        fq["assigned_to"] = {"$in": who}
     tasks = await db.tasks.find(tq).limit(2000).to_list(2000)
     fus = await db.follow_ups.find(fq).limit(2000).to_list(2000)
     svs = await db.site_visits.find(sq).limit(2000).to_list(2000)
 
     lead_ids = {d.get("lead_id") for d in fus + svs if d.get("lead_id")} | {d.get("related_id") for d in tasks if d.get("related_type") == "lead" and d.get("related_id")}
     leads = await _agenda_leads(lead_ids)
-    if who:
-        svs = [d for d in svs if who in (d.get("assigned_to"), d.get("created_by"), (leads.get(d.get("lead_id")) or {}).get("assigned_to"))]
+    if who is not None:
+        svs = [d for d in svs if any(x in who for x in (d.get("assigned_to"), d.get("created_by"), (leads.get(d.get("lead_id")) or {}).get("assigned_to")) if x)]
 
     seen, items = set(), []
     for kind, docs, lid_key in (("task", tasks, "related_id"), ("follow_up", fus, "lead_id"), ("site_visit", svs, "lead_id")):
@@ -8156,9 +8443,12 @@ async def daily_agenda(staff_id: Optional[str] = None, user: dict = Depends(get_
     }
     staff = []
     if is_admin:
-        docs = await db.users.find({"role": {"$nin": ["customer"]}, "active": {"$ne": False}}, {"name": 1, "email": 1, "role": 1}).to_list(1000)
+        suq: dict = {"role": {"$nin": ["customer"]}, "active": {"$ne": False}}
+        if tree is not None:
+            suq["_id"] = {"$in": [ObjectId(i) for i in tree]}
+        docs = await db.users.find(suq, {"name": 1, "email": 1, "role": 1}).to_list(1000)
         staff = sorted([{"id": str(u["_id"]), "name": u.get("name") or u.get("email", ""), "role": u.get("role", "")} for u in docs], key=lambda x: x["name"].lower())
-    return {"today": today_s, "tomorrow": tomorrow_s, "counts": counts, "is_admin": is_admin, "staff": staff, "staff_id": who or "all",
+    return {"today": today_s, "tomorrow": tomorrow_s, "counts": counts, "is_admin": is_admin, "staff": staff, "staff_id": (staff_id if is_admin and staff_id else "all"),
             "today_ist": today, "tomorrow_ist": tomorrow, "generated_at": now.isoformat(), "me": {"id": user["id"], "name": user.get("name", "")}}
 
 
@@ -8177,7 +8467,15 @@ async def daily_agenda_action(kind: Literal["task", "follow_up", "site_visit"], 
     d = await coll.find_one({"_id": oid})
     if not d:
         raise HTTPException(404, "Not found")
-    if not _agenda_is_admin(user) and user["id"] not in (d.get("assigned_to"), d.get("created_by")) and user["role"] not in ("team_leader",):
+    lead_id = d.get("lead_id") or (d.get("related_id") if d.get("related_type") == "lead" else "")
+    lead = None
+    if lead_id:
+        try:
+            lead = await db.leads.find_one({"_id": ObjectId(lead_id)}, {"assigned_to": 1})
+        except Exception:
+            lead = None
+    allowed = {d.get("assigned_to"), d.get("created_by"), (lead or {}).get("assigned_to")} - {None, ""}
+    if user["role"] not in LEAD_ADMIN_ROLES and not (allowed & await _subtree_ids(user["id"])):
         raise HTTPException(403, "Forbidden")
     date_f, time_f = {"task": ("due_date", "due_time"), "follow_up": ("follow_up_date", "follow_up_time"), "site_visit": ("visit_date", "visit_time")}[kind]
     upd: dict = {"updated_at": now_iso()}
@@ -8185,8 +8483,12 @@ async def daily_agenda_action(kind: Literal["task", "follow_up", "site_visit"], 
         upd.update({"status": "completed", "completed_at": now_iso(), "completed_by": user["id"], "completed_by_name": user.get("name", "")})
         h = _hist(user, "completed", "via daily agenda")
     elif p.action == "reschedule":
-        if not p.date or not re.match(r"^\d{4}-\d{2}-\d{2}$", p.date):
-            raise HTTPException(400, "Valid date (YYYY-MM-DD) required")
+        try:
+            datetime.strptime(p.date or "", "%Y-%m-%d")
+            if p.time:
+                datetime.strptime(p.time, "%H:%M")
+        except ValueError:
+            raise HTTPException(400, "Valid date (YYYY-MM-DD) and time (HH:MM) required")
         upd[date_f] = p.date
         upd[time_f] = p.time or ""
         if d.get("status") in ("missed",):
@@ -8198,12 +8500,11 @@ async def daily_agenda_action(kind: Literal["task", "follow_up", "site_visit"], 
         upd["remarks"] = p.remarks.strip()
         h = _hist(user, "remark", p.remarks.strip()[:500])
     await coll.update_one({"_id": oid}, {"$set": upd, "$push": {"history": h}})
-    lead_id = d.get("lead_id") or (d.get("related_id") if d.get("related_type") == "lead" else "")
-    if lead_id:
+    if lead:
         label = {"task": "Task", "follow_up": "Follow-up", "site_visit": "Site visit"}[kind]
         await _log_timeline(lead_id, "followup" if kind == "follow_up" else kind, f"{label} {h['action']} (daily agenda)", h.get("details", ""), user=user)
         if kind == "follow_up" and p.action == "reschedule":
-            await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": {"follow_up_date": p.date, "updated_at": now_iso()}})
+            await db.leads.update_one({"_id": lead["_id"]}, {"$set": {"follow_up_date": p.date, "updated_at": now_iso()}})
     return {"ok": True, "action": p.action}
 
 

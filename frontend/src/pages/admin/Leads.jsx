@@ -9,12 +9,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Plus, Pencil, Trash2, User, PhoneCall, ExternalLink, Users, MessageSquare, Zap } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import { Link } from "react-router-dom";
 import DatePicker from "@/components/DatePicker";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 import CallHistoryDialog from "@/components/CallHistoryDialog";
 import { ExportImportBar } from "@/components/ExportImportBar";
+import { useAuth } from "@/context/AuthContext";
+
+const ASSIGNER_ROLES = ["super_admin", "admin", "senior_manager", "manager", "team_leader"];
 
 const EMPTY = { name: "", email: "", phone: "", source: "manual", interest: "", deal_type: "sale", property_nature: "new", stage: "new", temperature: "warm", notes: "", follow_up_date: "", assigned_to: "", assigned_to_name: "", dob: "", anniversary_date: "", city: "", property_type: "" };
 const STAGES = ["new", "contacted", "follow_up", "site_visit", "booking", "sale_agreement", "loan_documentation", "loan_sanction", "loan_disbursement", "key_handover", "lost"];
@@ -37,9 +40,12 @@ export default function AdminLeads() {
   const [aging, setAging] = useState("all");
   const [search, setSearch] = useState("");
   const [eligibleStaff, setEligibleStaff] = useState([]);
+  const { user: me } = useAuth();
+  const canAssign = ASSIGNER_ROLES.includes(me?.role);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY);
+  const leadType = form.assigned_to && form.assigned_to !== me?.id ? "manager_assigned" : "self";
   const [busy, setBusy] = useState(false);
   const [callHistoryLead, setCallHistoryLead] = useState(null);
   const [selected, setSelected] = useState(new Set());
@@ -173,7 +179,6 @@ export default function AdminLeads() {
 
   return (
     <div className="space-y-6">
-      <Toaster position="top-right" richColors />
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1">CRM</div>
@@ -322,9 +327,12 @@ export default function AdminLeads() {
                 </td>
                 <td className="px-4 py-3 text-xs">
                   {l.assigned_to_name ? (
-                    <span className="inline-flex items-center gap-1 bg-brand-50 text-brand px-2 py-0.5 rounded">
-                      <User size={11} />{l.assigned_to_name}
-                    </span>
+                    <div className="space-y-0.5">
+                      <span className="inline-flex items-center gap-1 bg-brand-50 text-brand px-2 py-0.5 rounded">
+                        <User size={11} />{l.assigned_to_name}
+                      </span>
+                      <div className="text-[10px] text-muted-foreground" data-testid={`lead-type-${l.id}`}>{l.assignment_type === "manager_assigned" ? `Assigned by ${l.assigned_by_name || "manager"}` : l.assignment_type === "self" ? "Self generated" : ""}</div>
+                    </div>
                   ) : <span className="text-muted-foreground">Unassigned</span>}
                 </td>
                 <td className="px-4 py-3"><span className={`text-xs uppercase tracking-widest px-2 py-0.5 rounded ${stageColor(l.stage)}`}>{l.stage}</span></td>
@@ -384,13 +392,21 @@ export default function AdminLeads() {
                 </Select>
               </div>
               <div>
-                <Label>Assign to <span className="text-muted-foreground text-xs">(eligible staff only)</span></Label>
-                <Select value={form.assigned_to || "__unassigned__"} onValueChange={(v) => setForm({ ...form, assigned_to: v === "__unassigned__" ? "" : v })}>
-                  <SelectTrigger data-testid="l-assigned"><SelectValue placeholder="Unassigned" /></SelectTrigger>
+                <Label>Lead ownership</Label>
+                <div className="flex rounded-md border border-border overflow-hidden text-xs" data-testid="l-lead-type">
+                  <button type="button" onClick={() => setForm({ ...form, assigned_to: "" })} className={`flex-1 px-2 py-2 ${leadType === "self" ? "bg-emerald-600 text-white" : "bg-background hover:bg-muted"}`} data-testid="l-type-self">Self Generated</button>
+                  <button type="button" disabled={!canAssign} title={canAssign ? "" : "Only managers can assign leads"} onClick={() => { const s = eligibleStaff.find((x) => x.id !== me?.id); if (s) setForm({ ...form, assigned_to: s.id }); else toast.error("No staff reports to you yet"); }} className={`flex-1 px-2 py-2 ${leadType === "manager_assigned" ? "bg-brand text-white" : "bg-background hover:bg-muted disabled:opacity-50"}`} data-testid="l-type-assigned">Manager Assigned</button>
+                </div>
+                <p className="text-[11px] text-muted-foreground mt-1">{leadType === "self" ? `Owner: you (${me?.name}). Visible to you, your reporting manager and above.` : "Choose the staff member below. Visible to them, you, your seniors and Admin."}</p>
+              </div>
+              <div>
+                <Label>Assign to <span className="text-muted-foreground text-xs">({canAssign ? "your reporting team" : "self only"})</span></Label>
+                <Select value={form.assigned_to || "__self__"} onValueChange={(v) => setForm({ ...form, assigned_to: v === "__self__" ? "" : v })} disabled={!canAssign}>
+                  <SelectTrigger data-testid="l-assigned"><SelectValue placeholder="Myself" /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="__unassigned__">— Unassigned —</SelectItem>
-                    {eligibleStaff.map((s) => (
-                      <SelectItem key={s.id} value={s.id}>{s.name} · {String(s.role || "").replace("_", " ")}{s.branch ? ` (${s.branch})` : ""}</SelectItem>
+                    <SelectItem value="__self__">— Myself ({me?.name}) —</SelectItem>
+                    {eligibleStaff.filter((s) => s.id !== me?.id).map((s) => (
+                      <SelectItem key={s.id} value={s.id}>{s.name} · {String(s.role || "").replace(/_/g, " ")}{s.branch ? ` (${s.branch})` : ""}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>

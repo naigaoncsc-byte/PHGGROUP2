@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Plus, Pencil, Trash2, MessageCircle, Info } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 
 const EMPTY = { name: "", category: "custom", message: "" };
 const CATEGORY_LABEL = {
@@ -52,7 +52,6 @@ export default function WhatsAppTemplates() {
 
   return (
     <div className="space-y-6">
-      <Toaster position="top-right" richColors />
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1 flex items-center gap-2"><MessageCircle size={12} /> Messaging</div>

@@ -8,17 +8,22 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Plus, Pencil, Trash2, ShieldAlert, User as UserIcon, ShieldCheck } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 import UserPermissionsDialog from "@/components/UserPermissionsDialog";
+import { TeamsDialog } from "@/components/hierarchy/TeamsDialog";
+import { Users2, GitBranch } from "lucide-react";
 
-const EMPTY = { name: "", email: "", phone: "", branch: "", role: "manager", password: "", active: true };
+const EMPTY = { name: "", email: "", phone: "", branch: "", role: "manager", password: "", active: true, employee_id: "", designation: "", department: "", reports_to: "", team_id: "" };
+const HIER = ["employee_id", "designation", "department", "reports_to", "team_id"];
+const MANAGER_ROLES = ["super_admin", "admin", "senior_manager", "manager", "team_leader"];
 
 const ROLE_LABEL = (r) => (r || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
 const ROLE_BADGE = {
   super_admin: "bg-red-100 text-red-700 border-red-200",
   admin: "bg-purple-100 text-purple-700 border-purple-200",
+  senior_manager: "bg-indigo-100 text-indigo-700 border-indigo-200",
   manager: "bg-brand-50 text-brand border-brand-100",
   team_leader: "bg-amber-100 text-amber-800 border-amber-200",
   sales_executive: "bg-emerald-100 text-emerald-800 border-emerald-200",
@@ -38,6 +43,11 @@ export default function AdminUsers() {
   const [permUser, setPermUser] = useState(null); // {id, name} for permissions dialog
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
+  const [teams, setTeams] = useState([]);
+  const [teamsOpen, setTeamsOpen] = useState(false);
+  const loadTeams = () => api.get("/teams").then((r) => setTeams(r.data)).catch(() => setTeams([]));
+  const teamName = (id) => teams.find((t) => t.id === id)?.name || "";
+  const userName = (id) => items.find((u) => u.id === id)?.name || "";
 
   const load = async () => {
     if (!canAccess) return;
@@ -48,6 +58,7 @@ export default function AdminUsers() {
       ]);
       setItems(users.data);
       setAllowedRoles(roles.data.allowed_roles || []);
+      loadTeams();
     } catch { setItems([]); }
   };
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [canAccess]);
@@ -60,7 +71,8 @@ export default function AdminUsers() {
   };
   const startEdit = (u) => {
     setEditing(u);
-    setForm({ name: u.name || "", email: u.email, phone: u.phone || "", branch: u.branch || "", role: u.role, password: "", active: u.active !== false });
+    setForm({ name: u.name || "", email: u.email, phone: u.phone || "", branch: u.branch || "", role: u.role, password: "", active: u.active !== false,
+      employee_id: u.employee_id || "", designation: u.designation || "", department: u.department || "", reports_to: u.reports_to || "", team_id: u.team_id || "" });
     setOpen(true);
   };
 
@@ -72,6 +84,7 @@ export default function AdminUsers() {
     try {
       if (editing) {
         const payload = { name: form.name, phone: form.phone, branch: form.branch, role: form.role, active: form.active };
+        HIER.forEach((k) => { payload[k] = form[k] || ""; });
         if (form.password) payload.password = form.password;
         await api.put(`/users/${editing.id}`, payload);
       } else {
@@ -103,7 +116,6 @@ export default function AdminUsers() {
 
   return (
     <div className="space-y-6">
-      <Toaster position="top-right" richColors />
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1 flex items-center gap-2"><ShieldCheck size={12} /> Access Hierarchy</div>
@@ -114,7 +126,10 @@ export default function AdminUsers() {
               : "As Admin you can create Managers, Team Leaders, Sales Executives, Telecallers, Reception, HR, Accountants, Legal and Document Executives. Admin & Super Admin accounts can only be managed by a Super Admin."}
           </p>
         </div>
-        <Button onClick={startNew} className="bg-brand text-white hover:bg-brand-600" data-testid="add-user-btn"><Plus size={14} className="mr-1" />Add user</Button>
+        <div className="flex gap-2">
+          <Button variant="outline" onClick={() => setTeamsOpen(true)} data-testid="manage-teams-btn"><Users2 size={14} className="mr-1" />Teams</Button>
+          <Button onClick={startNew} className="bg-brand text-white hover:bg-brand-600" data-testid="add-user-btn"><Plus size={14} className="mr-1" />Add user</Button>
+        </div>
       </div>
 
       <div className="rounded-xl border border-border bg-card overflow-x-auto">
@@ -124,14 +139,15 @@ export default function AdminUsers() {
               <th className="text-left px-4 py-3">Name</th>
               <th className="text-left px-4 py-3">Email</th>
               <th className="text-left px-4 py-3">Role</th>
-              <th className="text-left px-4 py-3">Branch</th>
+              <th className="text-left px-4 py-3">Reports to</th>
+              <th className="text-left px-4 py-3">Team</th>
               <th className="text-left px-4 py-3">Status</th>
               <th className="text-left px-4 py-3">Added by</th>
               <th className="text-right px-4 py-3">Actions</th>
             </tr>
           </thead>
           <tbody>
-            {items.length === 0 && <tr><td colSpan={7} className="text-center py-16 text-muted-foreground">No users yet.</td></tr>}
+            {items.length === 0 && <tr><td colSpan={8} className="text-center py-16 text-muted-foreground">No users yet.</td></tr>}
             {items.map((u) => (
               <tr key={u.id} className="border-t border-border hover:bg-muted/30" data-testid={`user-row-${u.id}`}>
                 <td className="px-4 py-3">
@@ -139,13 +155,14 @@ export default function AdminUsers() {
                     <div className="w-8 h-8 rounded-full bg-brand-50 text-brand grid place-items-center text-xs font-semibold">{(u.name || u.email || "?").charAt(0).toUpperCase()}</div>
                     <div>
                       <div className="font-medium">{u.name || "—"}</div>
-                      <div className="text-xs text-muted-foreground">{u.phone || ""}</div>
+                      <div className="text-xs text-muted-foreground">{[u.employee_id, u.designation, u.phone].filter(Boolean).join(" · ")}</div>
                     </div>
                   </div>
                 </td>
                 <td className="px-4 py-3 text-muted-foreground">{u.email}</td>
                 <td className="px-4 py-3"><span className={`text-xs uppercase tracking-widest border px-2 py-0.5 rounded ${ROLE_BADGE[u.role] || "bg-muted text-muted-foreground border-border"}`}>{ROLE_LABEL(u.role)}</span></td>
-                <td className="px-4 py-3">{u.branch || "—"}</td>
+                <td className="px-4 py-3 text-xs" data-testid={`user-reports-to-${u.id}`}>{u.reports_to ? <span className="inline-flex items-center gap-1"><GitBranch size={11} className="text-brand" />{userName(u.reports_to) || "—"}</span> : <span className="text-muted-foreground">—</span>}</td>
+                <td className="px-4 py-3 text-xs" data-testid={`user-team-${u.id}`}>{teamName(u.team_id) || <span className="text-muted-foreground">{u.branch || "—"}</span>}</td>
                 <td className="px-4 py-3"><span className={`text-xs uppercase tracking-widest px-2 py-0.5 rounded ${u.active !== false ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}>{u.active !== false ? "active" : "disabled"}</span></td>
                 <td className="px-4 py-3 text-xs text-muted-foreground">{u.created_by_name || (u.email === "admin@propertyhubs.com" ? "seed" : "—")}</td>
                 <td className="px-4 py-3 text-right">
@@ -180,6 +197,30 @@ export default function AdminUsers() {
               </div>
               <div><Label>{editing ? "New password (blank = keep)" : "Password"}</Label><Input type="password" required={!editing} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} data-testid="u-password" /></div>
             </div>
+            <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-3">
+              <div className="text-[10px] uppercase tracking-[0.24em] text-brand flex items-center gap-1.5"><GitBranch size={11} />Reporting hierarchy · controls lead visibility</div>
+              <div className="grid grid-cols-2 gap-3">
+                <div><Label>Employee ID</Label><Input value={form.employee_id} onChange={(e) => setForm({ ...form, employee_id: e.target.value })} placeholder="auto (PHG-0101)" data-testid="u-employee-id" /></div>
+                <div><Label>Designation</Label><Input value={form.designation} onChange={(e) => setForm({ ...form, designation: e.target.value })} placeholder="e.g. Sr. Telecaller" data-testid="u-designation" /></div>
+                <div><Label>Department</Label><Input value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })} placeholder="e.g. Sales" data-testid="u-department" /></div>
+                <div><Label>Team</Label>
+                  <Select value={form.team_id || "__none__"} onValueChange={(v) => setForm({ ...form, team_id: v === "__none__" ? "" : v })}>
+                    <SelectTrigger data-testid="u-team"><SelectValue placeholder="—" /></SelectTrigger>
+                    <SelectContent><SelectItem value="__none__">— No team —</SelectItem>{teams.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                <div className="col-span-2"><Label>Reports to (manager)</Label>
+                  <Select value={form.reports_to || "__none__"} onValueChange={(v) => setForm({ ...form, reports_to: v === "__none__" ? "" : v })}>
+                    <SelectTrigger data-testid="u-reports-to"><SelectValue placeholder="—" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__none__">— Nobody (top level) —</SelectItem>
+                      {items.filter((u) => MANAGER_ROLES.includes(u.role) && u.id !== editing?.id).map((u) => <SelectItem key={u.id} value={u.id} data-testid={`u-reports-to-opt-${u.id}`}>{u.name} · {ROLE_LABEL(u.role)}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-[11px] text-muted-foreground mt-1">This person's leads become visible to the manager chosen here and everyone above them.</p>
+                </div>
+              </div>
+            </div>
             {editing && (
               <div className="flex items-center gap-3 pt-2">
                 <Switch checked={!!form.active} onCheckedChange={(v) => setForm({ ...form, active: v })} data-testid="u-active" />
@@ -191,6 +232,7 @@ export default function AdminUsers() {
         </DialogContent>
       </Dialog>
 
+      <TeamsDialog open={teamsOpen} onOpenChange={setTeamsOpen} users={items} onChanged={loadTeams} />
       <UserPermissionsDialog
         open={!!permUser}
         onOpenChange={(v) => { if (!v) setPermUser(null); }}

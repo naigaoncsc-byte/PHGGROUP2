@@ -38,7 +38,7 @@ function StatTile({ icon: Icon, label, value, sub }) {
 
 export default function AdminReports() {
   const { user } = useAuth();
-  const allowed = user && ["super_admin", "admin", "manager", "hr", "accountant"].includes(user.role);
+  const allowed = user && ["super_admin", "admin", "senior_manager", "manager", "hr", "accountant"].includes(user.role);
   const [r, setR] = useState(null);
 
   const [staffReport, setStaffReport] = useState(null);

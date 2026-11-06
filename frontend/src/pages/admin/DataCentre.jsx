@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { Database } from "lucide-react";
-import { Toaster } from "sonner";
+
 import { ExportImportBar } from "@/components/ExportImportBar";
 
 export default function DataCentre() {
@@ -9,7 +9,6 @@ export default function DataCentre() {
   useEffect(() => { api.get("/data/modules").then((r) => setModules(r.data.modules || [])).catch(() => setModules([])); }, []);
   return (
     <div className="space-y-5" data-testid="data-centre-page">
-      <Toaster richColors position="top-right" />
       <div>
         <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1 flex items-center gap-1.5"><Database size={12} />Super Admin</div>
         <h1 className="font-display text-3xl md:text-4xl leading-tight">Data Centre</h1>

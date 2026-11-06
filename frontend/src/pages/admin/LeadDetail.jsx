@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { ArrowLeft, Phone, MessageSquare, Mail, MapPin, Plus, Calendar as CalendarIcon, Activity, User, ExternalLink, CheckCircle2, Trash2, FileText, Cake, Heart } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import DatePicker from "@/components/DatePicker";
 import LeadJourney from "@/components/LeadJourney";
 import { FollowUpFormDialog } from "@/components/followups/FollowUpFormDialog";
@@ -67,7 +67,7 @@ export default function AdminLeadDetail() {
       setComms(cm.data);
       setTimeline(tl.data);
     } catch (e) {
-      toast.error("Could not load lead");
+      toast.error(e.response?.status === 403 ? "Access denied: this lead belongs to another team" : "Could not load lead");
       navigate("/admin/leads");
     }
   };
@@ -121,7 +121,6 @@ export default function AdminLeadDetail() {
 
   return (
     <div className="space-y-6">
-      <Toaster richColors position="top-right" />
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <Link to="/admin/leads" className="text-xs text-muted-foreground hover:text-brand flex items-center gap-1 mb-2" data-testid="back-to-leads">
@@ -177,6 +176,32 @@ export default function AdminLeadDetail() {
             <Card title="Notes">
               <div className="text-sm whitespace-pre-wrap min-h-[80px]">{lead.notes || <span className="text-muted-foreground">No notes yet.</span>}</div>
             </Card>
+          </div>
+          <div className="mt-4 rounded-xl border border-border bg-card p-5" data-testid="lead-ownership-card">
+            <div className="text-[10px] uppercase tracking-[0.24em] text-brand mb-3">Ownership &amp; access</div>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-2 text-sm">
+              <Row k="Lead type"><span className={`text-[10px] uppercase tracking-widest px-1.5 py-0.5 rounded ${lead.assignment_type === "manager_assigned" ? "bg-brand text-white" : "bg-emerald-100 text-emerald-800"}`} data-testid="lead-assignment-type">{lead.assignment_type === "manager_assigned" ? "Manager assigned" : lead.assignment_type === "self" ? "Self generated" : "Unassigned"}</span></Row>
+              <Row k="Current owner"><span data-testid="lead-owner">{lead.assigned_to_name || "—"}</span></Row>
+              <Row k="Assigned by">{lead.assigned_by_name || "—"}</Row>
+              <Row k="Reporting manager">{lead.reporting_manager_name || "—"}</Row>
+              <Row k="Team">{lead.team_name || "—"}</Row>
+              <Row k="Created by">{lead.created_by_name || "—"}</Row>
+              <Row k="Created">{lead.created_at ? new Date(lead.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "—"}</Row>
+              <Row k="Updated">{lead.updated_at ? new Date(lead.updated_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "—"}</Row>
+            </div>
+            {(lead.reassignment_history || []).length > 0 && (
+              <div className="mt-4" data-testid="lead-reassignment-history">
+                <div className="text-[10px] uppercase tracking-widest text-muted-foreground mb-1.5">Reassignment history</div>
+                <ol className="space-y-1 text-xs">
+                  {[...lead.reassignment_history].reverse().map((h, i) => (
+                    <li key={i} className="flex flex-wrap gap-x-2 border-l-2 border-brand/40 pl-2">
+                      <span className="font-medium">{h.from_name || "Unassigned"} → {h.to_name}</span>
+                      <span className="text-muted-foreground">by {h.by_name} · {new Date(h.at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}{h.reason ? ` · ${h.reason}` : ""}</span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
           </div>
         </TabsContent>
 

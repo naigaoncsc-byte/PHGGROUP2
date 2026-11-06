@@ -6,7 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 import { Plus, Trash2, Pencil, Pin, PinOff, StickyNote, Search, Tag } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 
 const COLOR_SWATCHES = [
   { v: "yellow", cls: "bg-amber-100 border-amber-200" },
@@ -116,7 +116,6 @@ export default function AdminNotes() {
 
   return (
     <div className="space-y-6">
-      <Toaster richColors position="top-right" />
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1 flex items-center gap-2"><StickyNote size={12} />Personal</div>

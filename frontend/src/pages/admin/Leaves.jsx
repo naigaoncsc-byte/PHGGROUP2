@@ -9,11 +9,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Plus, Check, X, Trash2, Calendar as CalendarIcon } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import DatePicker from "@/components/DatePicker";
 import { ExportImportBar } from "@/components/ExportImportBar";
 
-const HR_ROLES = ["super_admin", "admin", "manager", "hr"];
+const HR_ROLES = ["super_admin", "admin", "senior_manager", "manager", "hr"];
 const STATUS_STYLE = {
   pending: "bg-amber-100 text-amber-800 border-amber-200",
   approved: "bg-emerald-100 text-emerald-800 border-emerald-200",
@@ -85,7 +85,6 @@ export default function AdminLeaves() {
 
   return (
     <div className="space-y-6">
-      <Toaster richColors position="top-right" />
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1 flex items-center gap-2"><CalendarIcon size={12} />HR</div>

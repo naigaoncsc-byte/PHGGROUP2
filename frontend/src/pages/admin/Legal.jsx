@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Plus, Download, Eye, Trash2, ShieldAlert, ScrollText, FileSignature, Clock, User, FileText, MessageCircle, RotateCcw } from "lucide-react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { API } from "@/lib/api";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
@@ -46,8 +46,8 @@ const WORKFLOW_STYLE = {
 export default function AdminLegal() {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === "super_admin";
-  const allowedCreate = user && ["super_admin", "admin", "manager", "legal", "document_executive"].includes(user.role);
-  const allowedView = user && ["super_admin", "admin", "manager", "legal", "document_executive", "accountant"].includes(user.role);
+  const allowedCreate = user && ["super_admin", "admin", "senior_manager", "manager", "legal", "document_executive"].includes(user.role);
+  const allowedView = user && ["super_admin", "admin", "senior_manager", "manager", "legal", "document_executive", "accountant"].includes(user.role);
 
   const [items, setItems] = useState([]);
   const [quotations, setQuotations] = useState([]);
@@ -441,7 +441,6 @@ export default function AdminLegal() {
 
   return (
     <div className="space-y-6">
-      <Toaster position="top-right" richColors />
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1">Legal · MahaRERA A031242502842</div>

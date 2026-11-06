@@ -8,7 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import DatePicker from "@/components/DatePicker";
 import { Plus, CalendarClock, AlertTriangle, CheckCircle2, CalendarDays, Search, Phone, Pencil, History, Trash2, ExternalLink, X, FileSpreadsheet, Upload, Flag } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import { FollowUpFormDialog } from "@/components/followups/FollowUpFormDialog";
 import { FollowUpHistoryDialog } from "@/components/followups/FollowUpHistoryDialog";
 import { FU_STATUSES, FU_STATUS_META, FU_PRIORITY_META, STAGE_COLOR, fmtD, fmtT, fmtDT } from "@/components/followups/fuMeta";
@@ -87,7 +87,6 @@ export default function AdminFollowUps() {
 
   return (
     <div className="space-y-5" data-testid="followups-page">
-      <Toaster richColors position="top-right" />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1 flex items-center gap-2"><CalendarClock size={12} />CRM</div>

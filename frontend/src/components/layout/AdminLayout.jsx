@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home, Database, Target } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import NoticePopup from "@/components/NoticePopup";
+import { Toaster } from "sonner";
 import { ReminderBell } from "@/components/followups/ReminderBell";
 import { DailyAgendaPopup } from "@/components/agenda/DailyAgendaPopup";
 import { openDailyAgenda } from "@/components/agenda/agendaMeta";
@@ -39,6 +40,7 @@ export default function AdminLayout() {
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [agendaCount, setAgendaCount] = useState(0);
+  const onAgendaCount = useCallback((c) => setAgendaCount(c?.total || 0), []);
 
   useEffect(() => { setMobileOpen(false); }, [location.pathname]);
 
@@ -147,8 +149,9 @@ export default function AdminLayout() {
           </div>
         </header>
         <main className="p-4 md:p-6 lg:p-10 flex-1 min-w-0">
+          <Toaster position="top-right" richColors />
           <NoticePopup />
-          <DailyAgendaPopup user={user} onCount={(c) => setAgendaCount(c?.total || 0)} />
+          <DailyAgendaPopup user={user} onCount={onAgendaCount} />
           <Outlet />
         </main>
       </div>

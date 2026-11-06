@@ -3,7 +3,7 @@ import { useAuth } from "@/context/AuthContext";
 import { API } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Copy, Facebook, Instagram, Mail, Webhook, Check } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import ChangePasswordCard from "@/components/ChangePasswordCard";
 import SystemSettingsCard from "@/components/SystemSettingsCard";
 import CompanySettingsCard from "@/components/CompanySettingsCard";
@@ -40,7 +40,6 @@ export default function Settings() {
   const { user } = useAuth();
   return (
     <div className="space-y-6">
-      <Toaster position="top-right" richColors />
       <div>
         <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1">Configuration</div>
         <h1 className="font-display text-4xl leading-tight">Settings</h1>

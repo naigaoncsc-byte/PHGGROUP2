@@ -3,7 +3,7 @@ import { api } from "@/lib/api";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Target } from "lucide-react";
-import { Toaster } from "sonner";
+
 import { GoalDashboard, fmtD } from "@/components/goals/GoalDashboard";
 import { GoalsList } from "@/components/goals/GoalsList";
 import { MonthlyComparison } from "@/components/goals/MonthlyComparison";
@@ -16,7 +16,6 @@ export default function Goals() {
   if (!meta) return <div className="p-6 text-sm text-muted-foreground">Could not load goals.</div>;
   return (
     <div className="space-y-5 max-w-full overflow-x-hidden" data-testid="goals-page">
-      <Toaster richColors position="top-right" />
       <div>
         <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1 flex items-center gap-1.5"><Target size={12} />Performance</div>
         <h1 className="font-display text-3xl md:text-4xl leading-tight">Staff Goals</h1>

@@ -21,6 +21,8 @@ export function AgendaItem({ item, onChanged, onClose }) {
   const b = BUCKET_META[item.bucket] || BUCKET_META.pending;
   const k = KIND_META[item.kind];
   const done = item.bucket === "completed";
+  const digits = (item.phone || "").replace(/\D/g, "");
+  const waNumber = digits.length === 10 ? `91${digits}` : digits;
 
   const act = async (action, extra = {}) => {
     setBusy(true);
@@ -68,7 +70,7 @@ export function AgendaItem({ item, onChanged, onClose }) {
       <div className="mt-2.5 flex flex-wrap gap-1.5">
         {!done && <Button size="sm" variant="outline" className="h-7 text-xs gap-1 border-emerald-300 text-emerald-700 hover:bg-emerald-50" disabled={busy} onClick={() => act("complete")} data-testid={`agenda-complete-${item.id}`}><CheckCircle2 size={12} />Complete</Button>}
         {item.phone && <Button asChild size="sm" variant="outline" className="h-7 text-xs gap-1"><a href={`tel:${item.phone}`} data-testid={`agenda-call-${item.id}`}><Phone size={12} />Call</a></Button>}
-        {item.phone && <Button asChild size="sm" variant="outline" className="h-7 text-xs gap-1 border-green-300 text-green-700 hover:bg-green-50"><a href={`https://wa.me/91${item.phone}`} target="_blank" rel="noreferrer" data-testid={`agenda-whatsapp-${item.id}`}><MessageCircle size={12} />WhatsApp</a></Button>}
+        {item.phone && <Button asChild size="sm" variant="outline" className="h-7 text-xs gap-1 border-green-300 text-green-700 hover:bg-green-50"><a href={`https://wa.me/${waNumber}`} target="_blank" rel="noreferrer" data-testid={`agenda-whatsapp-${item.id}`}><MessageCircle size={12} />WhatsApp</a></Button>}
         {!done && <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => setMode(mode === "reschedule" ? null : "reschedule")} data-testid={`agenda-reschedule-${item.id}`}><CalendarClock size={12} />Reschedule</Button>}
         <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => setMode(mode === "remark" ? null : "remark")} data-testid={`agenda-remark-${item.id}`}><MessageSquarePlus size={12} />Remarks</Button>
         <Button size="sm" variant="ghost" className="h-7 text-xs gap-1 text-brand" onClick={view} data-testid={`agenda-view-${item.id}`}><ExternalLink size={12} />View</Button>

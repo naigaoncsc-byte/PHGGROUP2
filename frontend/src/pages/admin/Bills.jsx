@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -22,7 +22,7 @@ const fmt = (v) => `₹ ${(Number(v) || 0).toLocaleString("en-IN", { minimumFrac
 export default function Bills() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const canEdit = user && ["super_admin", "admin", "manager", "accountant"].includes(user.role);
+  const canEdit = user && ["super_admin", "admin", "senior_manager", "manager", "accountant"].includes(user.role);
   const [items, setItems] = useState([]);
   const [filters, setFilters] = useState({ customer: "", builder: "", project: "", flat: "", bill_no: "", date_from: "", date_to: "", payment_status: "all" });
   const [shareOpen, setShareOpen] = useState(false);
@@ -104,7 +104,6 @@ export default function Bills() {
 
   return (
     <div className="space-y-5">
-      <Toaster position="top-right" richColors />
       <div className="flex items-end justify-between flex-wrap gap-3">
         <div>
           <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1">Property Hub</div>

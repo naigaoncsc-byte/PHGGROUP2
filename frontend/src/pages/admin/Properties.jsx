@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
 import { Plus, Pencil, Trash2, Search, Star } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 import { SALE_RANGES, RENT_RANGES } from "@/components/listings/listingMeta";
 import { X } from "lucide-react";
@@ -92,7 +92,6 @@ export default function AdminProperties() {
 
   return (
     <div className="space-y-6">
-      <Toaster position="top-right" richColors />
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1">Inventory</div>

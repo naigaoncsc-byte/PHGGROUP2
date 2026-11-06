@@ -8,7 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ArrowLeft, Save, Globe, EyeOff, IndianRupee } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import { ListingPhotoUploader } from "@/components/listings/ListingPhotoUploader";
 import { LISTING_TYPES, FURNISHING, POSSESSION, EMPTY_LISTING, STATUS_META, CONFIG_SUGGESTIONS } from "@/components/listings/listingMeta";
 
@@ -62,7 +62,6 @@ export default function ListingForm() {
 
   return (
     <div className="space-y-5 max-w-5xl" data-testid="listing-form-page">
-      <Toaster richColors position="top-right" />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <Link to="/admin/listings" className="text-xs text-muted-foreground hover:text-brand inline-flex items-center gap-1" data-testid="listing-back-link"><ArrowLeft size={12} />Manage Properties</Link>

@@ -38,7 +38,7 @@ export default function AdminCalendar() {
   // Staff list (only visible to managers+)
   useEffect(() => {
     if (!user) return;
-    if (["super_admin", "admin", "manager", "hr", "accountant"].includes(user.role)) {
+    if (["super_admin", "admin", "senior_manager", "manager", "hr", "accountant"].includes(user.role)) {
       api.get("/staff/eligible-for-leads").then((r) => setStaffOptions(r.data.items || [])).catch(() => {});
     }
   }, [user]);
@@ -123,7 +123,7 @@ export default function AdminCalendar() {
           <p className="text-sm text-muted-foreground mt-1">Every lead follow-up on one glass. Click a date to see who&apos;s on the hook.</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          {["super_admin", "admin", "manager", "hr", "accountant"].includes(user.role) && (
+          {["super_admin", "admin", "senior_manager", "manager", "hr", "accountant"].includes(user.role) && (
             <Select value={assignedTo} onValueChange={setAssignedTo}>
               <SelectTrigger className="w-56" data-testid="cal-assignee-filter"><SelectValue placeholder="All staff" /></SelectTrigger>
               <SelectContent>

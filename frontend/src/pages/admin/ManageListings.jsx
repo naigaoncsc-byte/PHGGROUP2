@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { Plus, Search, Pencil, Globe, EyeOff, Archive, Trash2, ExternalLink, IndianRupee, Star, RotateCcw } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import { LISTING_TYPES, TYPE_LABEL, STATUS_META, FALLBACK_IMG } from "@/components/listings/listingMeta";
 import { ExportImportBar } from "@/components/ExportImportBar";
 
@@ -54,7 +54,6 @@ export default function ManageListings() {
 
   return (
     <div className="space-y-5" data-testid="manage-listings-page">
-      <Toaster richColors position="top-right" />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <div className="text-[10px] uppercase tracking-[0.32em] text-brand">Website inventory</div>

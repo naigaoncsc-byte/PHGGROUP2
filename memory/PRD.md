@@ -160,6 +160,14 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 - Logo: user-uploaded PNG saved to `frontend/public/brand/logo.png` (800×533) + `brand/icon.png` (favicon/apple-touch) and `backend/brand_logo.png` (`BRAND_LOGO_PATH`). Placed in public header + footer, admin sidebar, login page, browser tab icon, and Sale Bill PDF header (white logo badge beside navy header; subtitle now "Real Estate & Legal Consultancy").
 - Admin **Inventory → Properties** (`/admin/properties`, legacy collection) got the same filter row: Location select (distinct cities from `GET /properties` → `cities`), Configuration (bedrooms 0=1 RK, 1–3, 4+ → `?bedrooms=`), Sale/Rent/Lease, price/rent range (`min_price`/`max_price`), Clear + count. Verified via screenshot (12 → 3 → 1 → 0 → clear).
 
+### Nov 2026 (Daily Agenda login popup — Today / Tomorrow)
+- Backend (`server.py`, block "DAILY AGENDA POPUP" before router registration): `GET /api/daily-agenda?staff_id=` → `{today:{tasks,follow_ups,site_visits,pending,overdue}, tomorrow:{tasks,follow_ups,site_visits}, counts, is_admin, staff[], today_ist, tomorrow_ist}`. Unified item shape (`kind task|follow_up|site_visit`, customer_name, phone, description, property, assigned_to_name, date, time, status, bucket overdue|pending|in_progress|completed|missed, remarks, lead_id). Deduped by `kind:id`; IST. Admin roles (super_admin/admin/manager) see all + staff filter; others only own (tasks/follow-ups by assigned_to, site visits by assigned/created_by/lead assignee).
+- `POST /api/daily-agenda/{kind}/{id}/action` body `{action: complete|reschedule|remark, date, time, remarks}` → updates record, pushes `history`, logs lead timeline; follow-up reschedule also syncs `lead.follow_up_date`. Validates date/time (400), 404, 403 for non-owners.
+- Frontend: `components/agenda/{DailyAgendaPopup,AgendaItem,agendaMeta}.jsx`. Auto-opens once per login session (sessionStorage `agenda_seen_<uid>`, cleared on login/logout) and waits for the admin NoticePopup to finish (`notice-popup-done` event). Reopen via header icon (`agenda-open-btn` + badge) or Dashboard "Today's Agenda" button (`openDailyAgenda()` event). Polls every 30 s while open / 2 min in background. Quick actions: Complete, Call (tel:), WhatsApp (wa.me, phone normalised), Reschedule, Remarks, View. Empty state "No Tasks Scheduled". Mobile verified at 390 px.
+- Side change: single global sonner `<Toaster>` now lives in `AdminLayout`; per-page Toasters removed from all admin pages (Login keeps its own).
+- Tested: `/app/test_reports/iteration_24.json` (backend 10/10 + frontend flows); the 3 reported issues (missing toaster on dashboard, wa.me with +91, loose date validation) fixed and self-verified.
+
+
 ## Personas
 1. Super Admin — branches, users, permissions, backups
 2. Sales Executive — leads pipeline, assigned properties

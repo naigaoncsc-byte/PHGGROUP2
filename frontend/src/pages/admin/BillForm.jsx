@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -178,7 +178,6 @@ export default function BillForm() {
 
   return (
     <div className="space-y-5 max-w-5xl mx-auto">
-      <Toaster position="top-right" richColors />
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <Button variant="ghost" size="sm" onClick={() => navigate("/admin/bills")} className="mb-2 -ml-2" data-testid="back-btn"><ArrowLeft size={14} className="mr-1" />Bill History</Button>

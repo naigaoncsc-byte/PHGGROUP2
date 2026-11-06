@@ -1,0 +1,45 @@
+{
+  "summary": "Tested the Daily Task & Activity Reminder Popup end to end: backend GET /api/daily-agenda and the quick actions, plus the frontend popup on desktop (1920x800) and mobile (390x844) for super admin and sales exec. Backend: 10/10 core tests pass. Sections, IST date, counts, dedupe, overdue bucket, lead metadata, complete/reschedule/remark on all 3 kinds, 400/404 validation, RBAC scoping, 403 and the admin staff filter all work. 1 edge test fails: reschedule accepts an invalid date. Frontend: popup auto-opens after the notice is dismissed. Counts, tabs, staff filter (admin only), status chip colours, tel: link, complete/remark/reschedule, Continue to CRM, no reopen on F5, reopen from header and dashboard, View navigation + close, auto-open after logout/login, sales exec empty state with no filter, and mobile without overflow all work. Bugs: (1) success toasts never show on the Dashboard because there is no global <Toaster>; (2) the WhatsApp link breaks for phones stored with a +91 prefix.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/daily-agenda/{kind}/{id}/action (reschedule)", "issue": "Only a regex checks the date, so date='2026-13-45' and time='99:99' are accepted (200) and saved. Parse with date.fromisoformat and check the time is HH:MM; return 400 if invalid."},
+      {"endpoint": "POST /api/daily-agenda/site_visit/{id}/action", "issue": "Code review: the agenda shows a site visit to the staff member assigned to the lead (lead.assigned_to), but the action RBAC only checks d.assigned_to and d.created_by. Site visits have no assigned_to field, so the lead owner sees the visit but gets 403 on Complete/Reschedule/Remark when an admin created it. Not reproduced at runtime: the TEST_sales_tasks user has no assigned leads, so that test was skipped. Also, team_leader can act on ANY item, with no team check."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "AgendaItem toasts", "issue": "toast.success('Marked as completed'/'Rescheduled'/'Remark added') never shows on /admin (Dashboard), which is where the popup auto-opens. Dashboard.jsx and AdminLayout have no <Toaster>; each page mounts its own. The actions do work (data updates), but the user gets no feedback. Fix: mount one global <Toaster richColors position='top-right'/> in AdminLayout (or App) and remove the per-page Toasters, so toasts don't show twice.", "selector": "[data-testid^=agenda-complete-], [data-testid^=agenda-remark-save-], [data-testid^=agenda-reschedule-save-]", "priority": "HIGH"},
+      {"component": "AgendaItem WhatsApp link", "issue": "The href is built as `https://wa.me/91${item.phone}`. For phones stored as '+919000000021' this gives 'https://wa.me/91+919000000021', which is invalid. Seen on a TEST FU Lead follow-up. Fix: strip non-digits and the 91 country code first, e.g. const d=phone.replace(/\\D/g,''); wa.me/${d.length===10?'91'+d:d}.", "selector": "[data-testid^=agenda-whatsapp-]", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [
+      {"flow": "Header agenda badge vs staff filter", "issue": "onCount is called with the counts for the current filter. After an admin filters to one staff member (e.g. Manish Sharma), the header badge changes from 21 to 1 and stays that way until the next poll or route change.", "affected_selectors": ["[data-testid=agenda-badge]"]},
+      {"flow": "Polling / fetch frequency", "issue": "About 18 GET /api/daily-agenda calls in one short admin session. load() runs on every pathname change, and the `onCount` prop is an inline arrow in AdminLayout, so load's useCallback deps change on every AdminLayout render. Each render refetches and restarts the interval. Wrap onCount in useCallback, or keep it in a ref.", "affected_selectors": []}
+    ],
+    "design_issues": [
+      {"screen": "Agenda popup mobile 390x844", "issues": ["The dark header (stats grid 3+2 plus staff filter) takes about 40% of the height, leaving only about 384px for the list. Consider a compact horizontal stat row on mobile.", "The refresh button shows a visible focus ring/border when the dialog opens (auto-focus lands on it)."]},
+      {"screen": "Agenda popup", "issues": ["The 'Today' count (e.g. 20) includes 14 overdue + 3 pending items, while the Today tab label suggests only items due today. Consider clearer labels."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_daily_agenda.py", "/app/backend/tests/test_daily_agenda_edge.py", "/app/backend/tests/agenda_ui_seed.py", "/app/test_reports/pytest/pytest_daily_agenda.xml"],
+  "action_items": [
+    "Mount a single global sonner <Toaster> in AdminLayout/App so the agenda quick-action toasts show on the Dashboard and every other page; remove the duplicate per-page Toasters.",
+    "Normalize the phone number before building the wa.me link (strip non-digits and a +91/91 prefix).",
+    "Validate the reschedule date/time properly (date.fromisoformat, HH:MM regex) and return 400 when invalid.",
+    "Let the lead's assigned staff act on site visits in daily_agenda_action (also check lead.assigned_to), and limit team_leader to their own team.",
+    "Keep the header badge on the user's unfiltered total (don't call onCount for staff-filtered loads), and memoize onCount to stop extra refetches."
+  ],
+  "critical_code_review_comments": [
+    "server.py has 8200+ lines; the agenda block should move to its own router module.",
+    "daily_agenda pulls ALL open tasks (status in TASK_OPEN_STATUSES) with a 2000 limit. Admins with many tasks will get truncated results silently, and the payload grows without bound. Consider capping the pending section, or paginating.",
+    "In daily_agenda_action, the follow-up reschedule calls ObjectId(lead_id) without try/except; a malformed lead_id gives a 500.",
+    "window.__noticeDone is never reset on logout, so after a second login in the same tab the agenda may open before the notice popup (the two dialogs can stack). It worked in testing because the notice was shown and dismissed first."
+  ],
+  "updated_files": ["/app/backend/tests/test_daily_agenda.py", "/app/backend/tests/test_daily_agenda_edge.py", "/app/backend/tests/agenda_ui_seed.py"],
+  "success_rate": {"backend": "92% (11/12; 1 skipped)", "frontend": "88% (all flows work; toast feedback and WhatsApp link broken for +91 phones)"},
+  "seed_data_creation": "All TEST_ tasks, follow-ups and site visits were created and then deleted by id (verified 0 left). Side effect on existing data: the follow-up reschedule test updated lead 6ab8b16ca6ab3f931df7db28 (name 'T', phone 9876543210). Its follow_up_date is now 2026-11-06 and agenda timeline entries were added. This is intended behaviour of the feature, but it touched an existing lead.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run the tests with: cd /app/backend && REACT_APP_BACKEND_URL=... pytest tests/test_daily_agenda.py tests/test_daily_agenda_edge.py -n 0. The server IST date is 2026-11-06; compute 'today' from today_ist. For UI tests, seed data with tests/agenda_ui_seed.py seed (writes /tmp/agenda_ui_ids.json) and remove it with 'cleanup'. Super admin login shows notice-popup first; dismiss it with notice-dismiss. TEST_sales_tasks has no assigned leads or items, so the agenda is empty for that user.",
+  "test_credentials": "From /app/memory/test_credentials.md: admin@propertyhubs.com / PhG@2026#Launch!7Q; TEST_sales_tasks@propertyhubs.com / TestPass@2026#"
+}

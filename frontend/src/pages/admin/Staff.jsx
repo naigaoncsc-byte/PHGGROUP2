@@ -6,17 +6,17 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Plus, Pencil, Trash2, ShieldAlert } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 import { ExportImportBar } from "@/components/ExportImportBar";
 
 const EMPTY = { name: "", email: "", phone: "", role: "sales_executive", designation: "", department: "", branch: "", salary: 0, status: "active" };
-const ROLES = ["super_admin", "admin", "manager", "team_leader", "sales_executive", "telecaller", "reception", "hr", "accountant", "legal", "document_executive"];
+const ROLES = ["super_admin", "admin", "senior_manager", "manager", "team_leader", "sales_executive", "telecaller", "reception", "hr", "accountant", "legal", "document_executive"];
 
 export default function AdminStaff() {
   const { user } = useAuth();
-  const canAccess = user && ["super_admin", "admin", "manager", "hr"].includes(user.role);
+  const canAccess = user && ["super_admin", "admin", "senior_manager", "manager", "hr"].includes(user.role);
   const [items, setItems] = useState([]);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -58,7 +58,6 @@ export default function AdminStaff() {
 
   return (
     <div className="space-y-6">
-      <Toaster position="top-right" richColors />
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div><div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1">People</div><h1 className="font-display text-4xl leading-tight">Staff</h1></div>
         <Button onClick={() => { setEditing(null); setForm(EMPTY); setOpen(true); }} className="bg-brand text-white hover:bg-brand-600" data-testid="add-staff-btn"><Plus size={14} className="mr-1" />Add staff</Button>

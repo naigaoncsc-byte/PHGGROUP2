@@ -40,9 +40,10 @@ export function DailyAgendaPopup({ user, onCount }) {
     if (!user || user === false) return;
     setLoading(true);
     try {
-      const { data: d } = await api.get("/daily-agenda", { params: sid && sid !== "all" ? { staff_id: sid } : {} });
+      const filtered = sid && sid !== "all";
+      const { data: d } = await api.get("/daily-agenda", { params: filtered ? { staff_id: sid } : {} });
       setData(d);
-      onCount?.(d.counts);
+      if (!filtered) onCount?.(d.counts);
     } catch { /* keep last */ } finally { setLoading(false); }
   }, [user, staff, onCount]);
 

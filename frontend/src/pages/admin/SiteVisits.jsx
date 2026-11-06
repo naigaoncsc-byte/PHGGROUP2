@@ -4,7 +4,7 @@ import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { MapPin, CheckCircle2, Trash2, CalendarClock, ExternalLink, Home } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import { ExportImportBar } from "@/components/ExportImportBar";
 
 const SCOPES = ["scheduled", "completed", "cancelled", "all"];
@@ -33,7 +33,6 @@ export default function AdminSiteVisits() {
 
   return (
     <div className="space-y-6">
-      <Toaster richColors position="top-right" />
       <div>
         <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1 flex items-center gap-2"><Home size={12} />CRM</div>
         <h1 className="font-display text-4xl leading-tight">Site Visits</h1>

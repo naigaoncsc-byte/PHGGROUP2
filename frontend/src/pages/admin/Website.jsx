@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Globe, MapPin, Home, Sparkles, FileText, Layout } from "lucide-react";
-import { Toaster } from "sonner";
+
 import Branches from "./website/Branches";
 import Flats from "./website/Flats";
 import Services from "./website/Services";
@@ -21,11 +21,10 @@ const TABS = [
 export default function Website() {
   const { user } = useAuth();
   const [tab, setTab] = useState("site");
-  const canEdit = user && ["super_admin", "admin", "manager"].includes(user.role);
+  const canEdit = user && ["super_admin", "admin", "senior_manager", "manager"].includes(user.role);
 
   return (
     <div className="space-y-6" data-testid="website-admin-page">
-      <Toaster position="top-right" richColors />
       <div>
         <div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1 flex items-center gap-2">
           <Globe size={12} /> Website

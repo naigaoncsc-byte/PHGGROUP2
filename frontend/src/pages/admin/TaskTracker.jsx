@@ -3,7 +3,7 @@ import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Plus, ListChecks, AlertTriangle, CalendarClock, CheckCircle2, FileSpreadsheet, CalendarDays } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import { BACKEND_URL } from "@/lib/api";
 import { TaskFormDialog } from "@/components/tasks/TaskFormDialog";
 import { TaskHistoryDialog } from "@/components/tasks/TaskHistoryDialog";
@@ -82,7 +82,6 @@ export default function TaskTracker() {
 
   return (
     <div className="space-y-5" data-testid="task-tracker-page">
-      <Toaster richColors position="top-right" />
       <div className="grid md:grid-cols-[1fr_auto] gap-4 items-stretch">
         <div className="rounded-xl bg-[#C9C4E6] text-slate-800 px-6 py-5 flex items-center justify-between gap-4 border border-[#B5AFDD]">
           <div>

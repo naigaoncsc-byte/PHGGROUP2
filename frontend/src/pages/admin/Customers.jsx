@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Plus, Pencil, Trash2, Upload, PhoneCall } from "lucide-react";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import CustomerImportDialog from "@/components/CustomerImportDialog";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 import CallHistoryDialog from "@/components/CallHistoryDialog";
@@ -53,7 +53,6 @@ export default function AdminCustomers() {
 
   return (
     <div className="space-y-6">
-      <Toaster position="top-right" richColors />
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div><div className="text-[10px] uppercase tracking-[0.28em] text-brand mb-1">CRM</div><h1 className="font-display text-4xl leading-tight">Customers</h1></div>
         <div className="flex gap-2 flex-wrap">
