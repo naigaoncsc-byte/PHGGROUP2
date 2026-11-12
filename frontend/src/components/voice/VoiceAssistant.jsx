@@ -10,8 +10,8 @@ const newSid = () => `vs-${Date.now()}-${Math.random().toString(36).slice(2, 8)}
 const leadIdFrom = (path) => (path.match(/\/admin\/leads\/([a-f0-9]{24})/i) || [])[1] || null;
 
 const ToolChip = ({ name, status }) => (
-  <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${status === "error" ? "bg-red-50 text-red-700" : status === "done" ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`} data-testid={`voice-tool-${name}`}>
-    {status === "running" ? <Loader2 size={10} className="animate-spin" /> : status === "error" ? <Ban size={10} /> : <Check size={10} />}{name.replace(/_/g, " ")}
+  <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${status === "error" ? "bg-red-50 text-red-700" : status === "done" ? "bg-emerald-50 text-emerald-700" : status === "pending" ? "bg-sky-50 text-sky-700" : "bg-amber-50 text-amber-700"}`} data-testid={`voice-tool-${name}`}>
+    {status === "running" ? <Loader2 size={10} className="animate-spin" /> : status === "error" ? <Ban size={10} /> : <Check size={10} />}{name.replace(/_/g, " ")}{status === "pending" ? " · awaiting confirm" : ""}
   </span>
 );
 

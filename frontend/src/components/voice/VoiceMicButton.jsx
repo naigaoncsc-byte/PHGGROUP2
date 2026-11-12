@@ -27,7 +27,6 @@ export function VoiceMicButton() {
   if (!perm?.voice_access) return null;
   return (
     <>
-      <div className="h-16 md:hidden" aria-hidden="true" />
       {!open && (
         <button type="button" onClick={() => setOpen(true)} className="fixed bottom-5 right-5 z-[90] h-14 w-14 rounded-full bg-brand text-white shadow-xl grid place-items-center hover:scale-105 transition-transform" title="AI Voice Work Agent" data-testid="voice-mic-btn"><Mic size={22} /></button>
       )}

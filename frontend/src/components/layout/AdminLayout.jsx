@@ -158,7 +158,7 @@ export default function AdminLayout() {
             </div>
           </div>
         </header>
-        <main className="p-4 md:p-6 lg:p-10 flex-1 min-w-0">
+        <main className="p-4 md:p-6 lg:p-10 pb-24 md:pb-24 flex-1 min-w-0">
           <Toaster position="top-right" richColors />
           <LocationGuard />
           <VoiceMicButton />

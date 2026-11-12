@@ -1,3 +1,7 @@
+"""Retired: iteration 29 asserted the legacy 10-command model and POST /voice/command, replaced in iteration 30 by 16 module permissions and /voice/agent/chat (see test_iteration30_voice_agent.py)."""
+import pytest
+pytestmark = pytest.mark.skip(reason="superseded by test_iteration30_voice_agent.py")
+
 # Iteration 29: AI Voice Agent permissions (admin controlled) + iteration_28 fixes (template placeholders, purge comm_logs)
 import os
 import random

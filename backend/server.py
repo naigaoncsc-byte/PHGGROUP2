@@ -9350,6 +9350,10 @@ class VoiceChatIn(BaseModel):
     context: Optional[dict] = None
 
 
+class VoiceResetIn(BaseModel):
+    session_id: str
+
+
 class _VoiceCtx:
     """Forwards the caller's own cookie/bearer to the internal API so every action runs as that employee."""
 
@@ -10014,6 +10018,8 @@ async def _voice_dispatch(ctx: _VoiceCtx, name: str, args: dict, session: dict) 
         pend = session.get("pending")
         if not pend:
             return {"error": "There is no pending action to confirm."}
+        if pend.get("turn") == session.get("_turn"):
+            return {"error": "The user has not confirmed yet. Read back the summary and wait for their yes/no in their next message."}
         spec = VOICE_TOOLS[pend["tool"]]
         if not await _voice_allowed(ctx.user, spec["module"]):
             session["pending"] = None
@@ -10032,7 +10038,7 @@ async def _voice_dispatch(ctx: _VoiceCtx, name: str, args: dict, session: dict) 
         res = await spec["fn"](ctx, args, dry_run=True)
         if _is_err(res):
             return res
-        session["pending"] = {"tool": name, "args": args, "summary": res}
+        session["pending"] = {"tool": name, "args": args, "summary": res, "turn": session.get("_turn")}
         return {"needs_confirmation": True, "summary": res, "instruction": "Read this summary back to the user in their language and ask them to say yes to confirm or no to cancel. Do nothing else now."}
     return await spec["fn"](ctx, args)
 
@@ -10047,7 +10053,7 @@ def _voice_tools_for(perms: dict) -> list:
 def _voice_system_prompt(user: dict, perms: dict, session: dict, context: dict) -> str:
     now = _ist_now()
     allowed = [VOICE_COMMAND_LABEL[m] for m in VOICE_COMMANDS if perms.get(m)]
-    hist = "\n".join(f"{m['role'].upper()}: {m['content'][:400]}" for m in (session.get("messages") or [])[-16:])
+    hist = "\n".join(f"{m['role'].upper()}: {m['content'][:900]}" for m in (session.get("messages") or [])[-16:])
     pend = session.get("pending")
     pending_line = ("PENDING ACTION awaiting the user's yes/no: " + pend["summary"]) if pend else ""
     ctx_lines = []
@@ -10074,6 +10080,7 @@ async def _voice_stream(request: Request, user: dict, p: VoiceChatIn):
         return
     session = await db.voice_sessions.find_one({"session_id": p.session_id, "user_id": user["id"]}) or {"session_id": p.session_id, "user_id": user["id"], "messages": [], "pending": None, "created_at": now_iso()}
     context = p.context or {}
+    session["_turn"] = str(ObjectId())
     ctx = _VoiceCtx(request, {**user, "_ctx_lead_id": context.get("lead_id")})
     text = p.text.strip()[:2000]
     chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"voice-{p.session_id}-{int(_ist_now().timestamp())}", system_message=_voice_system_prompt(user, perms, session, context)).with_model(*VOICE_MODEL).with_tools(_voice_tools_for(perms), tool_choice="auto")
@@ -10102,7 +10109,8 @@ async def _voice_stream(request: Request, user: dict, p: VoiceChatIn):
                 except Exception as e:  # noqa: BLE001
                     res = {"error": f"Action failed: {str(e)[:200]}"}
                 tool_log.append({"tool": tc.name, "args": args, "ok": not _is_err(res), "result": json.dumps(res, default=str)[:600]})
-                yield f"data: {json.dumps({'t': 'tool', 'name': tc.name, 'status': 'error' if _is_err(res) else 'done'})}\n\n"
+                st = "error" if _is_err(res) else ("pending" if isinstance(res, dict) and res.get("needs_confirmation") else "done")
+                yield f"data: {json.dumps({'t': 'tool', 'name': tc.name, 'status': st})}\n\n"
                 chat.add_tool_result(tc.id, json.dumps(res, default=str))
             user_msg = None
     except Exception as e:  # noqa: BLE001
@@ -10110,9 +10118,9 @@ async def _voice_stream(request: Request, user: dict, p: VoiceChatIn):
         yield f"data: {json.dumps({'t': 'error', 'message': f'Voice agent error: {str(e)[:200]}'})}\n\n"
     reply = "".join(reply_parts).strip()
     msgs = (session.get("messages") or []) + [{"role": "user", "content": text, "at": now_iso()}, {"role": "assistant", "content": reply, "at": now_iso()}]
-    await db.voice_sessions.update_one({"session_id": p.session_id, "user_id": user["id"]}, {"$set": {"messages": msgs[-40:], "pending": session.get("pending"), "updated_at": now_iso(), "created_at": session.get("created_at")}}, upsert=True)
+    await db.voice_sessions.update_one({"session_id": p.session_id, "user_id": user["id"]}, {"$set": {"messages": msgs[-40:], "pending": session.get("pending"), "last_turn": session.get("_turn"), "updated_at": now_iso(), "created_at": session.get("created_at")}}, upsert=True)
     await db.voice_command_log.insert_one({"user_id": user["id"], "user_name": user.get("name", ""), "role": user.get("role"), "session_id": p.session_id, "text": text, "lang": p.lang, "reply": reply[:1000], "tools": tool_log,
-                                           "actions_executed": [t["tool"] for t in tool_log if t["ok"] and t["tool"] not in ("confirm_pending_action", "cancel_pending_action") or t["tool"] == "confirm_pending_action"],
+                                           "actions_executed": [t["tool"] for t in tool_log if t["ok"] and t["tool"] != "cancel_pending_action" and not (t["result"].startswith('{"needs_confirmation"'))],
                                            "status": "ok" if all(t["ok"] for t in tool_log) else "partial", "at": now_iso(), "date_ist": _ist_now().date().isoformat()})
     yield f"data: {json.dumps({'t': 'done', 'reply': reply, 'pending': session.get('pending'), 'effects': ctx.effects})}\n\n"
 
@@ -10124,8 +10132,8 @@ async def voice_agent_chat(p: VoiceChatIn, request: Request, user: dict = Depend
 
 
 @api.post("/voice/agent/reset")
-async def voice_agent_reset(p: dict, user: dict = Depends(get_current_user)):
-    await db.voice_sessions.delete_one({"session_id": str(p.get("session_id", "")), "user_id": user["id"]})
+async def voice_agent_reset(p: VoiceResetIn, user: dict = Depends(get_current_user)):
+    await db.voice_sessions.delete_one({"session_id": p.session_id, "user_id": user["id"]})
     return {"ok": True}
 
 

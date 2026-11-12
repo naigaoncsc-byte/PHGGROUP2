@@ -221,7 +221,21 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 - UI: /admin/voice-permissions (nav "Voice Agent Access"): per-employee switch + command ticks, multi-select bulk bar, Enable all / Disable all, history dialog, search. Floating mic (components/voice/VoiceMicButton.jsx) shows only while voice_access is true; polls /voice/me every 30s → disappears with toast when admin disables. Panel lists permitted commands and verifies permission via /voice/command (actual speech/AI agent NOT built yet — permission layer only).
 
 ## Backlog
-- P1: Real AI Voice Agent (speech-to-text + command execution) on top of the permission layer (needs LLM/STT choice).
 - P1: Authorized WhatsApp Business / telephony provider for verified call duration & delivery receipts.
 - P2: server.py modular router refactor (user previously declined; needs approval).
 - P2: Chat preview uses sender first name only (ambiguous for same first names).
+
+
+## 2026-06 — FULL CRM AI VOICE WORK AGENT (DONE, iteration_30: 15/15 backend, all UI flows pass)
+- Model: OpenAI gpt-5.4 via EMERGENT_LLM_KEY (emergentintegrations LlmChat, streaming + tool calling). STT/TTS: browser Web Speech API (hi-IN / en-IN / auto), typed fallback, continuous mode toggle.
+- Backend block "AI VOICE WORK AGENT" in server.py: 45 @vtool tools across 16 modules (leads, customers, followups, communications, properties, site_visits, deals, payments, attendance, employees, tasks, goals, reports, documents, notifications, admin_settings). Every tool calls the existing /api endpoints over HTTP (VOICE_INTERNAL_API in backend/.env) forwarding the caller's own cookie → identical RBAC, session and identity; no duplicate business logic.
+- Sensitive tools (create lead/customer/listing, assign/delete lead, send WhatsApp/SMS, record payment, mark attendance, leave, set goal, employee update, notice, voice access) run dry-run → pending confirmation stored in voice_sessions; confirm_pending_action only allowed in a LATER user turn (server guard); cancel_pending_action clears. Ambiguous lead/staff matches → short list, agent asks.
+- Endpoints: POST /voice/agent/chat (SSE: delta | tool running/pending/done/error | done{reply,pending,effects[navigate|launch]} | error), POST /voice/agent/reset, GET /voice/logs (admin). Collections voice_sessions (transcript + pending), voice_command_log (text, tools, reply, actions_executed, IST date).
+- Permissions now module-based (VOICE_COMMANDS = 16 modules; legacy 10 keys auto-migrated at startup). Admin page shows module columns + "Command logs" dialog.
+- Frontend: components/voice/VoiceAssistant.jsx (panel, SSE reader, Confirm/Cancel buttons, launch buttons for tel:/wa.me, auto-navigate), useVoiceIO.js, VoiceMicButton.jsx gate (30 s poll). main has pb-24 so the mic never covers actions.
+
+## Backlog (updated)
+- P1: Authorized WhatsApp Business / telephony provider for verified call duration & delivery receipts.
+- P2: Move voice agent (and later other blocks) out of server.py into modules — needs user approval (server.py ≈ 10.2k lines).
+- P2: Location Tracking date filter → shadcn calendar; chat preview first-name ambiguity.
+- P2: OpenAI Whisper/TTS option for noisy sites / consistent voice (user chose browser defaults).
