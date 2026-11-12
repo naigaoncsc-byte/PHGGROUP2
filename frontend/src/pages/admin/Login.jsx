@@ -4,8 +4,9 @@ import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { LockKeyhole } from "lucide-react";
+import { LockKeyhole, MapPinOff, MapPin, RefreshCw, ShieldAlert } from "lucide-react";
 import { toast, Toaster } from "sonner";
+import { getGpsFix, gpsErrorMessage, deviceLabel, GPS_MSG } from "@/lib/geo";
 
 export default function AdminLogin() {
   const { login, user } = useAuth();
@@ -13,6 +14,9 @@ export default function AdminLogin() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const [gpsError, setGpsError] = useState("");
+  const [stage, setStage] = useState("");          // "" | "gps" | "auth"
+  const [terminated] = useState(() => sessionStorage.getItem("logout_reason") || "");
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -22,10 +26,22 @@ export default function AdminLogin() {
   }, [user, navigate]);
 
   const submit = async (e) => {
-    e.preventDefault(); setBusy(true);
-    const r = await login(email, password);
-    setBusy(false);
-    if (r.ok) { toast.success("Signed in"); navigate("/admin"); }
+    e?.preventDefault();
+    if (!email || !password) return;
+    setBusy(true); setGpsError(""); setStage("gps");
+    let fix;
+    try {
+      fix = await getGpsFix();
+    } catch (err) {
+      setBusy(false); setStage("");
+      setGpsError(gpsErrorMessage(err));
+      return;
+    }
+    setStage("auth");
+    const r = await login(email, password, fix, deviceLabel());
+    setBusy(false); setStage("");
+    if (r.ok) { sessionStorage.removeItem("logout_reason"); toast.success("Signed in · location verified"); navigate("/admin"); }
+    else if (r.status === 428) setGpsError(GPS_MSG);
     else toast.error(r.error || "Invalid credentials");
   };
 
@@ -54,7 +70,17 @@ export default function AdminLogin() {
           <div className="font-display text-4xl leading-tight">Welcome back.</div>
           <p className="text-muted-foreground mt-2">Sign in to your Property Hub workspace.</p>
 
-          <form onSubmit={submit} className="mt-8 space-y-4" data-testid="login-form">
+          {terminated && (
+            <div className="mt-6 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 p-3 text-sm flex gap-2" data-testid="login-terminated-banner"><ShieldAlert size={16} className="shrink-0 mt-0.5" /><span>{terminated}</span></div>
+          )}
+          <div className="mt-6 flex items-center gap-2 text-xs text-muted-foreground" data-testid="login-gps-note"><MapPin size={13} className="text-brand" />GPS location is verified on every sign-in (desktop &amp; mobile).</div>
+          {gpsError && (
+            <div className="mt-4 rounded-lg border border-red-300 bg-red-50 p-4" data-testid="login-gps-blocked">
+              <div className="flex items-start gap-2 text-red-800"><MapPinOff size={18} className="shrink-0 mt-0.5" /><div><div className="font-semibold text-sm">{GPS_MSG}</div><div className="text-xs mt-1 text-red-700">{gpsError !== GPS_MSG ? gpsError : "Allow location access when the browser asks, make sure device GPS is ON, then retry."}</div></div></div>
+              <Button type="button" onClick={submit} disabled={busy} className="mt-3 bg-red-700 hover:bg-red-800 text-white h-9" data-testid="login-retry-location"><RefreshCw size={14} className={`mr-1.5 ${busy ? "animate-spin" : ""}`} />Retry Location</Button>
+            </div>
+          )}
+          <form onSubmit={submit} className="mt-4 space-y-4" data-testid="login-form">
             <div>
               <Label>Email address</Label>
               <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@propertyhubs.com" autoComplete="email" data-testid="login-email" />
@@ -63,7 +89,7 @@ export default function AdminLogin() {
               <Label>Password</Label>
               <Input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" autoComplete="current-password" data-testid="login-password" />
             </div>
-            <Button type="submit" disabled={busy} className="w-full bg-brand text-white hover:bg-brand-600 h-11" data-testid="login-submit">{busy ? "Signing in…" : "Sign in to workspace"}</Button>
+            <Button type="submit" disabled={busy} className="w-full bg-brand text-white hover:bg-brand-600 h-11" data-testid="login-submit">{stage === "gps" ? "Verifying GPS location…" : stage === "auth" ? "Signing in…" : "Sign in to workspace"}</Button>
           </form>
 
           {showDemo && (

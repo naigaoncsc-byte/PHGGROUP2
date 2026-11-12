@@ -18,10 +18,11 @@ export function AuthProvider({ children }) {
 
   useEffect(() => { fetchMe(); }, [fetchMe]);
 
-  const login = async (email, password) => {
+  const login = async (email, password, location = null, device = "") => {
     setError("");
     try {
-      const { data } = await api.post("/auth/login", { email, password });
+      const { data } = await api.post("/auth/login", { email, password, location, device });
+      sessionStorage.removeItem("logout_reason");
       sessionStorage.removeItem(`agenda_seen_${data.id}`);
       window.__noticeDone = false;
       setUser(data);
@@ -29,12 +30,12 @@ export function AuthProvider({ children }) {
     } catch (e) {
       const msg = formatApiError(e.response?.data?.detail) || e.message;
       setError(msg);
-      return { ok: false, error: msg };
+      return { ok: false, error: msg, status: e.response?.status };
     }
   };
 
-  const logout = async () => {
-    try { await api.post("/auth/logout"); } catch { /* ignore */ }
+  const logout = async (reason = "logout") => {
+    try { await api.post("/auth/logout", null, { params: { reason } }); } catch { /* ignore */ }
     if (user?.id) sessionStorage.removeItem(`agenda_seen_${user.id}`);
     setUser(false);
   };

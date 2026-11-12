@@ -14,6 +14,13 @@ api.interceptors.response.use(
   (err) => {
     const d = err?.response?.data;
     if (d && Array.isArray(d.detail)) d.detail = d.detail.map((e) => (e?.msg || "").replace(/^Value error, /, "")).filter(Boolean).join(" ");
+    // Single-device rule: this session was replaced/ended on the server → send the device back to login with the reason
+    const detail = typeof d?.detail === "string" ? d.detail : "";
+    const path = window.location.pathname;
+    if (err?.response?.status === 401 && path.startsWith("/admin") && !path.startsWith("/admin/login") && /another device|session has ended|Session expired/i.test(detail)) {
+      sessionStorage.setItem("logout_reason", detail);
+      window.location.assign("/admin/login");
+    }
     return Promise.reject(err);
   }
 );

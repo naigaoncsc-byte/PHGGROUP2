@@ -6,7 +6,7 @@ PW = "TestPass@2026#"
 
 def login(email, pw):
     s = requests.Session()
-    r = s.post(f"{API}/auth/login", json={"email": email, "password": pw})
+    r = s.post(f"{API}/auth/login", json={"email": email, "password": pw, "location": {"lat": 19.391, "lng": 72.8397, "accuracy": 20, "address": "Test GPS"}})
     assert r.status_code == 200, (email, r.text)
     return s, r.json()
 

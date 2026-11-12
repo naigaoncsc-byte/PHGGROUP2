@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
-import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, MessageSquare, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home, Database, Target } from "lucide-react";
+import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, MessageSquare, MapPinned, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home, Database, Target } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import NoticePopup from "@/components/NoticePopup";
@@ -9,6 +9,7 @@ import { Toaster } from "sonner";
 import { ReminderBell } from "@/components/followups/ReminderBell";
 import { DailyAgendaPopup } from "@/components/agenda/DailyAgendaPopup";
 import { ChatBadge } from "@/components/chat/ChatBadge";
+import { LocationGuard } from "@/components/location/LocationGuard";
 import { openDailyAgenda } from "@/components/agenda/agendaMeta";
 
 const baseNav = [
@@ -48,6 +49,9 @@ export default function AdminLayout() {
 
   const nav = (() => {
     let items = [...baseNav];
+    if (["super_admin", "admin", "senior_manager", "manager", "team_leader"].includes(user?.role)) {
+      items.splice(items.length - 1, 0, { to: "/admin/locations", label: "Location Tracking", icon: MapPinned });
+    }
     // Users management: Super Admin + Admin
     if (user?.role === "super_admin" || user?.role === "admin") {
       items.splice(items.length - 1, 0, { to: "/admin/users", label: "Users", icon: ShieldCheck });
@@ -153,6 +157,7 @@ export default function AdminLayout() {
         </header>
         <main className="p-4 md:p-6 lg:p-10 flex-1 min-w-0">
           <Toaster position="top-right" richColors />
+          <LocationGuard />
           <NoticePopup />
           <DailyAgendaPopup user={user} onCount={onAgendaCount} />
           <Outlet />

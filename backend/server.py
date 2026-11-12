@@ -11,6 +11,7 @@ from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from typing import List, Optional, Annotated, Literal
 import re
+import httpx
 
 import bcrypt
 import jwt
@@ -21,7 +22,7 @@ import io
 import json
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
-from pydantic import BaseModel, Field, EmailStr, BeforeValidator, ConfigDict
+from pydantic import BaseModel, Field, EmailStr, BeforeValidator, ConfigDict, field_validator
 
 from pdf_legal import generate_agreement_pdf
 
@@ -90,20 +91,37 @@ def verify_password(pw: str, hashed: str) -> bool:
         return False
 
 
-def create_access_token(uid: str, email: str, role: str) -> str:
+def create_access_token(uid: str, email: str, role: str, sid: str = "") -> str:
     payload = {
-        "sub": uid, "email": email, "role": role, "type": "access",
+        "sub": uid, "email": email, "role": role, "type": "access", "sid": sid,
         "exp": datetime.now(timezone.utc) + timedelta(hours=8),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
 
 
-def create_refresh_token(uid: str) -> str:
+def create_refresh_token(uid: str, sid: str = "") -> str:
     payload = {
-        "sub": uid, "type": "refresh",
+        "sub": uid, "type": "refresh", "sid": sid,
         "exp": datetime.now(timezone.utc) + timedelta(days=7),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
+
+
+SESSION_REPLACED_MSG = "Your account has been logged in on another device. Your previous session has been terminated."
+GPS_REQUIRED_MSG = "GPS Location Permission is Mandatory. Please Enable Location Access to Continue."
+
+
+async def _require_active_session(sid: str) -> dict:
+    """Single-device rule: the JWT's session id must still be the active one in MongoDB."""
+    if not sid:
+        raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
+    sess = await db.auth_sessions.find_one({"sid": sid})
+    if not sess:
+        raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
+    if not sess.get("active"):
+        reason = sess.get("ended_reason", "")
+        raise HTTPException(status_code=401, detail=SESSION_REPLACED_MSG if reason == "replaced" else "Your session has ended. Please sign in again.")
+    return sess
 
 
 def set_auth_cookies(response: Response, access: str, refresh: str):
@@ -123,12 +141,15 @@ async def get_current_user(request: Request) -> dict:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
         if payload.get("type") != "access":
             raise HTTPException(status_code=401, detail="Invalid token type")
+        sess = await _require_active_session(payload.get("sid", ""))
         user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
         if not user:
             raise HTTPException(status_code=401, detail="User not found")
         user["id"] = str(user["_id"])
         user.pop("_id", None)
         user.pop("password_hash", None)
+        user["sid"] = sess["sid"]
+        request.state.sid = sess["sid"]
         return user
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expired")
@@ -178,9 +199,85 @@ class RegisterIn(BaseModel):
     branch: Optional[str] = None
 
 
+class GeoPoint(BaseModel):
+    lat: float
+    lng: float
+    accuracy: Optional[float] = None
+    address: Optional[str] = ""
+
+    @field_validator("lat")
+    @classmethod
+    def _lat(cls, v):
+        if not (-90 <= v <= 90):
+            raise ValueError("Invalid latitude")
+        return v
+
+    @field_validator("lng")
+    @classmethod
+    def _lng(cls, v):
+        if not (-180 <= v <= 180):
+            raise ValueError("Invalid longitude")
+        return v
+
+
 class LoginIn(BaseModel):
     email: EmailStr
     password: str
+    location: Optional[GeoPoint] = None   # mandatory GPS fix captured by the browser
+    device: Optional[str] = ""
+
+
+async def _reverse_geocode(lat: float, lng: float) -> str:
+    """Best-effort address via OpenStreetMap Nominatim, cached by ~100 m grid."""
+    key = f"{round(lat, 3)},{round(lng, 3)}"
+    cached = await db.geocode_cache.find_one({"_id": key})
+    if cached:
+        return cached.get("address", "")
+    address = ""
+    try:
+        async with httpx.AsyncClient(timeout=5) as client:
+            r = await client.get("https://nominatim.openstreetmap.org/reverse", params={"lat": lat, "lon": lng, "format": "jsonv2", "zoom": 17},
+                                 headers={"User-Agent": "PropertyHubGroup-CRM/1.0 (location tracking)"})
+            if r.status_code == 200:
+                address = r.json().get("display_name", "") or ""
+    except Exception as e:
+        logger.warning(f"Reverse geocode failed: {e}")
+    if address:
+        await db.geocode_cache.update_one({"_id": key}, {"$set": {"address": address, "at": now_iso()}}, upsert=True)
+    return address
+
+
+def _client_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for", "")
+    return xff.split(",")[0].strip() if xff else (request.client.host if request.client else "unknown")
+
+
+def _device_label(ua: str) -> str:
+    ua_l = (ua or "").lower()
+    os_ = "Android" if "android" in ua_l else "iPhone/iPad" if ("iphone" in ua_l or "ipad" in ua_l) else "Windows" if "windows" in ua_l else "macOS" if "mac os" in ua_l else "Linux" if "linux" in ua_l else "Unknown OS"
+    br = "Edge" if "edg/" in ua_l else "Chrome" if "chrome" in ua_l else "Safari" if "safari" in ua_l else "Firefox" if "firefox" in ua_l else "Browser"
+    kind = "Mobile" if ("mobile" in ua_l or "android" in ua_l or "iphone" in ua_l) else "Desktop"
+    return f"{kind} · {os_} · {br}"
+
+
+async def _record_location(user: dict, sid: str, loc: GeoPoint, kind: str) -> dict:
+    """Store a GPS point (login or periodic ping) and refresh the session's last-known location."""
+    address = (loc.address or "").strip()[:300] or await _reverse_geocode(loc.lat, loc.lng) or f"{loc.lat:.5f}, {loc.lng:.5f}"
+    now = _ist_now()
+    doc = {"user_id": user["id"], "user_name": user.get("name", ""), "employee_id": user.get("employee_id", ""), "role": user.get("role", ""), "sid": sid,
+           "lat": loc.lat, "lng": loc.lng, "accuracy": loc.accuracy, "address": address, "kind": kind,
+           "at": now_iso(), "date_ist": now.date().isoformat(), "time_ist": now.strftime("%H:%M:%S")}
+    await db.location_logs.insert_one(doc)
+    await db.auth_sessions.update_one({"sid": sid}, {"$set": {"last_seen": now_iso(), "last_lat": loc.lat, "last_lng": loc.lng, "last_address": address, "last_location_at": now_iso()}})
+    doc.pop("_id", None)
+    return doc
+
+
+async def _end_sessions(user_id: str, reason: str, keep_sid: Optional[str] = None):
+    q: dict = {"user_id": user_id, "active": True}
+    if keep_sid:
+        q["sid"] = {"$ne": keep_sid}
+    await db.auth_sessions.update_many(q, {"$set": {"active": False, "ended_at": now_iso(), "ended_reason": reason}})
 
 
 class PropertyIn(BaseModel):
@@ -527,6 +624,11 @@ async def login(payload: LoginIn, response: Response, request: Request):
             update["locked_until"] = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
         await db.login_attempts.update_one({"identifier": ident}, {"$set": update}, upsert=True)
         raise HTTPException(401, "Invalid credentials")
+    if user.get("active") is False:
+        raise HTTPException(403, "This account is disabled")
+    # Mandatory GPS: no session is issued without a browser location fix (IP geolocation is not accepted)
+    if payload.location is None:
+        raise HTTPException(428, GPS_REQUIRED_MSG)
     await db.login_attempts.delete_one({"identifier": ident})
     uid = str(user["_id"])
     now_utc = datetime.now(timezone.utc)
@@ -577,7 +679,19 @@ async def login(payload: LoginIn, response: Response, request: Request):
         session_id = str(sess.inserted_id)
     except Exception as e:
         logger.warning(f"Login session record failed: {e}")
-    set_auth_cookies(response, create_access_token(uid, email, user["role"]), create_refresh_token(uid))
+    # Single active session: terminate every other device, then open this one
+    sid = secrets.token_urlsafe(24)
+    await _end_sessions(uid, "replaced")
+    ua = request.headers.get("user-agent", "")
+    await db.auth_sessions.insert_one({
+        "sid": sid, "user_id": uid, "user_name": user.get("name", ""), "user_email": email, "role": user["role"], "employee_id": user.get("employee_id", ""),
+        "ip": client_ip, "user_agent": ua[:300], "device": payload.device or _device_label(ua), "login_at": now_iso(), "login_date_ist": today, "login_time_ist": now_ist.strftime("%H:%M:%S"),
+        "last_seen": now_iso(), "active": True, "ended_at": None, "ended_reason": "", "hours_session_id": session_id,
+    })
+    user["id"] = uid
+    loc = await _record_location(user, sid, payload.location, "login")
+    await db.auth_sessions.update_one({"sid": sid}, {"$set": {"login_lat": loc["lat"], "login_lng": loc["lng"], "login_address": loc["address"]}})
+    set_auth_cookies(response, create_access_token(uid, email, user["role"], sid), create_refresh_token(uid, sid))
     if session_id:
         response.set_cookie(
             "session_id",
@@ -588,11 +702,21 @@ async def login(payload: LoginIn, response: Response, request: Request):
             max_age=60 * 60 * 24,
             path="/",
         )
-    return {"id": uid, "email": email, "name": user["name"], "role": user["role"], "phone": user.get("phone"), "branch": user.get("branch"), "created_at": user.get("created_at")}
+    return {"id": uid, "email": email, "name": user["name"], "role": user["role"], "phone": user.get("phone"), "branch": user.get("branch"), "created_at": user.get("created_at"),
+            "employee_id": user.get("employee_id"), "designation": user.get("designation"), "department": user.get("department"), "reports_to": user.get("reports_to"), "team_id": user.get("team_id")}
 
 
 @api.post("/auth/logout")
-async def logout(request: Request, response: Response):
+async def logout(request: Request, response: Response, reason: str = "logout"):
+    # End the auth session (single-device record) if the token is still readable
+    tok = request.cookies.get("access_token") or (request.headers.get("Authorization", "")[7:] if request.headers.get("Authorization", "").startswith("Bearer ") else "")
+    if tok:
+        try:
+            pl = jwt.decode(tok, JWT_SECRET, algorithms=[JWT_ALGO], options={"verify_exp": False})
+            if pl.get("sid"):
+                await db.auth_sessions.update_one({"sid": pl["sid"], "active": True}, {"$set": {"active": False, "ended_at": now_iso(), "ended_reason": reason if reason in ("logout", "gps_revoked") else "logout"}})
+        except jwt.InvalidTokenError:
+            pass
     # Close session if we know its id
     sid = request.cookies.get("session_id")
     if sid:
@@ -640,8 +764,9 @@ async def change_password(payload: ChangePasswordIn, user: dict = Depends(get_cu
         {"_id": db_user["_id"]},
         {"$set": {"password_hash": hash_password(payload.new_password)}},
     )
+    await _end_sessions(user["id"], "password_changed")
     logger.info(f"Password changed for user: {db_user['email']}")
-    return {"ok": True, "message": "Password changed successfully"}
+    return {"ok": True, "message": "Password changed. Please sign in again on this device.", "relogin": True}
 
 
 @api.post("/auth/refresh")
@@ -653,10 +778,11 @@ async def refresh(request: Request, response: Response):
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
         if payload.get("type") != "refresh":
             raise HTTPException(401, "Invalid token type")
+        sess = await _require_active_session(payload.get("sid", ""))
         user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
         if not user:
             raise HTTPException(401, "User not found")
-        access = create_access_token(str(user["_id"]), user["email"], user["role"])
+        access = create_access_token(str(user["_id"]), user["email"], user["role"], sess["sid"])
         response.set_cookie("access_token", access, httponly=True, secure=True, samesite="none", max_age=28800, path="/")
         return {"ok": True}
     except jwt.InvalidTokenError:
@@ -1250,6 +1376,8 @@ async def admin_update_user(uid: str, payload: UserAdminUpdate, user: dict = Dep
     upd["updated_at"] = now_iso()
     upd["updated_by"] = user["id"]
     await db.users.update_one({"_id": oid}, {"$set": upd})
+    if payload.password or payload.active is False:
+        await _end_sessions(uid, "password_changed" if payload.password else "disabled")
     if any(k in upd for k in ("reports_to", "team_id", "name")):
         ctx = await _owner_context(uid)
         await db.leads.update_many({"assigned_to": uid}, {"$set": {k: ctx[k] for k in ("reporting_manager_id", "reporting_manager_name", "team_id", "team_name", "assigned_to_name")}})
@@ -2241,7 +2369,6 @@ async def delete_call_log(log_id: str, user: dict = Depends(get_current_user)):
 
 # ---------- Customer Import (Excel / CSV / Google Sheet) ----------
 import csv
-import httpx
 from fastapi import UploadFile, File, Form
 
 CUSTOMER_TYPES = {"buyer", "seller", "tenant", "investor", "owner"}
@@ -4858,6 +4985,9 @@ async def startup():
     await db.chat_messages.create_index([("room_id", 1), ("created_at", 1)])
     await db.chat_rooms.create_index("member_ids")
     await db.chat_rooms.create_index("lead_id")
+    await db.auth_sessions.create_index("sid", unique=True)
+    await db.auth_sessions.create_index([("user_id", 1), ("active", 1)])
+    await db.location_logs.create_index([("user_id", 1), ("date_ist", 1), ("at", 1)])
     await _migrate_lead_ownership()
     await seed_admin()
     await seed_demo_properties()
@@ -8782,6 +8912,91 @@ async def daily_agenda_snooze(kind: Literal["task", "follow_up", "site_visit"], 
     else:
         await coll.update_one({"_id": oid}, {"$unset": {f"snoozed_until.{user['id']}": ""}})
     return {"ok": True, "snoozed_until": until}
+
+
+
+# ==========================================================================
+# GPS LOCATION TRACKING & ACTIVE SESSIONS
+# ==========================================================================
+@api.get("/auth/session")
+async def auth_session_check(user: dict = Depends(get_current_user)):
+    """Cheap heartbeat: 200 while this device holds the active session, 401 otherwise."""
+    return {"ok": True, "sid": user["sid"]}
+
+
+@api.post("/location/ping")
+async def location_ping(p: GeoPoint, user: dict = Depends(get_current_user)):
+    return await _record_location(user, user["sid"], p, "ping")
+
+
+async def _tracking_user_ids(user: dict) -> Optional[list]:
+    if user["role"] in LEAD_ADMIN_ROLES:
+        return None
+    if user["role"] not in LEAD_ASSIGNER_ROLES:
+        raise HTTPException(403, "Forbidden")
+    return list(await _subtree_ids(user["id"]))
+
+
+@api.get("/location/tracking")
+async def location_tracking(date: Optional[str] = None, staff_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    """Admin/Manager location dashboard: per-employee latest fix + whole-day trail for the chosen IST date."""
+    ids = await _tracking_user_ids(user)
+    day = date or _ist_now().date().isoformat()
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(400, "date must be YYYY-MM-DD")
+    uq: dict = {"role": {"$ne": "customer"}}
+    if ids is not None:
+        uq["_id"] = {"$in": [ObjectId(i) for i in ids]}
+    if staff_id and (ids is None or staff_id in ids):
+        uq["_id"] = {"$in": [ObjectId(staff_id)]} if _oid_or_none(staff_id) else uq.get("_id")
+    users = await db.users.find(uq, {"name": 1, "role": 1, "employee_id": 1, "designation": 1, "reports_to": 1}).to_list(5000)
+    user_ids = [str(u["_id"]) for u in users]
+    logs = await db.location_logs.find({"user_id": {"$in": user_ids}, "date_ist": day}).sort("at", 1).to_list(50000)
+    sessions = await db.auth_sessions.find({"user_id": {"$in": user_ids}, "active": True}).to_list(5000)
+    sess_by_user = {s_["user_id"]: s_ for s_ in sessions}
+    trail: dict = {}
+    for lg in logs:
+        trail.setdefault(lg["user_id"], []).append({"lat": lg["lat"], "lng": lg["lng"], "accuracy": lg.get("accuracy"), "address": lg.get("address", ""), "at": lg["at"], "time_ist": lg.get("time_ist", ""), "kind": lg.get("kind", "ping")})
+    rows = []
+    for u in users:
+        uid = str(u["_id"])
+        pts = trail.get(uid, [])
+        s_ = sess_by_user.get(uid)
+        rows.append({
+            "user_id": uid, "name": u.get("name", ""), "role": u.get("role", ""), "employee_id": u.get("employee_id", ""), "designation": u.get("designation", ""),
+            "online": bool(s_), "device": (s_ or {}).get("device", ""), "ip": (s_ or {}).get("ip", ""), "login_at": (s_ or {}).get("login_at", ""), "last_seen": (s_ or {}).get("last_seen", ""),
+            "latest": pts[-1] if pts else None, "points": len(pts), "trail": pts,
+        })
+    rows.sort(key=lambda r: (not r["online"], not r["latest"], r["name"].lower()))
+    return {"date": day, "rows": rows, "is_admin": ids is None, "generated_at": now_iso()}
+
+
+@api.get("/location/sessions")
+async def location_sessions(user: dict = Depends(get_current_user)):
+    """Active devices: who is logged in where (admins: everyone; managers: their reporting tree)."""
+    ids = await _tracking_user_ids(user)
+    q: dict = {"active": True}
+    if ids is not None:
+        q["user_id"] = {"$in": ids}
+    docs = await db.auth_sessions.find(q).sort("login_at", -1).to_list(5000)
+    return [{k: v for k, v in doc_to_out(d).items() if k not in ("user_agent",)} for d in docs]
+
+
+@api.post("/location/sessions/{sid}/terminate")
+async def terminate_session(sid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    r = await db.auth_sessions.update_one({"sid": sid, "active": True}, {"$set": {"active": False, "ended_at": now_iso(), "ended_reason": "admin_terminated"}})
+    if r.matched_count == 0:
+        raise HTTPException(404, "Active session not found")
+    return {"ok": True}
+
+
+@api.get("/location/my-history")
+async def my_location_history(date: Optional[str] = None, user: dict = Depends(get_current_user)):
+    day = date or _ist_now().date().isoformat()
+    logs = await db.location_logs.find({"user_id": user["id"], "date_ist": day}).sort("at", 1).to_list(5000)
+    return {"date": day, "items": [doc_to_out(d) for d in logs]}
 
 
 # ---------- Router registration (must be last, after all endpoints) ----------
