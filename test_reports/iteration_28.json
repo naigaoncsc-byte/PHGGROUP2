@@ -1,0 +1,51 @@
+{
+  "summary": "Tested the Call & WhatsApp follow-up module end to end (backend + UI) and re-checked the iteration_27 fixes. Backend: 19/19 new comms tests pass, plus 12/12 iteration_27 GPS tests. To get there I fixed 2 real backend bugs: (1) a template_id sent with an empty message always returned 400, because the code looked in the wrong collection; (2) follow-ups auto-created from a call outcome lost their date after a backend restart. Frontend works for Telecaller A, Manager A and Super Admin: follow-up row buttons, outcome dialog, WhatsApp/SMS dialogs (a new wa.me tab opens), Record later, Lead detail Comms tab chips, Record outcome, admin delete, Call Reports (period tabs, History, customer search, Team A only), telecaller forbidden page, GPS blocked->retry login, Leads and Team Chat. Remaining problems: WhatsApp template placeholders are never filled in, the Lead detail tabs overflow sideways on mobile, and the Comms counts are stale.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/comms/{id}/outcome", "issue": "FIXED BY TESTER. The auto-created follow-up had no schema_v:2. _migrate_followups_v2 runs on every startup or hot reload and overwrote follow_up_date with due_date (''). The pre-existing TEST Comm Lead follow-up (meant for 2026-11-20) now has an empty date and has disappeared from Today/Upcoming. Fix: added \"schema_v\": 2 to the follow-up document. The existing broken record was NOT repaired; the main agent should set its date back to 2026-11-20.", "priority": "HIGH"},
+      {"endpoint": "POST /api/comms/start (template_id)", "issue": "FIXED BY TESTER. The template was read from db.whatsapp_templates, but templates are stored in db.wa_templates, so a template_id with an empty message always returned 400 'Message text is required'.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/comms/start (template_id)", "issue": "The template message is used as-is: placeholders such as {name} and {agent_name} are not replaced with the lead's or employee's name."},
+      {"endpoint": "DELETE /api/leads/trash/{id}/purge", "issue": "Does not delete comm_logs for the lead. Orphaned records stay in /comms and /comms/report totals."},
+      {"endpoint": "GET /api/comms", "issue": "A negative limit is passed straight to Mongo; it should be clamped to at least 1."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "MessageDialog fill()", "issue": "Only {{name}} and {{customer_name}} are replaced, but the seeded templates use {name} and {agent_name}. Picking a template leaves 'Hi {name}, this is {agent_name}…' in the message that gets sent.", "selector": "[data-testid='comm-template']", "priority": "MEDIUM"},
+      {"component": "LeadDetail tabs (mobile 390px)", "issue": "The lead-tabs TabsList is 566px wide and overflows the page (scrollWidth 582 vs 390). Tapping Comms or Timeline scrolls the whole page sideways. Wrap the list in overflow-x-auto or let it wrap.", "selector": "[data-testid='lead-tabs']", "priority": "MEDIUM"},
+      {"component": "LeadDetail Comms tab/stat chip", "issue": "'Comms (0)' and the COMMS stat chip count only the old lead_communications, even when there are several comm_logs records. Follow-ups and Timeline counts do not refresh after a header call outcome.", "selector": "[data-testid='tab-comms']", "priority": "LOW"}
+    ],
+    "integration_issues": [
+      {"flow": "Record later", "issue": "onLogged is not called on 'Record later', so FollowUps and LeadDetail do not refresh to show the pending record until the page is reloaded.", "affected_selectors": ["[data-testid='comm-outcome-later']"]}
+    ],
+    "design_issues": [
+      {"screen": "Outcome dialog / Call Reports", "issues": ["The native browser date/time pickers (comm-next-date, comm-next-time, comm-report-date) are used instead of the shadcn calendar used elsewhere (the FollowUps filters use it)", "The totals cards have no 'Pending' card, although the table has a Pending column", "On mobile the 4 icon buttons wrap to 2 lines in the follow-ups customer cell (SMS on the second line); acceptable but cramped"]},
+      {"screen": "Unknown /admin/* route", "issues": ["A blank page with no 404 or redirect"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration28_comms.py", "/app/test_reports/pytest/iter28.xml"],
+  "action_items": [
+    "Keep the two backend fixes in server.py (wa_templates collection; schema_v:2 on comm_outcome follow-ups) and set the TEST Comm Lead comm_outcome follow-up date back to 2026-11-20 (it is currently '').",
+    "Replace template placeholders ({name}, {agent_name}, {{name}}) in both the MessageDialog fill() and the backend template fallback.",
+    "Fix the horizontal overflow of the LeadDetail TabsList on mobile.",
+    "Count comm_logs in the Comms tab label/stat chip (or rename the tab) and refresh the counts after onLogged.",
+    "Delete comm_logs in the lead purge.",
+    "Call onLogged on 'Record later' so the pending record appears immediately."
+  ],
+  "critical_code_review_comments": [
+    "server.py is more than 9200 lines; the comms module should be split into its own router file.",
+    "_migrate_followups_v2 runs on every startup and rewrites any follow-up without schema_v:2. Any new insert path must set schema_v:2, or the migration should be limited to legacy documents (for example, only ones that have due_date).",
+    "comm_report loads up to 100k documents into Python; use a Mongo $group aggregation.",
+    "CommHistory.del has no try/catch or error toast.",
+    "The report is scoped by employee subtree only; when a lead is reassigned, its comms stay with the original employee (fine, but document it)."
+  ],
+  "updated_files": ["/app/backend/server.py (2 one-line fixes in the comms block)", "/app/backend/tests/test_iteration28_comms.py"],
+  "success_rate": {"backend": "100% after tester fixes (2 bugs found)", "frontend": "~88% (core flows pass; template placeholders, mobile tab overflow and stale counts are open)"},
+  "seed_data_creation": "Created a TEST_ comms lead for pytest (removed by the fixture) and TEST_UI Comm Lead 6af62bc582e34f8cfa9ccff8 for the UI tests. Its comms, the lead and its follow-ups were deleted and purged. 4 TEST_reg_ customer users were deleted by id. The existing TEST Comm Lead and its 3 comm records are untouched.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: pytest /app/backend/tests/test_iteration28_comms.py -n 0 (serial is needed because of single-session logins). The Location Tracking route is /admin/locations. Wait for the login with wait_for_function(!pathname.includes('login')); the URL glob '**/admin**' matches /admin/login. In Playwright, CommButtons wa_msg opens api.whatsapp.com (redirected from wa.me) in a new page; tel: does not navigate.",
+  "rca of the issue": "Empty follow-up date: comm_outcome inserted follow-ups without schema_v. On the next startup (every server.py save triggers hot reload), _migrate_followups_v2 treated the document as legacy and set follow_up_date = due_date (missing, so ''). Reproduction: DB shows TEST Comm Lead follow-up source=comm_outcome with follow_up_date='' while the comm record has next_follow_up_date=2026-11-20. Mitigation: set schema_v:2 at insert. Template bug: wrong collection name (whatsapp_templates instead of wa_templates)."
+}

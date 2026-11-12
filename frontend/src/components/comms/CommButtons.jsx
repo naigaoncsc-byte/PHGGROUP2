@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, formatApiError } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,7 +23,7 @@ export const RESULTS = [
   { key: "rejected", label: "Rejected", icon: Ban, cls: "bg-red-600 text-white border-red-600" },
   { key: "failed", label: "Failed", icon: AlertTriangle, cls: "bg-slate-600 text-white border-slate-600" },
 ];
-const fill = (tpl, lead) => (tpl || "").replace(/\{\{\s*name\s*\}\}/gi, lead?.name || "").replace(/\{\{\s*customer_name\s*\}\}/gi, lead?.name || "");
+const fill = (tpl, lead, me) => (tpl || "").replace(/\{\{?\s*(name|customer_name)\s*\}?\}/gi, lead?.name || "").replace(/\{\{?\s*(agent_name|employee_name|agent)\s*\}?\}/gi, me?.name || "");
 
 function launch(url) {
   if (url.startsWith("http")) window.open(url, "_blank", "noopener");
@@ -61,7 +62,7 @@ export function OutcomeDialog({ comm, onClose, onSaved }) {
         )}
         <div><Label>Remarks</Label><Textarea rows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="What was discussed / next step" data-testid="comm-remarks" /></div>
         <div className="grid grid-cols-2 gap-2"><div><Label>Next follow-up date</Label><Input type="date" value={nd} onChange={(e) => setNd(e.target.value)} data-testid="comm-next-date" /></div><div><Label>Time</Label><Input type="time" value={nt} onChange={(e) => setNt(e.target.value)} data-testid="comm-next-time" /></div></div>
-        <div className="flex justify-end gap-2"><Button variant="outline" onClick={onClose} data-testid="comm-outcome-later">Record later</Button><Button onClick={save} disabled={busy} className="bg-brand text-white hover:bg-brand-600" data-testid="comm-outcome-save">Save outcome</Button></div>
+        <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => { onSaved?.(); onClose(); }} data-testid="comm-outcome-later">Record later</Button><Button onClick={save} disabled={busy} className="bg-brand text-white hover:bg-brand-600" data-testid="comm-outcome-save">Save outcome</Button></div>
       </DialogContent>
     </Dialog>
   );
@@ -69,6 +70,7 @@ export function OutcomeDialog({ comm, onClose, onSaved }) {
 
 /** Compose a WhatsApp / SMS message (templates + free text); the text is recorded, then the app opens */
 export function MessageDialog({ lead, channel, onClose, onSent }) {
+  const { user: me } = useAuth();
   const [templates, setTemplates] = useState([]);
   const [tpl, setTpl] = useState("");
   const [text, setText] = useState("");
@@ -88,7 +90,7 @@ export function MessageDialog({ lead, channel, onClose, onSent }) {
         <DialogHeader><DialogTitle className="font-display text-2xl">{channel === "sms" ? "Send SMS" : "Send WhatsApp message"}</DialogTitle><DialogDescription>To {lead.name} · {lead.phone}. The message is saved in the lead's history; delivery/read status is not available without an authorised WhatsApp Business API.</DialogDescription></DialogHeader>
         {templates.length > 0 && (
           <div><Label>Template</Label>
-            <Select value={tpl || "__none__"} onValueChange={(v) => { setTpl(v === "__none__" ? "" : v); const t = templates.find((x) => x.id === v); if (t) setText(fill(t.message, lead)); }}>
+            <Select value={tpl || "__none__"} onValueChange={(v) => { setTpl(v === "__none__" ? "" : v); const t = templates.find((x) => x.id === v); if (t) setText(fill(t.message, lead, me)); }}>
               <SelectTrigger data-testid="comm-template"><SelectValue placeholder="Pick a template" /></SelectTrigger>
               <SelectContent><SelectItem value="__none__">— Free text —</SelectItem>{templates.map((t) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}</SelectContent>
             </Select>

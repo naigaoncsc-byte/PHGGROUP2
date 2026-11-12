@@ -151,7 +151,7 @@ export default function AdminLeadDetail() {
       </div>
 
       <Tabs value={tab} onValueChange={setTab}>
-        <TabsList data-testid="lead-tabs">
+        <TabsList data-testid="lead-tabs" className="flex w-full justify-start overflow-x-auto h-auto">
           <TabsTrigger value="overview" data-testid="tab-overview">Overview</TabsTrigger>
           <TabsTrigger value="journey" data-testid="tab-journey">Journey</TabsTrigger>
           <TabsTrigger value="follow-ups" data-testid="tab-follow-ups">Follow-ups ({followUps.length})</TabsTrigger>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
-import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, MessageSquare, MapPinned, PhoneCall, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home, Database, Target } from "lucide-react";
+import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, MessageSquare, MapPinned, PhoneCall, Mic, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home, Database, Target } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import NoticePopup from "@/components/NoticePopup";
@@ -10,6 +10,7 @@ import { ReminderBell } from "@/components/followups/ReminderBell";
 import { DailyAgendaPopup } from "@/components/agenda/DailyAgendaPopup";
 import { ChatBadge } from "@/components/chat/ChatBadge";
 import { LocationGuard } from "@/components/location/LocationGuard";
+import { VoiceMicButton } from "@/components/voice/VoiceMicButton";
 import { openDailyAgenda } from "@/components/agenda/agendaMeta";
 
 const baseNav = [
@@ -56,6 +57,7 @@ export default function AdminLayout() {
     // Users management: Super Admin + Admin
     if (user?.role === "super_admin" || user?.role === "admin") {
       items.splice(items.length - 1, 0, { to: "/admin/users", label: "Users", icon: ShieldCheck });
+      items.splice(items.length - 1, 0, { to: "/admin/voice-permissions", label: "Voice Agent Access", icon: Mic });
     }
     if (user?.role === "super_admin") {
       items.splice(items.length - 1, 0, { to: "/admin/permissions", label: "Permissions", icon: KeyRound });
@@ -159,6 +161,7 @@ export default function AdminLayout() {
         <main className="p-4 md:p-6 lg:p-10 flex-1 min-w-0">
           <Toaster position="top-right" richColors />
           <LocationGuard />
+          <VoiceMicButton />
           <NoticePopup />
           <DailyAgendaPopup user={user} onCount={onAgendaCount} />
           <Outlet />

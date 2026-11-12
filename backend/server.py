@@ -187,6 +187,8 @@ class UserOut(BaseModel):
     department: Optional[str] = None
     reports_to: Optional[str] = None
     team_id: Optional[str] = None
+    voice_access: Optional[bool] = False
+    voice_permissions: Optional[dict] = None
     created_at: Optional[str] = None
 
 
@@ -1201,6 +1203,7 @@ async def purge_lead(lid: str, user: dict = Depends(require_role("super_admin"))
     for coll in (db.follow_ups, db.site_visits, db.lead_timeline, db.lead_communications):
         await coll.delete_many({"lead_id": lid})
     await db.call_logs.delete_many({"entity_type": "lead", "entity_id": lid})
+    await db.comm_logs.delete_many({"lead_id": lid})
     rooms = [str(r["_id"]) for r in await db.chat_rooms.find({"type": "lead", "lead_id": lid}, {"_id": 1}).to_list(10)]
     if rooms:
         await db.chat_messages.delete_many({"room_id": {"$in": rooms}})
@@ -9064,8 +9067,10 @@ async def comm_start(p: CommStartIn, user: dict = Depends(get_current_user)):
     message = (p.message or "").strip()
     if p.template_id and not message:
         t_oid = _oid_or_none(p.template_id)
-        t = await db.whatsapp_templates.find_one({"_id": t_oid}) if t_oid else None
+        t = await db.wa_templates.find_one({"_id": t_oid}) if t_oid else None
         message = (t or {}).get("message", "")
+    message = re.sub(r"\{\{?\s*(name|customer_name)\s*\}?\}", lead.get("name", ""), message, flags=re.I)
+    message = re.sub(r"\{\{?\s*(agent_name|employee_name|agent)\s*\}?\}", user.get("name", ""), message, flags=re.I)
     if p.channel in ("wa_msg", "sms") and not message:
         raise HTTPException(400, "Message text is required")
     now = _ist_now()
@@ -9117,7 +9122,7 @@ async def comm_outcome(cid: str, p: CommOutcomeIn, user: dict = Depends(get_curr
               "type": "Phone Call", "assigned_to": lead.get("assigned_to") or user["id"], "assigned_to_name": lead.get("assigned_to_name") or user.get("name", ""),
               "follow_up_date": p.next_follow_up_date, "follow_up_time": p.next_follow_up_time or "", "priority": "medium",
               "conversation": upd["remarks"], "next_action": f"Follow-up after {label.lower()} ({pretty})", "status": "pending",
-              "created_at": now_iso(), "created_by": user["id"], "created_by_name": user.get("name", ""), "source": "comm_outcome", "history": [_hist(user, "created", "from call outcome")]}
+              "created_at": now_iso(), "created_by": user["id"], "created_by_name": user.get("name", ""), "source": "comm_outcome", "schema_v": 2, "history": [_hist(user, "created", "from call outcome")]}
         await db.follow_ups.insert_one(fu)
         await db.leads.update_one({"_id": ObjectId(d["lead_id"])}, {"$set": {"follow_up_date": p.next_follow_up_date, "updated_at": now_iso()}})
     return doc_to_out(await db.comm_logs.find_one({"_id": d["_id"]}))
@@ -9143,7 +9148,7 @@ async def comm_list(lead_id: Optional[str] = None, staff_id: Optional[str] = Non
         q = _and_q(q, {"date_ist": rng})
     if pending:
         q = _and_q(q, {"status": "initiated", "employee_id_ref": user["id"]})
-    docs = await db.comm_logs.find(q).sort("started_at", -1).limit(min(limit, 2000)).to_list(2000)
+    docs = await db.comm_logs.find(q).sort("started_at", -1).limit(max(1, min(limit, 2000))).to_list(2000)
     return {"items": [doc_to_out(d) for d in docs]}
 
 
@@ -9207,6 +9212,120 @@ async def comm_report(period: Literal["daily", "weekly", "monthly"] = "daily", d
     out.sort(key=lambda r: (-r["total_calls"], r["name"].lower()))
     totals = {k: sum(r[k] for r in out) for k in ("total_calls", "answered", "unanswered", "wa_calls", "wa_messages", "sms", "pending_outcome", "duration_seconds")}
     return {"period": period, "start": start.isoformat(), "end": end.isoformat(), "rows": out, "totals": totals, "is_admin": tree is None}
+
+
+
+# ==========================================================================
+# AI VOICE AGENT PERMISSIONS — independent of CRM login & GPS (admin controlled)
+# ==========================================================================
+VOICE_COMMANDS = ["add_edit_leads", "search_leads", "update_followups", "make_calls", "send_whatsapp", "set_reminders", "check_attendance", "view_reports", "view_team_performance", "assign_leads"]
+VOICE_COMMAND_LABEL = {"add_edit_leads": "Add & edit leads", "search_leads": "Search leads", "update_followups": "Update follow-ups", "make_calls": "Make calls", "send_whatsapp": "Send WhatsApp messages",
+                       "set_reminders": "Set reminders", "check_attendance": "Check attendance", "view_reports": "View reports", "view_team_performance": "View team performance", "assign_leads": "Assign leads"}
+
+
+class VoicePermIn(BaseModel):
+    voice_access: Optional[bool] = None
+    voice_permissions: Optional[dict] = None
+
+
+class VoiceBulkIn(BaseModel):
+    user_ids: List[str] = []
+    all: bool = False
+    voice_access: bool
+    voice_permissions: Optional[dict] = None
+
+
+class VoiceCommandIn(BaseModel):
+    command: str
+    text: Optional[str] = ""
+
+
+def _voice_view(u: dict) -> dict:
+    perms = u.get("voice_permissions") or {}
+    return {"id": str(u["_id"]), "name": u.get("name") or u.get("email", ""), "email": u.get("email", ""), "role": u.get("role", ""), "employee_id": u.get("employee_id", ""),
+            "designation": u.get("designation", ""), "active": u.get("active", True) is not False,
+            "voice_access": bool(u.get("voice_access", False)), "voice_permissions": {c: bool(perms.get(c, False)) for c in VOICE_COMMANDS}}
+
+
+async def _voice_log(admin: dict, target: dict, action: str, changes: dict):
+    await db.voice_permission_history.insert_one({"admin_id": admin["id"], "admin_name": admin.get("name", ""), "employee_id": str(target["_id"]), "employee_name": target.get("name", ""),
+                                                  "employee_code": target.get("employee_id", ""), "action": action, "changes": changes, "at": now_iso(), "date_ist": _ist_now().date().isoformat(), "time_ist": _ist_now().strftime("%H:%M:%S")})
+
+
+@api.get("/voice/me")
+async def voice_me(user: dict = Depends(get_current_user)):
+    """Live permission snapshot for the logged-in employee (polled so admin changes apply instantly)."""
+    u = await db.users.find_one({"_id": ObjectId(user["id"])}) or {}
+    v = _voice_view({**u, "_id": ObjectId(user["id"])})
+    return {"voice_access": v["voice_access"], "voice_permissions": v["voice_permissions"], "labels": VOICE_COMMAND_LABEL}
+
+
+@api.get("/voice/permissions")
+async def voice_permissions_list(user: dict = Depends(require_role("super_admin", "admin"))):
+    docs = await db.users.find({"role": {"$ne": "customer"}}).sort("name", 1).to_list(5000)
+    return {"commands": [{"key": c, "label": VOICE_COMMAND_LABEL[c]} for c in VOICE_COMMANDS], "items": [_voice_view(u) for u in docs]}
+
+
+@api.put("/voice/permissions/{uid}")
+async def voice_permissions_update(uid: str, p: VoicePermIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    oid = _oid_or_none(uid)
+    target = await db.users.find_one({"_id": oid}) if oid else None
+    if not target:
+        raise HTTPException(404, "User not found")
+    if target.get("role") == "super_admin" and user["role"] != "super_admin":
+        raise HTTPException(403, "Only the Super Admin can change Super Admin voice access")
+    upd: dict = {}
+    if p.voice_access is not None:
+        upd["voice_access"] = bool(p.voice_access)
+    if p.voice_permissions is not None:
+        upd["voice_permissions"] = {c: bool(p.voice_permissions.get(c, False)) for c in VOICE_COMMANDS}
+    if not upd:
+        raise HTTPException(400, "Nothing to update")
+    await db.users.update_one({"_id": oid}, {"$set": {**upd, "voice_updated_at": now_iso(), "voice_updated_by": user["id"]}})
+    await _voice_log(user, target, "update", upd)
+    return _voice_view(await db.users.find_one({"_id": oid}))
+
+
+@api.post("/voice/permissions/bulk")
+async def voice_permissions_bulk(p: VoiceBulkIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    q: dict = {"role": {"$ne": "customer"}} if p.all else {"_id": {"$in": [o for o in (_oid_or_none(i) for i in p.user_ids) if o]}}
+    if user["role"] != "super_admin":
+        q["role"] = {"$nin": ["customer", "super_admin"]}
+    targets = await db.users.find(q).to_list(5000)
+    upd: dict = {"voice_access": p.voice_access, "voice_updated_at": now_iso(), "voice_updated_by": user["id"]}
+    if p.voice_permissions is not None:
+        upd["voice_permissions"] = {c: bool(p.voice_permissions.get(c, False)) for c in VOICE_COMMANDS}
+    if targets:
+        await db.users.update_many({"_id": {"$in": [t["_id"] for t in targets]}}, {"$set": upd})
+        for t in targets:
+            await _voice_log(user, t, "bulk_all" if p.all else "bulk", {k: v for k, v in upd.items() if k.startswith("voice_") and not k.startswith("voice_updated")})
+    return {"ok": True, "updated": len(targets)}
+
+
+@api.get("/voice/permissions/history")
+async def voice_permissions_history(user_id: Optional[str] = None, limit: int = 200, user: dict = Depends(require_role("super_admin", "admin"))):
+    q = {"employee_id": user_id} if user_id else {}
+    docs = await db.voice_permission_history.find(q).sort("at", -1).limit(max(1, min(limit, 1000))).to_list(1000)
+    return {"items": [doc_to_out(d) for d in docs]}
+
+
+async def _require_voice(user: dict, command: str) -> None:
+    """Backend enforcement for every voice command: live check against MongoDB, independent of CRM role."""
+    u = await db.users.find_one({"_id": ObjectId(user["id"])}, {"voice_access": 1, "voice_permissions": 1}) or {}
+    if not u.get("voice_access"):
+        raise HTTPException(403, "Voice Agent access is disabled for your account. Contact your administrator.")
+    if command not in VOICE_COMMANDS:
+        raise HTTPException(400, "Unknown voice command")
+    if not (u.get("voice_permissions") or {}).get(command):
+        raise HTTPException(403, f"Voice command not permitted: {VOICE_COMMAND_LABEL[command]}")
+
+
+@api.post("/voice/command")
+async def voice_command(p: VoiceCommandIn, user: dict = Depends(get_current_user)):
+    """Entry point for the AI Voice Agent. Permission-checked server-side; records the request for audit."""
+    await _require_voice(user, p.command)
+    await db.voice_command_log.insert_one({"user_id": user["id"], "user_name": user.get("name", ""), "command": p.command, "text": (p.text or "")[:1000], "at": now_iso(), "status": "accepted"})
+    return {"ok": True, "command": p.command, "label": VOICE_COMMAND_LABEL[p.command], "message": f"Permission verified for '{VOICE_COMMAND_LABEL[p.command]}'. Voice agent execution engine is the next step."}
 
 
 # ---------- Router registration (must be last, after all endpoints) ----------
