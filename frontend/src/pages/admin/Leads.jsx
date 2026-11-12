@@ -354,7 +354,7 @@ export default function AdminLeads() {
                   <Button variant="ghost" size="sm" onClick={() => setCallHistoryLead(l)} data-testid={`lead-calls-${l.id}`} title="Call history"><PhoneCall size={14} className="text-brand" /></Button>
                   <WhatsAppTemplateSender lead={l} testId={`lead-wa-${l.id}`} label="" size="sm" />
                   <Button variant="ghost" size="sm" onClick={() => startEdit(l)}><Pencil size={14} /></Button>
-                  <Button data-perm="delete" variant="ghost" size="sm" onClick={() => del(l)}><Trash2 size={14} className="text-destructive" /></Button>
+                  <Button data-perm="delete" variant="ghost" size="sm" onClick={() => del(l)} data-testid={`lead-delete-${l.id}`}><Trash2 size={14} className="text-destructive" /></Button>
                 </td>
               </tr>
               );

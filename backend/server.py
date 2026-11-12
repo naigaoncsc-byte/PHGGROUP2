@@ -1600,15 +1600,15 @@ DEFAULT_PERMISSIONS = {
                           "customers": {"view": True, "create": True, "edit": False, "delete": False},
                           "tasks": _TASKS_OWN},
     "hr":                {**{m: {a: False for a in ACTIONS} for m in MODULES},
-                          "staff": {a: True for a in ACTIONS},
+                          "staff": {a: (a != "delete") for a in ACTIONS},
                           "tasks": _TASKS_OWN},
     "accountant":        {**{m: {a: False for a in ACTIONS} for m in MODULES},
-                          "finance": {a: True for a in ACTIONS},
+                          "finance": {a: (a != "delete") for a in ACTIONS},
                           "reports": {"view": True, "create": False, "edit": False, "delete": False},
                           "legal":   {"view": True, "create": False, "edit": False, "delete": False},
                           "tasks": _TASKS_OWN},
     "legal":             {**{m: {a: False for a in ACTIONS} for m in MODULES},
-                          "legal": {a: True for a in ACTIONS},
+                          "legal": {a: (a != "delete") for a in ACTIONS},
                           "tasks": _TASKS_OWN},
     "document_executive":{**{m: {a: False for a in ACTIONS} for m in MODULES},
                           "legal": {"view": True, "create": True, "edit": True, "delete": False},
@@ -1617,6 +1617,22 @@ DEFAULT_PERMISSIONS = {
     "customer":          {m: {a: False for a in ACTIONS} for m in MODULES},
 }
 
+def _effective_matrix(stored: Optional[dict]) -> dict:
+    """Stored matrix layered over code defaults (per action), with the hard delete rule applied."""
+    out: dict = {}
+    for role in ROLES:
+        out[role] = {}
+        for m in MODULES:
+            base = dict(DEFAULT_PERMISSIONS.get(role, {}).get(m, {a: False for a in ACTIONS}))
+            base.update({k: bool(v) for k, v in (((stored or {}).get(role) or {}).get(m) or {}).items() if k in ACTIONS})
+            for a in ACTIONS:
+                base.setdefault(a, False)
+            if role not in DELETE_ROLES:
+                base["delete"] = False
+            out[role][m] = base
+    return out
+
+
 
 @api.get("/permissions")
 async def get_permissions(user: dict = Depends(require_role("super_admin", "admin"))):
@@ -1624,7 +1640,7 @@ async def get_permissions(user: dict = Depends(require_role("super_admin", "admi
     if not doc:
         await db.permissions.insert_one({"_id": "matrix", "roles": DEFAULT_PERMISSIONS, "updated_at": now_iso()})
         doc = {"roles": DEFAULT_PERMISSIONS, "updated_at": now_iso()}
-    return {"modules": MODULES, "actions": ACTIONS, "roles": ROLES, "matrix": doc.get("roles", DEFAULT_PERMISSIONS), "updated_at": doc.get("updated_at")}
+    return {"modules": MODULES, "actions": ACTIONS, "roles": ROLES, "matrix": _effective_matrix(doc.get("roles")), "updated_at": doc.get("updated_at")}
 
 
 class PermissionsUpdate(BaseModel):
@@ -1633,17 +1649,17 @@ class PermissionsUpdate(BaseModel):
 
 @api.put("/permissions")
 async def update_permissions(payload: PermissionsUpdate, user: dict = Depends(require_role("super_admin", "admin"))):
-    current = ((await db.permissions.find_one({"_id": "matrix"})) or {}).get("roles") or DEFAULT_PERMISSIONS
-    matrix = {r: dict(v) for r, v in payload.matrix.items() if r in ROLES}
+    current = _effective_matrix(((await db.permissions.find_one({"_id": "matrix"})) or {}).get("roles"))
+    matrix = _effective_matrix({r: v for r, v in payload.matrix.items() if r in ROLES})
     if user["role"] != "super_admin":
         for locked in ("super_admin", "admin"):
-            if matrix.get(locked) != current.get(locked, DEFAULT_PERMISSIONS.get(locked)):
+            if matrix.get(locked) != current.get(locked):
                 raise HTTPException(403, f"Only the Super Admin can change {locked.replace('_', ' ').title()} privileges")
-    for role, mods in matrix.items():
-        if role in DELETE_ROLES:
+    for role, mods in payload.matrix.items():
+        if role in DELETE_ROLES or role not in ROLES:
             continue
         for m, acts in (mods or {}).items():
-            if isinstance(acts, dict) and acts.get("delete"):
+            if isinstance(acts, dict) and acts.get("delete") and not current.get(role, {}).get(m, {}).get("delete"):
                 raise HTTPException(400, f"Delete cannot be granted to {role.replace('_', ' ').title()} — only Admin and Super Admin may delete records")
     await db.permission_history.insert_one({"admin_id": user["id"], "admin_name": user.get("name", ""), "before": current, "after": matrix, "at": now_iso()})
     await db.permissions.update_one(
@@ -1759,10 +1775,7 @@ async def _has_perm(user: dict, module: str, action: str) -> bool:
     if action in ov:
         return bool(ov[action])
     doc = await db.permissions.find_one({"_id": "matrix"})
-    role_perms = ((doc or {}).get("roles") or {}).get(user["role"], {}).get(module)
-    if role_perms is None:
-        role_perms = DEFAULT_PERMISSIONS.get(user["role"], {}).get(module, {})
-    return bool(role_perms.get(action))
+    return bool(_effective_matrix((doc or {}).get("roles")).get(user["role"], {}).get(module, {}).get(action))
 
 
 async def _task_caps(user: dict) -> dict:
@@ -10208,6 +10221,9 @@ async def _policy_user(request: Request) -> Optional[dict]:
         return None
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
+        sess = await db.auth_sessions.find_one({"sid": payload.get("sid", "")}, {"active": 1})
+        if not sess or not sess.get("active"):
+            return None
         u = await db.users.find_one({"_id": ObjectId(payload["sub"])})
         return doc_to_out(u) if u else None
     except Exception:  # noqa: BLE001

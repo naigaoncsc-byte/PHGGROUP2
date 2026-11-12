@@ -1,0 +1,43 @@
+{
+  "summary": "Tested global delete restriction middleware, export/assign policy, permissions API, deletion log, voice delete guard (backend pytest, 25 tests) and the manager/Super Admin UI (desktop + mobile). Delete restriction itself works end-to-end (all 15 module DELETE paths + trash/empty return 403 DELETE_DENIED_MSG for manager & telecaller, logged as blocked; Super Admin deletes logged with snapshot; lead delete soft_delete=true; chat leave exempt; voice delete confirm+execute for Super Admin and blocked for manager with voice_agent log). UI hides all delete controls for manager (admin-root data-can-delete=0, 0 visible [data-perm=delete], no Trash2 icons, no nav item, perm-forbidden) and shows confirm dialog for Super Admin. CRITICAL: the stored permissions matrix in DB is a legacy 4-action matrix (no assign/export keys) and contains hr.staff.delete=true etc., which causes (1) Admin, Manager, Team Leader to be blocked from almost all exports and bulk-assign, and (2) 'Save changes' on /admin/permissions always failing with 400.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "_has_perm / export+assign middleware", "issue": "Stored db.permissions 'matrix' predates new actions: role->module dicts only have view/create/edit/delete. _has_perm returns role_perms.get(action) -> False for 'assign'/'export' (no fallback to DEFAULT_PERMISSIONS per action). Result: ADMIN (role admin) gets 403 'Export permission is not enabled' on /api/follow-ups/export.xlsx, /api/data/export.xlsx, /api/reports/staff/export and 403 'Assign permission is not enabled' on /api/leads/bulk-assign; MANAGER same (only tasks export works because 'tasks' module is missing from the stored matrix so defaults apply). Regression of existing functionality.", "priority": "CRITICAL"},
+      {"endpoint": "PUT /api/permissions", "issue": "Saving the matrix unchanged returns 400 'Delete cannot be granted to Hr…' because stored matrix (and DEFAULT_PERMISSIONS itself: hr.staff, accountant.finance, legal.legal = all ACTIONS True) contains delete:true for non-admin roles. UI save on /admin/permissions therefore ALWAYS fails; 'Reset to defaults' won't help since DEFAULT_PERMISSIONS has the same violation.", "priority": "CRITICAL"}
+    ],
+    "minor": [
+      {"endpoint": "delete_policy_middleware/_policy_user", "issue": "Decodes JWT without checking single-session validity, so a superseded (logged-out-elsewhere) non-admin token gets 403 + a 'blocked' log entry instead of 401. Low impact."},
+      {"endpoint": "GET /api/permissions", "issue": "Returns raw stored matrix; missing actions/modules (super_admin tasks/listings, all assign/export) display as unchecked in UI even though super_admin effectively has all — misleading. Merge stored matrix over DEFAULT_PERMISSIONS per action when returning."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Permissions.jsx save", "issue": "Toggling perm-telecaller-leads-export then perm-save shows toast 'Delete cannot be granted to Hr — only Admin and Super Admin may delete records'; change not persisted after reload.", "selector": "[data-testid=perm-save]", "priority": "HIGH"}
+    ],
+    "integration_issues": [
+      {"flow": "Exports / bulk assign for Admin & Manager", "issue": "Export Excel buttons (follow-ups, reports, data) and bulk-assign will return 403 for admin/manager due to backend legacy-matrix bug above.", "affected_selectors": []}
+    ],
+    "design_issues": [
+      {"screen": "/admin/permissions", "issues": ["Super Admin and Admin rows show Assign/Export (and Super Admin Tasks/Listings) unchecked because of legacy stored matrix"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration31_delete_policy.py", "/app/test_reports/pytest/pytest_iter31.xml"],
+  "action_items": [
+    "In _has_perm: if action not in role_perms (stored), fall back to DEFAULT_PERMISSIONS[role][module][action]; similarly merge defaults in GET /permissions so the UI shows the effective 6-action matrix (or migrate stored matrix on startup adding assign/export from defaults).",
+    "Fix DEFAULT_PERMISSIONS: hr.staff, accountant.finance, legal.legal must have delete False (use {a: a != 'delete'}).",
+    "In PUT /permissions either coerce delete=False for non-admin roles silently (and still reject only when the user explicitly toggled it) or migrate the stored matrix once to strip delete:true from non-admin roles; otherwise the UI can never save.",
+    "Optionally validate session (token version) in _policy_user so stale tokens return 401."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 10k+ lines — middleware/permissions should be split into modules.",
+    "soft_delete expression relies on and/or precedence; add parentheses for clarity.",
+    "Lead row delete button lacked data-testid (added lead-delete-{id})."
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration31_delete_policy.py", "/app/frontend/src/pages/admin/Leads.jsx (added data-testid lead-delete-{id})"],
+  "success_rate": {"backend": "84% (21/25; 4 failures all from the legacy-matrix/defaults bugs)", "frontend": "90%"},
+  "seed_data_creation": "Created TEST_ leads (TEST_SoftDel Lead, TEST_VoiceDel xxxxx, TEST_Mgr Lead31) – left in Lead Recycle Bin (soft-deleted); TEST_ tasks deleted; TEST admin users created then deleted; TEST_Room31 chat room deleted. test_mgr_a voice access set back OFF. Permissions matrix restored to original after admin-PUT test. Deletion_log entries created by tests remain (audit log).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: cd /app/backend && pytest tests/test_iteration31_delete_policy.py -n 0. TestRegression + test_mgr_assign_not_policy_blocked + test_admin_can_change_telecaller should pass once matrix fallback/default fixes land. Voice tests use unique lead name (old 'TEST_Voice Lead' duplicates exist from iter30). Manager UI delete-hiding and Super Admin confirm dialog verified passing.",
+  "rca of the issue": "db.permissions {_id:'matrix'} was last saved 2026-07-09 with 4 actions. New ACTIONS adds assign/export, but _has_perm only falls back to defaults when the whole module entry is missing, not per action -> False. Also stored + default matrices contain delete:true for hr/accountant/legal, which the new PUT validation rejects, so any save of the loaded matrix fails. Repro: GET /api/permissions as super admin, PUT the same matrix back -> 400; login as admin role, GET /api/follow-ups/export.xlsx -> 403."
+}
