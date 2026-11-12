@@ -9225,9 +9225,10 @@ async def comm_report(period: Literal["daily", "weekly", "monthly"] = "daily", d
 # ==========================================================================
 # AI VOICE AGENT PERMISSIONS — independent of CRM login & GPS (admin controlled)
 # ==========================================================================
-VOICE_COMMANDS = ["add_edit_leads", "search_leads", "update_followups", "make_calls", "send_whatsapp", "set_reminders", "check_attendance", "view_reports", "view_team_performance", "assign_leads"]
-VOICE_COMMAND_LABEL = {"add_edit_leads": "Add & edit leads", "search_leads": "Search leads", "update_followups": "Update follow-ups", "make_calls": "Make calls", "send_whatsapp": "Send WhatsApp messages",
-                       "set_reminders": "Set reminders", "check_attendance": "Check attendance", "view_reports": "View reports", "view_team_performance": "View team performance", "assign_leads": "Assign leads"}
+VOICE_COMMANDS = ["leads", "customers", "followups", "communications", "properties", "site_visits", "deals", "payments", "attendance", "employees", "tasks", "goals", "reports", "documents", "notifications", "admin_settings"]
+VOICE_COMMAND_LABEL = {"leads": "Leads (add, search, edit, assign)", "customers": "Customers", "followups": "Follow-ups", "communications": "Calls & WhatsApp", "properties": "Properties & listings", "site_visits": "Site visits",
+                       "deals": "Booking, agreement & loan stages", "payments": "Payments, bills & commission", "attendance": "Attendance & leave", "employees": "Employees & team performance", "tasks": "Tasks & to-do",
+                       "goals": "Goals & targets", "reports": "MIS reports", "documents": "Legal documents", "notifications": "Reminders, agenda & notes", "admin_settings": "Admin settings"}
 
 
 class VoicePermIn(BaseModel):
@@ -9316,23 +9317,827 @@ async def voice_permissions_history(user_id: Optional[str] = None, limit: int = 
     return {"items": [doc_to_out(d) for d in docs]}
 
 
-async def _require_voice(user: dict, command: str) -> None:
-    """Backend enforcement for every voice command: live check against MongoDB, independent of CRM role."""
+# ==========================================================================
+# AI VOICE WORK AGENT — Hindi / English / Hinglish, executes real CRM actions
+# through the existing /api endpoints (same RBAC, same session, same identity).
+# ==========================================================================
+from emergentintegrations.llm.chat import LlmChat, UserMessage, TextDelta, ToolCallStart, ToolCallReady, StreamDone  # noqa: E402
+
+VOICE_INTERNAL_API = os.environ["VOICE_INTERNAL_API"]
+VOICE_MODEL = ("openai", "gpt-5.4")
+DEAL_STAGES = {"booking", "sale_agreement", "loan_documentation", "loan_sanction", "loan_disbursement", "key_handover"}
+_VOICE_LEGACY_MAP = {"add_edit_leads": "leads", "search_leads": "leads", "assign_leads": "leads", "update_followups": "followups", "make_calls": "communications",
+                     "send_whatsapp": "communications", "set_reminders": "notifications", "check_attendance": "attendance", "view_reports": "reports", "view_team_performance": "reports"}
+
+
+@app.on_event("startup")
+async def _voice_migrate_legacy_permissions():
+    async for u in db.users.find({"voice_permissions": {"$exists": True}}, {"voice_permissions": 1}):
+        perms = u.get("voice_permissions") or {}
+        if not any(k in _VOICE_LEGACY_MAP for k in perms):
+            continue
+        new = {m: bool(perms.get(m, False)) for m in VOICE_COMMANDS}
+        for old, mod in _VOICE_LEGACY_MAP.items():
+            if perms.get(old):
+                new[mod] = True
+        await db.users.update_one({"_id": u["_id"]}, {"$set": {"voice_permissions": new}})
+
+
+class VoiceChatIn(BaseModel):
+    session_id: str
+    text: str
+    lang: Optional[str] = "auto"
+    context: Optional[dict] = None
+
+
+class _VoiceCtx:
+    """Forwards the caller's own cookie/bearer to the internal API so every action runs as that employee."""
+
+    def __init__(self, request: Request, user: dict):
+        self.user = user
+        self.headers = {k: v for k, v in request.headers.items() if k.lower() in ("cookie", "authorization")}
+        self.effects: List[dict] = []
+
+    async def call(self, method: str, path: str, json_body: Optional[dict] = None, params: Optional[dict] = None):
+        params = {k: v for k, v in (params or {}).items() if v not in (None, "", [])}
+        async with httpx.AsyncClient(base_url=VOICE_INTERNAL_API, timeout=40) as c:
+            r = await c.request(method, path, json=json_body, params=params, headers=self.headers)
+        if r.status_code >= 400:
+            try:
+                detail = r.json().get("detail")
+            except Exception:
+                detail = r.text[:200]
+            if not isinstance(detail, str):
+                detail = json.dumps(detail)[:300]
+            if r.status_code == 403:
+                detail = f"Not permitted by CRM role permissions: {detail}"
+            return {"error": detail, "status": r.status_code}
+        try:
+            return r.json()
+        except Exception:
+            return {"ok": True}
+
+
+VOICE_TOOLS: dict = {}
+_JTYPE = {"s": "string", "n": "number", "i": "integer", "b": "boolean"}
+
+
+def vtool(module: str, desc: str, params: Optional[dict] = None, required: Optional[List[str]] = None, sensitive: bool = False):
+    def deco(fn):
+        props = {}
+        for k, v in (params or {}).items():
+            t, d = v.split("|", 1)
+            if t.startswith("e:"):
+                props[k] = {"type": "string", "enum": t[2:].split(","), "description": d}
+            else:
+                props[k] = {"type": _JTYPE[t], "description": d}
+        VOICE_TOOLS[fn.__name__.removeprefix("va_")] = {"module": module, "desc": desc, "schema": {"type": "object", "properties": props, "required": required or []}, "sensitive": sensitive, "fn": fn}
+        return fn
+    return deco
+
+
+def _is_err(x) -> bool:
+    return isinstance(x, dict) and ("error" in x or "ambiguous" in x)
+
+
+def _lead_brief(d: dict) -> dict:
+    return {"lead_id": d.get("id"), "name": d.get("name"), "phone": d.get("phone"), "stage": d.get("stage"), "temperature": d.get("temperature"), "interest": d.get("interest"), "city": d.get("city"),
+            "budget": [d.get("budget_min"), d.get("budget_max")], "assigned_to": d.get("assigned_to_name"), "owner_id": d.get("assigned_to"), "next_follow_up": d.get("follow_up_date"), "source": d.get("source")}
+
+
+async def _resolve_lead(ctx: _VoiceCtx, a: dict):
+    lid = (a.get("lead_id") or "").strip()
+    if not lid and ctx.user.get("_ctx_lead_id") and not (a.get("lead_query") or "").strip():
+        lid = ctx.user["_ctx_lead_id"]
+    if lid:
+        d = await ctx.call("GET", f"/leads/{lid}/detail")
+        return d if _is_err(d) else d
+    q = (a.get("lead_query") or "").strip()
+    if not q:
+        return {"error": "Which lead/customer? Ask the user for the name or mobile number."}
+    rows = await ctx.call("GET", "/leads", params={"search": q})
+    if _is_err(rows):
+        return rows
+    exact = [r for r in rows if (r.get("name") or "").strip().lower() == q.lower() or (r.get("phone") or "").endswith(q[-10:])]
+    rows = exact or rows
+    if not rows:
+        return {"error": f"No lead found matching '{q}' that you are allowed to see."}
+    if len(rows) > 1:
+        return {"ambiguous": [_lead_brief(r) for r in rows[:6]], "instruction": "Several leads match. List them briefly (name, phone, stage) and ask the user which one."}
+    return await ctx.call("GET", f"/leads/{rows[0]['id']}/detail")
+
+
+async def _resolve_staff(ctx: _VoiceCtx, q: str, for_assignment: bool = False):
+    q = (q or "").strip().lower()
+    if not q:
+        return {"error": "Which employee? Ask the user for the staff member's name."}
+    if for_assignment:
+        res = await ctx.call("GET", "/staff/eligible-for-leads")
+        pool = res.get("items", []) if not _is_err(res) else res
+    else:
+        pool = await ctx.call("GET", "/chat/contacts")
+    if _is_err(pool):
+        return pool
+    if q in ("me", "myself", "mujhe", "main", "mai", "khud"):
+        return {"id": ctx.user["id"], "name": ctx.user.get("name", "")}
+    hits = [s for s in pool if q == (s.get("name") or "").lower()] or [s for s in pool if q in (s.get("name") or "").lower()] or [s for s in pool if q.split()[0] in (s.get("name") or "").lower()]
+    if not hits:
+        return {"error": f"No employee named '{q}' is available to you."}
+    if len(hits) > 1:
+        return {"ambiguous": [{"id": s["id"], "name": s["name"], "role": s.get("role", "")} for s in hits[:6]], "instruction": "Several employees match. Ask the user which one."}
+    return {"id": hits[0]["id"], "name": hits[0]["name"]}
+
+
+def _money(v) -> str:
+    try:
+        return f"₹{float(v):,.0f}"
+    except Exception:
+        return str(v)
+
+
+# ---------- Leads ----------
+@vtool("leads", "Search leads by name, mobile, interest, city or stage. Use for 'find/show/dikhao leads'.",
+       {"query": "s|name, phone fragment, city or keyword", "stage": "s|optional stage: new, contacted, follow_up, site_visit, booking, sale_agreement, loan_documentation, loan_sanction, loan_disbursement, key_handover, lost", "limit": "i|max rows (default 10)"})
+async def va_search_leads(ctx, a):
+    rows = await ctx.call("GET", "/leads", params={"search": a.get("query"), "stage": a.get("stage")})
+    if _is_err(rows):
+        return rows
+    n = int(a.get("limit") or 10)
+    return {"count": len(rows), "leads": [_lead_brief(r) for r in rows[:n]]}
+
+
+@vtool("leads", "Get full details of one lead (by id, by name/phone query, or the lead open on screen).", {"lead_id": "s|lead id if known", "lead_query": "s|name or mobile to look up"})
+async def va_get_lead_details(ctx, a):
+    d = await _resolve_lead(ctx, a)
+    if _is_err(d):
+        return d
+    ctx.effects.append({"navigate": f"/admin/leads/{d['id']}"})
+    return {**_lead_brief(d), "notes": d.get("notes"), "deal_type": d.get("deal_type"), "property_type": d.get("property_type"), "created_at": d.get("created_at"), "counts": d.get("counts")}
+
+
+@vtool("leads", "Create a new lead. Needs at least name and 10-digit mobile.",
+       {"name": "s|customer name", "phone": "s|10-digit mobile", "interest": "s|what they want e.g. 2 BHK in Palghar", "city": "s|city/location", "budget_min": "n|min budget in rupees", "budget_max": "n|max budget in rupees",
+        "deal_type": "e:sale,rent,lease|deal type", "property_type": "s|flat/shop/plot etc", "temperature": "e:cold,warm,hot|lead temperature", "source": "s|lead source e.g. walk_in, referral, website, facebook, call", "notes": "s|extra remarks", "follow_up_date": "s|YYYY-MM-DD next follow-up"},
+       ["name", "phone"], sensitive=True)
+async def va_create_lead(ctx, a, dry_run=False):
+    body = {k: a[k] for k in ("name", "phone", "interest", "city", "budget_min", "budget_max", "deal_type", "property_type", "temperature", "source", "notes", "follow_up_date") if a.get(k) not in (None, "")}
+    body.setdefault("source", "call")
+    if dry_run:
+        return f"Create lead: {body['name']}, mobile {body['phone']}" + (f", interest {body['interest']}" if body.get("interest") else "") + (f", city {body['city']}" if body.get("city") else "") + (f", budget {_money(body.get('budget_min') or 0)}–{_money(body.get('budget_max') or 0)}" if body.get("budget_max") else "")
+    r = await ctx.call("POST", "/leads", body)
+    if not _is_err(r):
+        ctx.effects.append({"navigate": f"/admin/leads/{r['id']}"})
+        return {"ok": True, "lead": _lead_brief(r)}
+    return r
+
+
+@vtool("leads", "Update fields of an existing lead (interest, budget, city, temperature, notes, phone, name, follow_up_date).",
+       {"lead_id": "s|lead id", "lead_query": "s|name or mobile", "name": "s|", "phone": "s|", "interest": "s|", "city": "s|", "budget_min": "n|", "budget_max": "n|", "temperature": "e:cold,warm,hot|", "notes": "s|append remarks", "follow_up_date": "s|YYYY-MM-DD", "property_type": "s|", "deal_type": "e:sale,rent,lease|"}, sensitive=True)
+async def va_update_lead(ctx, a, dry_run=False):
+    d = await _resolve_lead(ctx, a)
+    if _is_err(d):
+        return d
+    changes = {k: a[k] for k in ("name", "phone", "interest", "city", "budget_min", "budget_max", "temperature", "follow_up_date", "property_type", "deal_type") if a.get(k) not in (None, "")}
+    if a.get("notes"):
+        changes["notes"] = ((d.get("notes") or "") + "\n" + a["notes"]).strip()
+    if not changes:
+        return {"error": "Nothing to update — ask what should change."}
+    if dry_run:
+        return f"Update lead {d['name']}: " + ", ".join(f"{k} → {v}" for k, v in changes.items())
+    body = {k: d.get(k) for k in LeadIn.model_fields if d.get(k) is not None}
+    body.update(changes)
+    r = await ctx.call("PUT", f"/leads/{d['id']}", body)
+    return r if _is_err(r) else {"ok": True, "lead": _lead_brief(r)}
+
+
+@vtool("leads", "Assign / transfer a lead to an employee.", {"lead_id": "s|", "lead_query": "s|lead name or mobile", "staff": "s|employee name (or 'me')"}, ["staff"], sensitive=True)
+async def va_assign_lead(ctx, a, dry_run=False):
+    d = await _resolve_lead(ctx, a)
+    if _is_err(d):
+        return d
+    s = await _resolve_staff(ctx, a.get("staff"), for_assignment=True)
+    if _is_err(s):
+        return s
+    if dry_run:
+        return f"Assign lead {d['name']} ({d.get('phone')}) to {s['name']}"
+    body = {k: d.get(k) for k in LeadIn.model_fields if d.get(k) is not None}
+    body.update({"assigned_to": s["id"], "assigned_to_name": s["name"]})
+    r = await ctx.call("PUT", f"/leads/{d['id']}", body)
+    return r if _is_err(r) else {"ok": True, "lead": _lead_brief(r)}
+
+
+@vtool("leads", "Move a lead to another journey stage (contacted, follow_up, site_visit, booking, sale_agreement, loan_documentation, loan_sanction, loan_disbursement, key_handover, lost). Deal stages need the Deals permission.",
+       {"lead_id": "s|", "lead_query": "s|", "stage": "s|target stage key", "note": "s|remark"}, ["stage"])
+async def va_move_lead_stage(ctx, a):
+    st = (a.get("stage") or "").strip().lower().replace(" ", "_").replace("-", "_")
+    if st in DEAL_STAGES and not await _voice_allowed(ctx.user, "deals"):
+        return {"error": "Deals (booking/agreement/loan) permission is not enabled for your voice agent."}
+    d = await _resolve_lead(ctx, a)
+    if _is_err(d):
+        return d
+    r = await ctx.call("POST", f"/leads/{d['id']}/advance-journey", {"to": st, "note": a.get("note") or "via voice agent"})
+    return r if _is_err(r) else {"ok": True, "lead": d["name"], "stage": st, "label": JOURNEY_LABEL.get(st, st)}
+
+
+@vtool("leads", "Move a lead to the recycle bin (soft delete).", {"lead_id": "s|", "lead_query": "s|"}, sensitive=True)
+async def va_delete_lead(ctx, a, dry_run=False):
+    d = await _resolve_lead(ctx, a)
+    if _is_err(d):
+        return d
+    if dry_run:
+        return f"Delete lead {d['name']} ({d.get('phone')}) — it will go to the recycle bin"
+    r = await ctx.call("DELETE", f"/leads/{d['id']}")
+    return r if _is_err(r) else {"ok": True, "deleted": d["name"]}
+
+
+@vtool("deals", "Show the deal pipeline: leads in booking / agreement / loan / handover stages, optionally for one stage.", {"stage": "s|optional deal stage key"})
+async def va_deal_pipeline(ctx, a):
+    rows = await ctx.call("GET", "/leads", params={"stage": a.get("stage")})
+    if _is_err(rows):
+        return rows
+    rows = [r for r in rows if r.get("stage") in DEAL_STAGES]
+    by = {}
+    for r in rows:
+        by.setdefault(JOURNEY_LABEL.get(r["stage"], r["stage"]), []).append(f"{r.get('name')} ({r.get('assigned_to_name') or 'unassigned'})")
+    return {"total": len(rows), "by_stage": by}
+
+
+# ---------- Customers ----------
+@vtool("customers", "Search customers (buyers/sellers/tenants) by name, phone or city.", {"query": "s|", "customer_type": "s|buyer/seller/tenant/landlord"})
+async def va_search_customers(ctx, a):
+    rows = await ctx.call("GET", "/customers", params={"search": a.get("query"), "customer_type": a.get("customer_type")})
+    return rows if _is_err(rows) else {"count": len(rows), "customers": [{"customer_id": r["id"], "name": r.get("name"), "phone": r.get("phone"), "type": r.get("customer_type"), "city": r.get("city")} for r in rows[:12]]}
+
+
+@vtool("customers", "Create a customer record.", {"name": "s|", "phone": "s|10-digit", "customer_type": "s|buyer/seller/tenant/landlord", "city": "s|", "address": "s|", "notes": "s|"}, ["name", "phone"], sensitive=True)
+async def va_create_customer(ctx, a, dry_run=False):
+    body = {k: a[k] for k in ("name", "phone", "customer_type", "city", "address", "notes") if a.get(k)}
+    if dry_run:
+        return f"Create customer {body['name']}, mobile {body['phone']}, type {body.get('customer_type', 'buyer')}"
+    r = await ctx.call("POST", "/customers", body)
+    return r if _is_err(r) else {"ok": True, "customer_id": r["id"], "name": r["name"]}
+
+
+# ---------- Follow-ups ----------
+@vtool("followups", "List follow-ups: today's, upcoming, overdue/pending, completed, or for one lead.",
+       {"scope": "e:today,upcoming,overdue,completed,all|which set", "lead_id": "s|", "lead_query": "s|", "date_from": "s|YYYY-MM-DD", "date_to": "s|YYYY-MM-DD", "status": "e:pending,in_progress,completed,missed|"})
+async def va_list_followups(ctx, a):
+    lid = a.get("lead_id")
+    if not lid and a.get("lead_query"):
+        d = await _resolve_lead(ctx, a)
+        if _is_err(d):
+            return d
+        lid = d["id"]
+    res = await ctx.call("GET", "/follow-ups", params={"scope": a.get("scope") or "today", "lead_id": lid, "date_from": a.get("date_from"), "date_to": a.get("date_to"), "status": a.get("status")})
+    if _is_err(res):
+        return res
+    items = res.get("items", res) if isinstance(res, (dict, list)) else []
+    return {"count": len(items), "follow_ups": [{"follow_up_id": f.get("id"), "lead": f.get("lead_name"), "phone": f.get("phone") or f.get("lead_phone"), "date": f.get("follow_up_date"), "time": f.get("follow_up_time"), "type": f.get("type"), "status": f.get("status"), "priority": f.get("priority"), "next_action": f.get("next_action"), "assigned_to": f.get("assigned_to_name")} for f in items[:15]]}
+
+
+@vtool("followups", "Schedule a follow-up for a lead.", {"lead_id": "s|", "lead_query": "s|", "follow_up_date": "s|YYYY-MM-DD", "follow_up_time": "s|HH:MM 24h", "type": "e:Phone Call,WhatsApp,SMS,Email,Office Visit,Site Visit|", "priority": "e:High,Medium,Low|", "next_action": "s|what to do", "conversation": "s|summary of talk"}, ["follow_up_date"])
+async def va_create_followup(ctx, a):
+    d = await _resolve_lead(ctx, a)
+    if _is_err(d):
+        return d
+    body = {"lead_id": d["id"], "follow_up_date": a["follow_up_date"], "follow_up_time": a.get("follow_up_time") or "", "type": a.get("type") or "Phone Call", "priority": a.get("priority") or "Medium", "next_action": a.get("next_action") or "", "conversation": a.get("conversation") or "", "phone": d.get("phone") or ""}
+    r = await ctx.call("POST", "/follow-ups", body)
+    return r if _is_err(r) else {"ok": True, "follow_up_id": r.get("id"), "lead": d["name"], "date": body["follow_up_date"], "time": body["follow_up_time"]}
+
+
+@vtool("followups", "Mark a follow-up completed, missed or in progress; or reschedule it to a new date/time; or add remarks.",
+       {"follow_up_id": "s|id from list_followups", "action": "e:complete,missed,in_progress,reschedule,remark|", "date": "s|new date YYYY-MM-DD for reschedule", "time": "s|new time HH:MM", "remarks": "s|"}, ["follow_up_id", "action"])
+async def va_update_followup(ctx, a):
+    fid, act = a["follow_up_id"], a["action"]
+    if act == "complete":
+        r = await ctx.call("PATCH", f"/follow-ups/{fid}/complete")
+    elif act in ("missed", "in_progress"):
+        r = await ctx.call("PATCH", f"/follow-ups/{fid}/status", {"status": act})
+    else:
+        r = await ctx.call("POST", f"/daily-agenda/follow_up/{fid}/action", {"action": act, "date": a.get("date") or "", "time": a.get("time") or "", "remarks": a.get("remarks") or ""})
+    return r if _is_err(r) else {"ok": True, "action": act}
+
+
+# ---------- Communications ----------
+@vtool("communications", "Start a normal phone call or a WhatsApp voice call to a lead. Opens the dialer on the employee's phone and logs the attempt.", {"lead_id": "s|", "lead_query": "s|", "channel": "e:call,wa_call|call = normal mobile call, wa_call = WhatsApp call"}, ["channel"])
+async def va_start_call(ctx, a):
+    d = await _resolve_lead(ctx, a)
+    if _is_err(d):
+        return d
+    r = await ctx.call("POST", "/comms/start", {"lead_id": d["id"], "channel": a["channel"]})
+    if _is_err(r):
+        return r
+    ctx.effects.append({"launch": r["launch_url"], "label": f"{'WhatsApp call' if a['channel'] == 'wa_call' else 'Call'} {d['name']}"})
+    return {"ok": True, "comm_id": r["id"], "lead": d["name"], "phone": d.get("phone"), "note": "Dialer opened. After the call ask the user for the outcome and use log_call_outcome with this comm_id."}
+
+
+@vtool("communications", "Send a WhatsApp message or SMS to a lead (opens WhatsApp/SMS app with the text ready).", {"lead_id": "s|", "lead_query": "s|", "message": "s|full message text", "channel": "e:wa_msg,sms|"}, ["message"], sensitive=True)
+async def va_send_message(ctx, a, dry_run=False):
+    d = await _resolve_lead(ctx, a)
+    if _is_err(d):
+        return d
+    ch = a.get("channel") or "wa_msg"
+    if dry_run:
+        return f"Send {'WhatsApp' if ch == 'wa_msg' else 'SMS'} to {d['name']} ({d.get('phone')}): \"{a['message']}\""
+    r = await ctx.call("POST", "/comms/start", {"lead_id": d["id"], "channel": ch, "message": a["message"]})
+    if _is_err(r):
+        return r
+    ctx.effects.append({"launch": r["launch_url"], "label": f"Open {'WhatsApp' if ch == 'wa_msg' else 'SMS'} for {d['name']}"})
+    return {"ok": True, "comm_id": r["id"], "lead": d["name"]}
+
+
+@vtool("communications", "Record the outcome of a call just made (answered / not answered / busy / rejected) with duration and remarks.",
+       {"comm_id": "s|id returned by start_call", "result": "e:answered,not_answered,busy,rejected,failed|", "duration_seconds": "i|talk time in seconds (manual)", "remarks": "s|", "next_follow_up_date": "s|YYYY-MM-DD", "next_follow_up_time": "s|HH:MM"}, ["comm_id", "result"])
+async def va_log_call_outcome(ctx, a):
+    r = await ctx.call("POST", f"/comms/{a['comm_id']}/outcome", {k: a.get(k) for k in ("result", "duration_seconds", "remarks", "next_follow_up_date", "next_follow_up_time") if a.get(k) not in (None, "")})
+    return r if _is_err(r) else {"ok": True}
+
+
+@vtool("communications", "Call/WhatsApp history of a lead.", {"lead_id": "s|", "lead_query": "s|"})
+async def va_communication_history(ctx, a):
+    d = await _resolve_lead(ctx, a)
+    if _is_err(d):
+        return d
+    r = await ctx.call("GET", "/comms", params={"lead_id": d["id"]})
+    return r if _is_err(r) else {"lead": d["name"], "items": [{"channel": i.get("channel_label"), "result": i.get("result"), "when": i.get("started_at") or i.get("created_at"), "by": i.get("staff_name"), "remarks": i.get("remarks")} for i in r.get("items", [])[:15]]}
+
+
+# ---------- Properties ----------
+@vtool("properties", "Search property listings and inventory (e.g. '2 BHK under 30 lakh in Palghar', shops for rent).",
+       {"query": "s|free text / project / location", "city": "s|", "bedrooms": "i|BHK", "max_price": "n|max price in rupees", "min_price": "n|", "purpose": "e:sale,rent|", "property_type": "s|flat/shop/bungalow/plot/office"})
+async def va_search_properties(ctx, a):
+    lst = await ctx.call("GET", "/listings", params={"q": a.get("query"), "city": a.get("city"), "purpose": a.get("purpose"), "property_type": a.get("property_type")})
+    inv = await ctx.call("GET", "/properties", params={"search": a.get("query"), "city": a.get("city"), "listing_type": a.get("purpose")})
+    out = []
+    for r in (lst.get("items", lst) if not _is_err(lst) else []):
+        out.append({"id": r.get("id"), "module": "listing", "title": r.get("title"), "config": r.get("configuration"), "price": r.get("price"), "location": r.get("location") or r.get("address"), "city": r.get("city"), "type": r.get("property_type"), "purpose": r.get("purpose"), "status": r.get("status")})
+    for r in (inv.get("items", inv) if not _is_err(inv) else []):
+        out.append({"id": r.get("id"), "module": "inventory", "title": r.get("title"), "config": f"{r.get('bedrooms') or ''} BHK".strip(), "price": r.get("price"), "location": r.get("address"), "city": r.get("city"), "type": r.get("property_type"), "purpose": r.get("listing_type"), "status": r.get("status")})
+    bhk, mx, mn = a.get("bedrooms"), a.get("max_price"), a.get("min_price")
+    if bhk:
+        out = [o for o in out if str(bhk) in (o.get("config") or "")]
+    if mx:
+        out = [o for o in out if (o.get("price") or 0) <= float(mx)]
+    if mn:
+        out = [o for o in out if (o.get("price") or 0) >= float(mn)]
+    return {"count": len(out), "properties": out[:12]}
+
+
+@vtool("properties", "Add a new property listing (saved as draft; admin can publish later).",
+       {"title": "s|", "property_type": "e:flat,shop,bungalow,plot,office,other|", "purpose": "e:sale,rent|", "location": "s|area e.g. Palghar West", "city": "s|", "price": "n|rupees", "configuration": "s|e.g. 2 BHK", "carpet_area": "n|sq ft", "project_name": "s|", "description": "s|"}, ["title"], sensitive=True)
+async def va_create_property_listing(ctx, a, dry_run=False):
+    body = {k: a[k] for k in ("title", "property_type", "purpose", "location", "city", "price", "configuration", "carpet_area", "project_name", "description") if a.get(k) not in (None, "")}
+    if dry_run:
+        return f"Add listing '{body['title']}' ({body.get('configuration', '')} {body.get('property_type', 'flat')} for {body.get('purpose', 'sale')}) at {body.get('location', '')} {body.get('city', '')}, price {_money(body.get('price', 0))}"
+    r = await ctx.call("POST", "/listings", body)
+    if not _is_err(r):
+        ctx.effects.append({"navigate": "/admin/listings"})
+        return {"ok": True, "listing_id": r.get("id"), "title": r.get("title"), "status": r.get("status")}
+    return r
+
+
+@vtool("properties", "Publish, unpublish or archive a website listing.", {"listing_id": "s|", "status": "e:published,unpublished,archived,draft|"}, ["listing_id", "status"], sensitive=True)
+async def va_set_listing_status(ctx, a, dry_run=False):
+    if dry_run:
+        return f"Set listing {a['listing_id']} status to {a['status']}"
+    r = await ctx.call("PATCH", f"/listings/{a['listing_id']}/status", {"status": a["status"]})
+    return r if _is_err(r) else {"ok": True, "status": a["status"]}
+
+
+# ---------- Site visits ----------
+@vtool("site_visits", "List site visits (optionally for a lead or by status).", {"lead_id": "s|", "lead_query": "s|", "status": "e:scheduled,completed,cancelled|"})
+async def va_list_site_visits(ctx, a):
+    lid = a.get("lead_id")
+    if not lid and a.get("lead_query"):
+        d = await _resolve_lead(ctx, a)
+        if _is_err(d):
+            return d
+        lid = d["id"]
+    r = await ctx.call("GET", "/site-visits", params={"lead_id": lid, "status": a.get("status")})
+    return r if _is_err(r) else {"count": len(r), "site_visits": [{"site_visit_id": v.get("id"), "lead": v.get("lead_name"), "address": v.get("property_address"), "date": v.get("visit_date"), "time": v.get("visit_time"), "status": v.get("status")} for v in r[:15]]}
+
+
+@vtool("site_visits", "Schedule a site visit for a lead.", {"lead_id": "s|", "lead_query": "s|", "property_address": "s|where", "visit_date": "s|YYYY-MM-DD", "visit_time": "s|HH:MM", "notes": "s|"}, ["property_address", "visit_date"])
+async def va_schedule_site_visit(ctx, a):
+    d = await _resolve_lead(ctx, a)
+    if _is_err(d):
+        return d
+    r = await ctx.call("POST", "/site-visits", {"lead_id": d["id"], "property_address": a["property_address"], "visit_date": a["visit_date"], "visit_time": a.get("visit_time") or "", "notes": a.get("notes") or ""})
+    return r if _is_err(r) else {"ok": True, "site_visit_id": r.get("id"), "lead": d["name"], "date": a["visit_date"], "time": a.get("visit_time")}
+
+
+@vtool("site_visits", "Mark a site visit completed or reschedule it.", {"site_visit_id": "s|", "action": "e:complete,reschedule,remark|", "date": "s|", "time": "s|", "remarks": "s|"}, ["site_visit_id", "action"])
+async def va_update_site_visit(ctx, a):
+    r = await ctx.call("POST", f"/daily-agenda/site_visit/{a['site_visit_id']}/action", {"action": a["action"], "date": a.get("date") or "", "time": a.get("time") or "", "remarks": a.get("remarks") or ""})
+    return r if _is_err(r) else {"ok": True}
+
+
+# ---------- Payments / bills / commission ----------
+def _bill_brief(b: dict) -> dict:
+    return {"bill_id": b.get("id"), "bill_no": b.get("bill_no"), "customer": b.get("customer_name"), "project": b.get("project_name"), "flat": b.get("flat_number"), "agreement_value": b.get("total_agreement_value"), "booking_amount": b.get("booking_amount"),
+            "loan_amount": b.get("loan_amount"), "bank": b.get("bank_name"), "brokerage": b.get("brokerage_amount"), "final_payable": b.get("final_payable"), "received": b.get("amount_received"), "balance_due": b.get("balance_due"), "payment_status": b.get("payment_status"), "agreement_date": b.get("agreement_date")}
+
+
+@vtool("payments", "List brokerage bills / payments (filter by customer, project, payment status).", {"customer": "s|", "project": "s|", "payment_status": "e:unpaid,partial,paid|", "date_from": "s|", "date_to": "s|"})
+async def va_list_bills(ctx, a):
+    r = await ctx.call("GET", "/bills", params={k: a.get(k) for k in ("customer", "project", "payment_status", "date_from", "date_to")})
+    items = r.get("items", r) if not _is_err(r) else None
+    return r if items is None else {"count": len(items), "bills": [_bill_brief(b) for b in items[:12]]}
+
+
+@vtool("payments", "Record a payment received against a customer's bill (brokerage/commission). Resolves the bill by customer name if bill_id not given.",
+       {"bill_id": "s|", "customer": "s|customer name on bill", "amount": "n|amount received in rupees", "payment_date": "s|YYYY-MM-DD (default today)", "payment_mode": "s|cash/UPI/cheque/NEFT", "transaction_ref": "s|"}, ["amount"], sensitive=True)
+async def va_record_payment(ctx, a, dry_run=False):
+    if a.get("bill_id"):
+        b = await ctx.call("GET", f"/bills/{a['bill_id']}")
+    else:
+        r = await ctx.call("GET", "/bills", params={"customer": a.get("customer")})
+        if _is_err(r):
+            return r
+        items = r.get("items", r)
+        if not items:
+            return {"error": f"No bill found for '{a.get('customer')}'."}
+        if len(items) > 1:
+            return {"ambiguous": [_bill_brief(x) for x in items[:6]], "instruction": "Several bills match; ask which bill (bill no / project / flat)."}
+        b = items[0]
+    if _is_err(b):
+        return b
+    amt = float(a["amount"])
+    new_recv = float(b.get("amount_received") or 0) + amt
+    payable = float(b.get("final_payable") or 0)
+    bal = max(payable - new_recv, 0)
+    status = "paid" if payable and new_recv >= payable else ("partial" if new_recv > 0 else "unpaid")
+    if dry_run:
+        return f"Record payment of {_money(amt)} on bill {b.get('bill_no')} for {b.get('customer_name')} ({b.get('project_name') or ''}). Total received becomes {_money(new_recv)}, balance {_money(bal)}, status {status}"
+    body = {k: b.get(k) for k in BillIn.model_fields if b.get(k) is not None}
+    body.update({"amount_received": new_recv, "balance_due": bal, "payment_status": status, "payment_date": a.get("payment_date") or _ist_now().date().isoformat(), "payment_mode": a.get("payment_mode") or b.get("payment_mode") or "", "transaction_ref": a.get("transaction_ref") or b.get("transaction_ref") or ""})
+    r = await ctx.call("PATCH", f"/bills/{b['id']}", body)
+    return r if _is_err(r) else {"ok": True, "bill": _bill_brief(r)}
+
+
+@vtool("payments", "Commission / brokerage summary across bills (total brokerage, received, balance) optionally for a date range or project.", {"date_from": "s|", "date_to": "s|", "project": "s|"})
+async def va_commission_summary(ctx, a):
+    r = await ctx.call("GET", "/bills", params={k: a.get(k) for k in ("date_from", "date_to", "project")})
+    if _is_err(r):
+        return r
+    items = r.get("items", r)
+    tot = sum(float(b.get("brokerage_amount") or 0) for b in items)
+    pay = sum(float(b.get("final_payable") or 0) for b in items)
+    rec = sum(float(b.get("amount_received") or 0) for b in items)
+    return {"bills": len(items), "brokerage_total": tot, "final_payable_total": pay, "received_total": rec, "balance_total": max(pay - rec, 0), "unpaid_bills": sum(1 for b in items if (b.get("payment_status") or "unpaid") != "paid")}
+
+
+# ---------- Attendance ----------
+@vtool("attendance", "Attendance: today's/any date attendance list (managers) or summary; employees see their own login hours.", {"date": "s|YYYY-MM-DD", "start_date": "s|", "end_date": "s|", "staff": "s|employee name"})
+async def va_check_attendance(ctx, a):
+    sid = None
+    if a.get("staff"):
+        s = await _resolve_staff(ctx, a["staff"])
+        if _is_err(s):
+            return s
+        sid = s["id"]
+    r = await ctx.call("GET", "/attendance", params={"date": a.get("date") or (None if a.get("start_date") else _ist_now().date().isoformat()), "start_date": a.get("start_date"), "end_date": a.get("end_date"), "staff_id": sid})
+    if _is_err(r) and r.get("status") == 403:
+        r = await ctx.call("GET", "/attendance/login-hours", params={"date": a.get("date")})
+    if _is_err(r):
+        return r
+    rows = r if isinstance(r, list) else r.get("items", r)
+    if isinstance(rows, list):
+        return {"count": len(rows), "rows": [{"staff": x.get("staff_name") or x.get("name"), "date": x.get("date"), "status": x.get("status"), "hours": x.get("login_hours") or x.get("hours"), "reason": x.get("reason")} for x in rows[:40]]}
+    return rows
+
+
+@vtool("attendance", "Mark attendance (present/absent/late) for an employee on a date — managers/HR only.", {"staff": "s|employee name", "date": "s|YYYY-MM-DD (default today)", "status": "e:present,absent,late|", "reason": "s|"}, ["staff", "status"], sensitive=True)
+async def va_mark_attendance(ctx, a, dry_run=False):
+    s = await _resolve_staff(ctx, a["staff"])
+    if _is_err(s):
+        return s
+    dt = a.get("date") or _ist_now().date().isoformat()
+    if dry_run:
+        return f"Mark {s['name']} as {a['status']} on {dt}"
+    r = await ctx.call("POST", "/attendance", {"staff_id": s["id"], "date": dt, "status": a["status"], "reason": a.get("reason") or ""})
+    return r if _is_err(r) else {"ok": True}
+
+
+@vtool("attendance", "Apply for leave for the logged-in employee.", {"start_date": "s|", "end_date": "s|", "type": "e:sick,casual,personal,emergency,unpaid|", "reason": "s|"}, ["start_date", "end_date", "reason"], sensitive=True)
+async def va_apply_leave(ctx, a, dry_run=False):
+    if dry_run:
+        return f"Apply {a.get('type', 'casual')} leave from {a['start_date']} to {a['end_date']}: {a['reason']}"
+    r = await ctx.call("POST", "/leaves", {"start_date": a["start_date"], "end_date": a["end_date"], "type": a.get("type") or "casual", "reason": a["reason"]})
+    return r if _is_err(r) else {"ok": True}
+
+
+# ---------- Employees ----------
+@vtool("employees", "List employees / find an employee, their role, designation and reporting manager.", {"query": "s|name or role"})
+async def va_find_employees(ctx, a):
+    rows = await ctx.call("GET", "/users")
+    if _is_err(rows):
+        rows = await ctx.call("GET", "/chat/contacts")
+    if _is_err(rows):
+        return rows
+    q = (a.get("query") or "").lower()
+    rows = [u for u in rows if u.get("role") != "customer" and (not q or q in (u.get("name") or "").lower() or q in (u.get("role") or "").lower() or q in (u.get("designation") or "").lower())]
+    return {"count": len(rows), "employees": [{"id": u["id"], "name": u.get("name"), "role": u.get("role"), "designation": u.get("designation"), "employee_id": u.get("employee_id"), "reports_to": u.get("reports_to_name") or u.get("reports_to"), "active": u.get("active", True)} for u in rows[:25]]}
+
+
+@vtool("employees", "Team performance / staff report (leads, conversions per employee) for a period.", {"start_date": "s|", "end_date": "s|", "role": "s|"})
+async def va_team_performance(ctx, a):
+    r = await ctx.call("GET", "/reports/staff", params={"start_date": a.get("start_date"), "end_date": a.get("end_date"), "role": a.get("role")})
+    if _is_err(r):
+        return r
+    items = r.get("items", r) if isinstance(r, dict) else r
+    return {"rows": items[:25] if isinstance(items, list) else items}
+
+
+@vtool("employees", "Update an employee record (designation, department, active status, role) — admin only.", {"staff": "s|name", "designation": "s|", "department": "s|", "active": "b|", "role": "s|"}, ["staff"], sensitive=True)
+async def va_update_employee(ctx, a, dry_run=False):
+    s = await _resolve_staff(ctx, a["staff"])
+    if _is_err(s):
+        return s
+    changes = {k: a[k] for k in ("designation", "department", "active", "role") if a.get(k) is not None and a.get(k) != ""}
+    if not changes:
+        return {"error": "Nothing to change."}
+    if dry_run:
+        return f"Update employee {s['name']}: " + ", ".join(f"{k} → {v}" for k, v in changes.items())
+    r = await ctx.call("PUT", f"/users/{s['id']}", changes)
+    return r if _is_err(r) else {"ok": True}
+
+
+# ---------- Tasks ----------
+@vtool("tasks", "List my tasks / to-dos (today, overdue, in progress, completed, all) or search by title.", {"tab": "e:in_progress,today,overdue,completed,delegated,all|", "search": "s|"})
+async def va_list_tasks(ctx, a):
+    r = await ctx.call("GET", "/tasks", params={"tab": a.get("tab") or "in_progress", "search": a.get("search")})
+    if _is_err(r):
+        return r
+    items = r.get("items", r) if isinstance(r, dict) else r
+    return {"count": len(items), "tasks": [{"task_id": t.get("id"), "title": t.get("title"), "due_date": t.get("due_date"), "due_time": t.get("due_time"), "priority": t.get("priority"), "status": t.get("status"), "assigned_to": t.get("assigned_to_name"), "category": t.get("category")} for t in items[:20]]}
+
+
+@vtool("tasks", "Create a task / to-do, optionally assigned to a colleague.", {"title": "s|", "due_date": "s|YYYY-MM-DD", "due_time": "s|HH:MM", "priority": "e:low,medium,high,very_high,now|", "assigned_to": "s|employee name (default me)", "description": "s|", "category": "s|"}, ["title"])
+async def va_create_task(ctx, a):
+    body = {"title": a["title"], "due_date": a.get("due_date") or "", "due_time": a.get("due_time") or "", "priority": a.get("priority") or "medium", "description": a.get("description") or "", "category": a.get("category") or "Office Work"}
+    if a.get("assigned_to"):
+        s = await _resolve_staff(ctx, a["assigned_to"])
+        if _is_err(s):
+            return s
+        body.update({"assigned_to": s["id"], "assigned_to_name": s["name"], "status": "delegated" if s["id"] != ctx.user["id"] else "not_started"})
+    r = await ctx.call("POST", "/tasks", body)
+    return r if _is_err(r) else {"ok": True, "task_id": r.get("id"), "title": r.get("title"), "due": body["due_date"]}
+
+
+@vtool("tasks", "Complete, reopen or change status of a task.", {"task_id": "s|", "action": "e:complete,reopen,in_progress,not_started|"}, ["task_id", "action"])
+async def va_update_task(ctx, a):
+    tid, act = a["task_id"], a["action"]
+    if act in ("complete", "reopen"):
+        r = await ctx.call("PATCH", f"/tasks/{tid}/{act}")
+    else:
+        r = await ctx.call("PATCH", f"/tasks/{tid}/status", {"status": act})
+    return r if _is_err(r) else {"ok": True, "action": act}
+
+
+# ---------- Goals ----------
+@vtool("goals", "My (or a staff member's) goals/targets dashboard and achievement for today / this month.", {"staff": "s|employee name (managers)", "month": "s|YYYY-MM"})
+async def va_goals_progress(ctx, a):
+    sid = None
+    if a.get("staff"):
+        s = await _resolve_staff(ctx, a["staff"])
+        if _is_err(s):
+            return s
+        sid = s["id"]
+    dash = await ctx.call("GET", "/goals/dashboard", params={"staff_id": sid})
+    monthly = await ctx.call("GET", "/goals/monthly", params={"staff_id": sid, "month": a.get("month")})
+    return {"today": dash, "monthly": monthly}
+
+
+@vtool("goals", "Set a target/goal for an employee (managers/admin).", {"staff": "s|", "period": "e:daily,weekly,monthly,yearly|", "metric": "s|e.g. calls, follow_ups, site_visits, bookings, leads", "target": "n|", "start_date": "s|YYYY-MM-DD"}, ["staff", "period", "metric", "target", "start_date"], sensitive=True)
+async def va_set_goal(ctx, a, dry_run=False):
+    s = await _resolve_staff(ctx, a["staff"])
+    if _is_err(s):
+        return s
+    if dry_run:
+        return f"Set {a['period']} target for {s['name']}: {a['metric']} = {a['target']} from {a['start_date']}"
+    r = await ctx.call("POST", "/goals", {"staff_ids": [s["id"]], "period": a["period"], "targets": {a["metric"]: a["target"]}, "start_date": a["start_date"]})
+    return r if _is_err(r) else {"ok": True}
+
+
+# ---------- Reports ----------
+@vtool("reports", "MIS / performance reports: dashboard stats, summary, monthly sales, missed follow-ups, leads report, leaderboard, call report, productivity.",
+       {"report": "e:dashboard,summary,monthly_sales,missed_followups,leads,leaderboard,calls,productivity,smart_alerts|", "period": "e:daily,weekly,monthly|for calls report", "date_from": "s|", "date_to": "s|"}, ["report"])
+async def va_get_report(ctx, a):
+    rep = a["report"]
+    path, params = {"dashboard": ("/dashboard/stats", {}), "summary": ("/reports/summary", {}), "monthly_sales": ("/reports/monthly-sales", {"months": 6}), "missed_followups": ("/reports/missed-followups", {}),
+                    "leads": ("/reports/leads", {"date_from": a.get("date_from"), "date_to": a.get("date_to")}), "leaderboard": ("/dashboard/leaderboard", {}), "calls": ("/comms/report", {"period": a.get("period") or "daily"}),
+                    "productivity": ("/productivity/summary", {}), "smart_alerts": ("/dashboard/smart-alerts", {})}[rep]
+    r = await ctx.call("GET", path, params=params)
+    if _is_err(r):
+        return r
+    s = json.dumps(r, default=str)
+    return r if len(s) <= 6000 else {"truncated": True, "data": s[:6000]}
+
+
+# ---------- Documents ----------
+@vtool("documents", "Legal documents: list sale/rent agreements, quotations or upcoming renewals.", {"kind": "e:agreements,quotations,renewals|", "query": "s|"}, ["kind"])
+async def va_list_documents(ctx, a):
+    path = {"agreements": "/legal/agreements", "quotations": "/legal/quotations", "renewals": "/legal/agreements/upcoming-renewals"}[a["kind"]]
+    r = await ctx.call("GET", path, params={"q": a.get("query"), "search": a.get("query")})
+    if _is_err(r):
+        return r
+    items = r.get("items", r) if isinstance(r, dict) else r
+    return {"count": len(items), "items": [{k: v for k, v in it.items() if k in ("id", "agreement_no", "quotation_no", "type", "agreement_type", "customer_name", "party_a", "party_b", "status", "workflow_status", "created_at", "end_date", "renewal_date", "total")} for it in items[:15]]}
+
+
+# ---------- Notifications / reminders / agenda ----------
+@vtool("notifications", "Today's and tomorrow's agenda: tasks, follow-ups, site visits, pending and overdue items (the login reminder popup).", {"day": "e:today,tomorrow,both|"})
+async def va_daily_agenda(ctx, a):
+    r = await ctx.call("GET", "/daily-agenda")
+    if _is_err(r):
+        return r
+    day = a.get("day") or "both"
+    out = {}
+    for k in ("today", "tomorrow"):
+        if day in (k, "both") and isinstance(r.get(k), dict):
+            out[k] = {sec: [{"id": i.get("id"), "title": i.get("title") or i.get("lead_name") or i.get("customer"), "time": i.get("time"), "status": i.get("status"), "kind": i.get("kind")} for i in (items or [])[:12]] for sec, items in r[k].items() if isinstance(items, list)}
+    out["counts"] = r.get("counts")
+    return out
+
+
+@vtool("notifications", "Set a reminder / meeting / note for me (meeting with date-time, or a sticky note).", {"kind": "e:reminder,meeting,note|", "title": "s|", "date": "s|YYYY-MM-DD", "time": "s|HH:MM", "details": "s|", "lead_query": "s|related lead name"}, ["kind", "title"])
+async def va_set_reminder(ctx, a):
+    if a["kind"] == "note":
+        r = await ctx.call("POST", "/notes", {"title": a["title"], "body": a.get("details") or a["title"]})
+    elif a["kind"] == "meeting":
+        r = await ctx.call("POST", "/meetings", {"title": a["title"], "meeting_date": a.get("date") or _ist_now().date().isoformat(), "meeting_time": a.get("time") or "", "agenda": a.get("details") or ""})
+    else:
+        r = await ctx.call("POST", "/tasks", {"title": a["title"], "due_date": a.get("date") or _ist_now().date().isoformat(), "due_time": a.get("time") or "", "priority": "high", "category": "Reminder", "description": a.get("details") or ""})
+    return r if _is_err(r) else {"ok": True, "kind": a["kind"], "id": r.get("id")}
+
+
+@vtool("notifications", "Upcoming lead follow-up reminders for the next N days.", {"days": "i|default 1"})
+async def va_upcoming_reminders(ctx, a):
+    r = await ctx.call("GET", "/leads/reminders/upcoming", params={"days": a.get("days") or 1})
+    return r if _is_err(r) else {"items": (r.get("items", r) if isinstance(r, dict) else r)[:20]}
+
+
+# ---------- Admin settings ----------
+@vtool("admin_settings", "Read system settings, company profile, active notices (admin).", {"what": "e:system,company,notices|"}, ["what"])
+async def va_admin_read_settings(ctx, a):
+    return await ctx.call("GET", {"system": "/settings/system", "company": "/settings/company", "notices": "/notices"}[a["what"]])
+
+
+@vtool("admin_settings", "Post a notice to all staff (admin).", {"title": "s|", "body": "s|"}, ["title", "body"], sensitive=True)
+async def va_post_notice(ctx, a, dry_run=False):
+    if dry_run:
+        return f"Post notice '{a['title']}': {a['body']}"
+    r = await ctx.call("POST", "/notices", {"title": a["title"], "body": a["body"], "active": True})
+    return r if _is_err(r) else {"ok": True}
+
+
+@vtool("admin_settings", "Enable or disable the voice agent for an employee (admin).", {"staff": "s|", "enabled": "b|"}, ["staff", "enabled"], sensitive=True)
+async def va_set_voice_access(ctx, a, dry_run=False):
+    s = await _resolve_staff(ctx, a["staff"])
+    if _is_err(s):
+        return s
+    if dry_run:
+        return f"{'Enable' if a['enabled'] else 'Disable'} Voice Agent for {s['name']}"
+    r = await ctx.call("PUT", f"/voice/permissions/{s['id']}", {"voice_access": bool(a["enabled"])})
+    return r if _is_err(r) else {"ok": True}
+
+
+# ---------- Agent core ----------
+async def _voice_allowed(user: dict, module: str) -> bool:
     u = await db.users.find_one({"_id": ObjectId(user["id"])}, {"voice_access": 1, "voice_permissions": 1}) or {}
+    return bool(u.get("voice_access")) and bool((u.get("voice_permissions") or {}).get(module))
+
+
+async def _voice_dispatch(ctx: _VoiceCtx, name: str, args: dict, session: dict) -> dict:
+    if name == "confirm_pending_action":
+        pend = session.get("pending")
+        if not pend:
+            return {"error": "There is no pending action to confirm."}
+        spec = VOICE_TOOLS[pend["tool"]]
+        if not await _voice_allowed(ctx.user, spec["module"]):
+            session["pending"] = None
+            return {"error": "Permission was revoked before confirmation. Action cancelled."}
+        session["pending"] = None
+        return await spec["fn"](ctx, pend["args"])
+    if name == "cancel_pending_action":
+        session["pending"] = None
+        return {"ok": True, "cancelled": True}
+    spec = VOICE_TOOLS.get(name)
+    if not spec:
+        return {"error": "Unknown action"}
+    if not await _voice_allowed(ctx.user, spec["module"]):
+        return {"error": f"Voice permission for '{VOICE_COMMAND_LABEL[spec['module']]}' is not enabled for you. Ask your administrator."}
+    if spec["sensitive"]:
+        res = await spec["fn"](ctx, args, dry_run=True)
+        if _is_err(res):
+            return res
+        session["pending"] = {"tool": name, "args": args, "summary": res}
+        return {"needs_confirmation": True, "summary": res, "instruction": "Read this summary back to the user in their language and ask them to say yes to confirm or no to cancel. Do nothing else now."}
+    return await spec["fn"](ctx, args)
+
+
+def _voice_tools_for(perms: dict) -> list:
+    tools = [{"type": "function", "function": {"name": n, "description": s["desc"], "parameters": s["schema"]}} for n, s in VOICE_TOOLS.items() if perms.get(s["module"])]
+    tools.append({"type": "function", "function": {"name": "confirm_pending_action", "description": "Execute the pending action after the user says yes/haan/confirm/ok/kar do.", "parameters": {"type": "object", "properties": {}}}})
+    tools.append({"type": "function", "function": {"name": "cancel_pending_action", "description": "Cancel the pending action when the user says no/nahi/cancel/rehne do.", "parameters": {"type": "object", "properties": {}}}})
+    return tools
+
+
+def _voice_system_prompt(user: dict, perms: dict, session: dict, context: dict) -> str:
+    now = _ist_now()
+    allowed = [VOICE_COMMAND_LABEL[m] for m in VOICE_COMMANDS if perms.get(m)]
+    hist = "\n".join(f"{m['role'].upper()}: {m['content'][:400]}" for m in (session.get("messages") or [])[-16:])
+    pend = session.get("pending")
+    pending_line = ("PENDING ACTION awaiting the user's yes/no: " + pend["summary"]) if pend else ""
+    ctx_lines = []
+    if context.get("lead_id"):
+        ctx_lines.append(f"The employee currently has lead id {context['lead_id']} open on screen — 'this lead / is lead / yeh customer' refers to it.")
+    if context.get("path"):
+        ctx_lines.append(f"Current CRM page: {context['path']}")
+    return f"""You are the Property Hub Group CRM Voice Work Agent for {user.get('name')} (role: {user.get('role')}, employee id: {user.get('employee_id') or '-'}).
+Today is {now.strftime('%A %d %B %Y, %H:%M')} IST (date {now.date().isoformat()}). Resolve relative dates (aaj/kal/parso/next Monday) to YYYY-MM-DD yourself; kal = tomorrow unless the sentence is clearly about the past.
+Language: the employee speaks Hindi, English or Hinglish. ALWAYS reply in the same language and script they used (Devanagari for Hindi, Latin Hinglish for Hinglish, English for English). Replies are spoken aloud: keep them short (1–3 sentences), natural, no markdown, no bullet symbols, no tool names, amounts in Indian style (50,000 / 30 lakh).
+You can only act through the provided tools. Never invent data; if a tool returns an error, explain it briefly. Only these CRM modules are enabled for this employee's voice agent: {', '.join(allowed) or 'none'}. If asked for anything else, say the admin has not enabled that module for voice.
+Rules: (1) If required details are missing (e.g. mobile number for a new lead), ask for them — one question at a time. (2) If a tool returns 'ambiguous', read the short list and ask which one. (3) If a tool returns needs_confirmation, read back the summary and ask for yes/no; when the user confirms call confirm_pending_action, if they decline call cancel_pending_action. (4) After a successful action, confirm clearly what was saved (name, date, amount). (5) Every action runs under this employee's own login and CRM role; you cannot bypass CRM permissions. (6) For lists, mention the count and the top few items briefly.
+{chr(10).join(ctx_lines)}
+{pending_line}
+Conversation so far:
+{hist or '(new conversation)'}"""
+
+
+async def _voice_stream(request: Request, user: dict, p: VoiceChatIn):
+    u = await db.users.find_one({"_id": ObjectId(user["id"])}) or {}
+    perms = {m: bool((u.get("voice_permissions") or {}).get(m)) for m in VOICE_COMMANDS} if u.get("voice_access") else {}
     if not u.get("voice_access"):
-        raise HTTPException(403, "Voice Agent access is disabled for your account. Contact your administrator.")
-    if command not in VOICE_COMMANDS:
-        raise HTTPException(400, "Unknown voice command")
-    if not (u.get("voice_permissions") or {}).get(command):
-        raise HTTPException(403, f"Voice command not permitted: {VOICE_COMMAND_LABEL[command]}")
+        yield f"data: {json.dumps({'t': 'error', 'message': 'Voice Agent access is disabled for your account.'})}\n\n"
+        return
+    session = await db.voice_sessions.find_one({"session_id": p.session_id, "user_id": user["id"]}) or {"session_id": p.session_id, "user_id": user["id"], "messages": [], "pending": None, "created_at": now_iso()}
+    context = p.context or {}
+    ctx = _VoiceCtx(request, {**user, "_ctx_lead_id": context.get("lead_id")})
+    text = p.text.strip()[:2000]
+    chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"voice-{p.session_id}-{int(_ist_now().timestamp())}", system_message=_voice_system_prompt(user, perms, session, context)).with_model(*VOICE_MODEL).with_tools(_voice_tools_for(perms), tool_choice="auto")
+    reply_parts: List[str] = []
+    tool_log: List[dict] = []
+    user_msg = UserMessage(text=text)
+    try:
+        for _round in range(6):
+            pending = []
+            async for ev in chat.stream_message(user_msg):
+                if isinstance(ev, TextDelta):
+                    reply_parts.append(ev.content)
+                    yield f"data: {json.dumps({'t': 'delta', 'c': ev.content})}\n\n"
+                elif isinstance(ev, ToolCallStart):
+                    yield f"data: {json.dumps({'t': 'tool', 'name': ev.name, 'status': 'running'})}\n\n"
+                elif isinstance(ev, ToolCallReady):
+                    pending.append(ev.tool_call)
+                elif isinstance(ev, StreamDone):
+                    break
+            if not pending:
+                break
+            for tc in pending:
+                args = tc.arguments if isinstance(tc.arguments, dict) else (json.loads(tc.arguments or "{}") if tc.arguments else {})
+                try:
+                    res = await _voice_dispatch(ctx, tc.name, args, session)
+                except Exception as e:  # noqa: BLE001
+                    res = {"error": f"Action failed: {str(e)[:200]}"}
+                tool_log.append({"tool": tc.name, "args": args, "ok": not _is_err(res), "result": json.dumps(res, default=str)[:600]})
+                yield f"data: {json.dumps({'t': 'tool', 'name': tc.name, 'status': 'error' if _is_err(res) else 'done'})}\n\n"
+                chat.add_tool_result(tc.id, json.dumps(res, default=str))
+            user_msg = None
+    except Exception as e:  # noqa: BLE001
+        logging.exception("voice agent failure")
+        yield f"data: {json.dumps({'t': 'error', 'message': f'Voice agent error: {str(e)[:200]}'})}\n\n"
+    reply = "".join(reply_parts).strip()
+    msgs = (session.get("messages") or []) + [{"role": "user", "content": text, "at": now_iso()}, {"role": "assistant", "content": reply, "at": now_iso()}]
+    await db.voice_sessions.update_one({"session_id": p.session_id, "user_id": user["id"]}, {"$set": {"messages": msgs[-40:], "pending": session.get("pending"), "updated_at": now_iso(), "created_at": session.get("created_at")}}, upsert=True)
+    await db.voice_command_log.insert_one({"user_id": user["id"], "user_name": user.get("name", ""), "role": user.get("role"), "session_id": p.session_id, "text": text, "lang": p.lang, "reply": reply[:1000], "tools": tool_log,
+                                           "actions_executed": [t["tool"] for t in tool_log if t["ok"] and t["tool"] not in ("confirm_pending_action", "cancel_pending_action") or t["tool"] == "confirm_pending_action"],
+                                           "status": "ok" if all(t["ok"] for t in tool_log) else "partial", "at": now_iso(), "date_ist": _ist_now().date().isoformat()})
+    yield f"data: {json.dumps({'t': 'done', 'reply': reply, 'pending': session.get('pending'), 'effects': ctx.effects})}\n\n"
 
 
-@api.post("/voice/command")
-async def voice_command(p: VoiceCommandIn, user: dict = Depends(get_current_user)):
-    """Entry point for the AI Voice Agent. Permission-checked server-side; records the request for audit."""
-    await _require_voice(user, p.command)
-    await db.voice_command_log.insert_one({"user_id": user["id"], "user_name": user.get("name", ""), "command": p.command, "text": (p.text or "")[:1000], "at": now_iso(), "status": "accepted"})
-    return {"ok": True, "command": p.command, "label": VOICE_COMMAND_LABEL[p.command], "message": f"Permission verified for '{VOICE_COMMAND_LABEL[p.command]}'. Voice agent execution engine is the next step."}
+@api.post("/voice/agent/chat")
+async def voice_agent_chat(p: VoiceChatIn, request: Request, user: dict = Depends(get_current_user)):
+    """SSE stream: delta / tool / done events. Runs the employee's spoken or typed command through the AI agent."""
+    return StreamingResponse(_voice_stream(request, user, p), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@api.post("/voice/agent/reset")
+async def voice_agent_reset(p: dict, user: dict = Depends(get_current_user)):
+    await db.voice_sessions.delete_one({"session_id": str(p.get("session_id", "")), "user_id": user["id"]})
+    return {"ok": True}
+
+
+@api.get("/voice/logs")
+async def voice_logs(user_id: Optional[str] = None, date: Optional[str] = None, limit: int = 100, user: dict = Depends(require_role("super_admin", "admin"))):
+    q: dict = {}
+    if user_id:
+        q["user_id"] = user_id
+    if date:
+        q["date_ist"] = date
+    docs = await db.voice_command_log.find(q).sort("at", -1).limit(max(1, min(limit, 500))).to_list(500)
+    return {"items": [doc_to_out(d) for d in docs]}
 
 
 # ---------- Router registration (must be last, after all endpoints) ----------

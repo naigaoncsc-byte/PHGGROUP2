@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
-import { Mic, MicOff, History, Search } from "lucide-react";
+import { Mic, MicOff, History, Search, ScrollText } from "lucide-react";
 
 const fmt = (iso) => (iso ? new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 
@@ -17,6 +17,8 @@ export default function VoicePermissions() {
   const [q, setQ] = useState("");
   const [sel, setSel] = useState([]);
   const [hist, setHist] = useState(null);
+  const [logs, setLogs] = useState(null);
+  const openLogs = () => api.get("/voice/logs", { params: { limit: 200 } }).then((r) => setLogs(r.data.items)).catch((e) => toast.error(formatApiError(e.response?.data?.detail)));
   const isAdmin = ["super_admin", "admin"].includes(user?.role);
 
   const load = () => api.get("/voice/permissions").then((r) => setData(r.data)).catch((e) => toast.error(formatApiError(e.response?.data?.detail)));
@@ -35,6 +37,7 @@ export default function VoicePermissions() {
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div><div className="text-[10px] uppercase tracking-[0.28em] text-brand">Admin</div><h1 className="font-display text-3xl sm:text-4xl leading-tight">AI Voice Agent Permissions</h1><p className="text-sm text-muted-foreground">Independent of CRM login and GPS. {enabled} of {data.items.length} employees have voice access. Changes apply instantly.</p></div>
         <div className="flex gap-2 flex-wrap">
+          <Button variant="outline" onClick={openLogs} data-testid="voice-logs-btn"><ScrollText size={14} className="mr-1" />Command logs</Button>
           <Button variant="outline" onClick={() => openHist(null)} data-testid="voice-history-btn"><History size={14} className="mr-1" />Change history</Button>
           <Button variant="outline" className="border-emerald-300 text-emerald-700" onClick={() => window.confirm("Enable Voice Agent for ALL employees? Note: this grants ALL commands to everyone and replaces any custom per-employee command sets.") && bulk({ all: true, voice_access: true, voice_permissions: allOn }, "Enabled for everyone")} data-testid="voice-enable-all"><Mic size={14} className="mr-1" />Enable all</Button>
           <Button variant="outline" className="border-red-300 text-red-700" onClick={() => window.confirm("Disable Voice Agent for ALL employees? Their command ticks are kept (greyed/inactive) and will apply again when re-enabled.") && bulk({ all: true, voice_access: false }, "Disabled for everyone")} data-testid="voice-disable-all"><MicOff size={14} className="mr-1" />Disable all</Button>
@@ -75,6 +78,22 @@ export default function VoicePermissions() {
             {hist?.items?.map((h) => (
               <div key={h.id} className="py-2" data-testid={`voice-hist-row-${h.id}`}><div className="flex justify-between gap-2"><span className="font-medium">{h.employee_name} <span className="text-muted-foreground font-normal">({h.employee_code || h.employee_id.slice(-6)})</span></span><span className="text-xs text-muted-foreground">{fmt(h.at)}</span></div>
                 <div className="text-xs text-muted-foreground">by {h.admin_name} · {h.action} · {"voice_access" in (h.changes || {}) ? (h.changes.voice_access ? "access ON" : "access OFF") : ""} {h.changes?.voice_permissions ? `· ${Object.values(h.changes.voice_permissions).filter(Boolean).length} commands` : ""}</div></div>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={!!logs} onOpenChange={(o) => !o && setLogs(null)}>
+        <DialogContent className="max-w-2xl" data-testid="voice-logs-dialog">
+          <DialogHeader><DialogTitle className="font-display text-2xl">Voice command &amp; action log</DialogTitle><DialogDescription>Every spoken/typed command, the CRM actions it triggered and the agent's reply (IST).</DialogDescription></DialogHeader>
+          <div className="max-h-[65vh] overflow-y-auto divide-y divide-border text-sm">
+            {logs?.length === 0 && <div className="py-6 text-center text-muted-foreground">No voice commands yet.</div>}
+            {logs?.map((l) => (
+              <div key={l.id} className="py-2" data-testid={`voice-log-row-${l.id}`}>
+                <div className="flex justify-between gap-2"><span className="font-medium">{l.user_name} <span className="text-muted-foreground font-normal">· {l.role}</span></span><span className="text-xs text-muted-foreground">{fmt(l.at)}</span></div>
+                <div className="text-sm mt-0.5">“{l.text}”</div>
+                {l.tools?.length > 0 && <div className="flex flex-wrap gap-1 mt-1">{l.tools.map((t, i) => <span key={i} className={`rounded-full px-2 py-0.5 text-[10px] ${t.ok ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700"}`}>{t.tool}</span>)}</div>}
+                <div className="text-xs text-muted-foreground mt-1 line-clamp-2">↳ {l.reply}</div>
+              </div>
             ))}
           </div>
         </DialogContent>
