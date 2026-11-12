@@ -16,17 +16,20 @@ export function LocationGuard() {
   const [left, setLeft] = useState(GRACE_SECONDS);
   const [retrying, setRetrying] = useState(false);
   const lockedRef = useRef(false);
+  const lockSeq = useRef(0);   // bumps on every lock; stale pings started before a lock are ignored
 
   const ping = useCallback(async () => {
+    const startedAt = lockSeq.current;
     try {
       const fix = await getGpsFix({ geocode: true, timeout: 20000 });
+      if (startedAt !== lockSeq.current) return false;   // a lock happened while this fix was in flight
       await api.post("/location/ping", fix);
       if (lockedRef.current) { lockedRef.current = false; setLocked(false); setLeft(GRACE_SECONDS); }
       return true;
     } catch (err) {
       if (err?.code === 1 || err?.code === 2 || err?.code === 0) {
         setDetail(gpsErrorMessage(err));
-        if (!lockedRef.current) { lockedRef.current = true; setLocked(true); setLeft(GRACE_SECONDS); }
+        if (!lockedRef.current) { lockedRef.current = true; lockSeq.current += 1; setLocked(true); setLeft(GRACE_SECONDS); }
       }
       return false;
     }
@@ -46,7 +49,7 @@ export function LocationGuard() {
         }
       } catch { /* unsupported */ }
     })();
-    const watch = setInterval(async () => { if ((await gpsPermissionState()) === "denied" && !lockedRef.current) ping(); }, 30000);
+    const watch = setInterval(async () => { const st = await gpsPermissionState(); if ((st === "denied" || st === "prompt") && !lockedRef.current) ping(); }, 30000);
     return () => { clearTimeout(first); clearInterval(t); clearInterval(watch); if (status) status.onchange = null; };
   }, [user, ping]);
 

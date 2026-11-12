@@ -588,8 +588,9 @@ async def _migrate_lead_ownership():
 @api.post("/auth/register", response_model=UserOut)
 async def register(payload: RegisterIn, response: Response):
     email = payload.email.lower()
-    if payload.role not in ROLES:
-        raise HTTPException(400, "Invalid role")
+    # Public self-registration can only ever create a customer account; staff are created by admins in Users
+    if payload.role != "customer":
+        raise HTTPException(403, "Staff accounts are created by the administrator")
     if await db.users.find_one({"email": email}):
         raise HTTPException(400, "Email already registered")
     doc = {
@@ -603,7 +604,6 @@ async def register(payload: RegisterIn, response: Response):
     }
     res = await db.users.insert_one(doc)
     uid = str(res.inserted_id)
-    set_auth_cookies(response, create_access_token(uid, email, payload.role), create_refresh_token(uid))
     return {"id": uid, "email": email, "name": payload.name, "role": payload.role, "phone": payload.phone, "branch": payload.branch, "created_at": doc["created_at"]}
 
 
@@ -8949,8 +8949,12 @@ async def location_tracking(date: Optional[str] = None, staff_id: Optional[str] 
     uq: dict = {"role": {"$ne": "customer"}}
     if ids is not None:
         uq["_id"] = {"$in": [ObjectId(i) for i in ids]}
-    if staff_id and (ids is None or staff_id in ids):
-        uq["_id"] = {"$in": [ObjectId(staff_id)]} if _oid_or_none(staff_id) else uq.get("_id")
+    if staff_id:
+        if not _oid_or_none(staff_id):
+            raise HTTPException(400, "Invalid staff_id")
+        if ids is not None and staff_id not in ids:
+            raise HTTPException(403, "That employee is not in your reporting team")
+        uq["_id"] = {"$in": [ObjectId(staff_id)]}
     users = await db.users.find(uq, {"name": 1, "role": 1, "employee_id": 1, "designation": 1, "reports_to": 1}).to_list(5000)
     user_ids = [str(u["_id"]) for u in users]
     logs = await db.location_logs.find({"user_id": {"$in": user_ids}, "date_ist": day}).sort("at", 1).to_list(50000)
@@ -8995,8 +8999,214 @@ async def terminate_session(sid: str, user: dict = Depends(require_role("super_a
 @api.get("/location/my-history")
 async def my_location_history(date: Optional[str] = None, user: dict = Depends(get_current_user)):
     day = date or _ist_now().date().isoformat()
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(400, "date must be YYYY-MM-DD")
     logs = await db.location_logs.find({"user_id": user["id"], "date_ist": day}).sort("at", 1).to_list(5000)
     return {"date": day, "items": [doc_to_out(d) for d in logs]}
+
+
+
+# ==========================================================================
+# CALL & WHATSAPP FOLLOW-UP MODULE — unified communication log (comm_logs)
+# ==========================================================================
+COMM_CHANNELS = ("call", "wa_call", "wa_msg", "sms")
+COMM_RESULTS = ("answered", "not_answered", "busy", "rejected", "failed")
+COMM_CHANNEL_LABEL = {"call": "Mobile Call", "wa_call": "WhatsApp Call", "wa_msg": "WhatsApp Message", "sms": "SMS"}
+
+
+class CommStartIn(BaseModel):
+    lead_id: str
+    channel: Literal["call", "wa_call", "wa_msg", "sms"]
+    message: Optional[str] = ""          # wa_msg / sms content (recorded as sent)
+    template_id: Optional[str] = ""
+
+
+class CommOutcomeIn(BaseModel):
+    result: Literal["answered", "not_answered", "busy", "rejected", "failed"]
+    duration_seconds: Optional[int] = None   # manual entry; only meaningful for answered calls
+    remarks: Optional[str] = ""
+    next_follow_up_date: Optional[str] = ""
+    next_follow_up_time: Optional[str] = ""
+
+
+def _wa_number(phone: str) -> str:
+    d = re.sub(r"\D", "", phone or "")
+    return f"91{d}" if len(d) == 10 else d
+
+
+def _comm_launch_url(channel: str, phone: str, message: str) -> str:
+    from urllib.parse import quote
+    if channel == "call":
+        return f"tel:{phone}"
+    if channel == "sms":
+        return f"sms:{phone}?body={quote(message or '')}" if message else f"sms:{phone}"
+    return f"https://wa.me/{_wa_number(phone)}" + (f"?text={quote(message)}" if (channel == "wa_msg" and message) else "")
+
+
+async def _comm_or_403(cid: str, user: dict) -> dict:
+    oid = _oid_or_none(cid)
+    d = await db.comm_logs.find_one({"_id": oid}) if oid else None
+    if not d:
+        raise HTTPException(404, "Communication record not found")
+    if user["id"] != d.get("employee_id_ref"):
+        await _get_lead_or_403(d["lead_id"], user, include_deleted=True)
+    return d
+
+
+@api.post("/comms/start")
+async def comm_start(p: CommStartIn, user: dict = Depends(get_current_user)):
+    """Create the activity record first, then hand the user over to the dialer / WhatsApp / SMS app."""
+    lead = await _get_lead_or_403(p.lead_id, user)
+    if not lead.get("phone"):
+        raise HTTPException(400, "This lead has no mobile number")
+    message = (p.message or "").strip()
+    if p.template_id and not message:
+        t_oid = _oid_or_none(p.template_id)
+        t = await db.whatsapp_templates.find_one({"_id": t_oid}) if t_oid else None
+        message = (t or {}).get("message", "")
+    if p.channel in ("wa_msg", "sms") and not message:
+        raise HTTPException(400, "Message text is required")
+    now = _ist_now()
+    doc = {
+        "lead_id": p.lead_id, "lead_name": lead.get("name", ""), "lead_code": lead.get("lead_code", ""), "phone": lead.get("phone", ""),
+        "employee_id_ref": user["id"], "employee_name": user.get("name", ""), "employee_code": user.get("employee_id", ""),
+        "channel": p.channel, "channel_label": COMM_CHANNEL_LABEL[p.channel], "message": message if p.channel in ("wa_msg", "sms") else "",
+        "template_id": p.template_id or "", "delivery_status": "not_available" if p.channel in ("wa_msg", "sms") else "",
+        "status": "sent" if p.channel in ("wa_msg", "sms") else "initiated",
+        "result": "", "duration_seconds": None, "duration_source": "", "verified": False,
+        "started_at": now_iso(), "ended_at": None, "date_ist": now.date().isoformat(), "time_ist": now.strftime("%H:%M:%S"),
+        "remarks": "", "next_follow_up_date": "", "next_follow_up_time": "", "created_at": now_iso(), "locked": p.channel in ("wa_msg", "sms"),
+    }
+    res = await db.comm_logs.insert_one(doc)
+    cid = str(res.inserted_id)
+    if p.channel in ("wa_msg", "sms"):
+        await _log_timeline(p.lead_id, "whatsapp" if p.channel == "wa_msg" else "sms", f"{COMM_CHANNEL_LABEL[p.channel]} sent by {user.get('name', '')}", message[:300], user=user)
+        await _touch_lead_first_contact(p.lead_id, user)
+    return {"id": cid, "launch_url": _comm_launch_url(p.channel, lead["phone"], message), "channel": p.channel, "lead_name": lead.get("name", ""), "phone": lead.get("phone", "")}
+
+
+@api.post("/comms/{cid}/outcome")
+async def comm_outcome(cid: str, p: CommOutcomeIn, user: dict = Depends(get_current_user)):
+    """Post-call confirmation. Duration here is MANUAL (verified=false); never an estimate."""
+    d = await _comm_or_403(cid, user)
+    if d["channel"] not in ("call", "wa_call"):
+        raise HTTPException(400, "Outcome applies to calls only")
+    if d.get("locked") and user["role"] not in LEAD_ADMIN_ROLES:
+        raise HTTPException(403, "This record is locked. Ask an admin to amend it.")
+    if p.next_follow_up_date:
+        try:
+            datetime.strptime(p.next_follow_up_date, "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(400, "next_follow_up_date must be YYYY-MM-DD")
+    dur = p.duration_seconds if (p.result == "answered" and p.duration_seconds is not None and p.duration_seconds >= 0) else None
+    upd = {"result": p.result, "status": "completed", "duration_seconds": dur, "duration_source": "manual" if dur is not None else "",
+           "verified": False, "ended_at": now_iso(), "remarks": (p.remarks or "").strip()[:2000],
+           "next_follow_up_date": p.next_follow_up_date or "", "next_follow_up_time": p.next_follow_up_time or "", "locked": True,
+           "outcome_by": user["id"], "outcome_by_name": user.get("name", ""), "outcome_at": now_iso()}
+    await db.comm_logs.update_one({"_id": d["_id"]}, {"$set": upd, "$push": {"history": _hist(user, "outcome", f"{p.result}" + (f" · {dur}s" if dur is not None else ""))}})
+    label = COMM_CHANNEL_LABEL[d["channel"]]
+    pretty = p.result.replace("_", " ")
+    await _log_timeline(d["lead_id"], "call", f"{label}: {pretty}" + (f" · {dur // 60}m {dur % 60}s (manual)" if dur is not None else ""), upd["remarks"], user=user)
+    if p.result == "answered":
+        await _touch_lead_first_contact(d["lead_id"], user)
+    if p.next_follow_up_date:
+        lead = await db.leads.find_one({"_id": ObjectId(d["lead_id"])}) or {}
+        fu = {"lead_id": d["lead_id"], "lead_name": d["lead_name"], "lead_code": d.get("lead_code", ""), "phone": d.get("phone", ""), "stage": lead.get("stage", "follow_up"),
+              "type": "Phone Call", "assigned_to": lead.get("assigned_to") or user["id"], "assigned_to_name": lead.get("assigned_to_name") or user.get("name", ""),
+              "follow_up_date": p.next_follow_up_date, "follow_up_time": p.next_follow_up_time or "", "priority": "medium",
+              "conversation": upd["remarks"], "next_action": f"Follow-up after {label.lower()} ({pretty})", "status": "pending",
+              "created_at": now_iso(), "created_by": user["id"], "created_by_name": user.get("name", ""), "source": "comm_outcome", "history": [_hist(user, "created", "from call outcome")]}
+        await db.follow_ups.insert_one(fu)
+        await db.leads.update_one({"_id": ObjectId(d["lead_id"])}, {"$set": {"follow_up_date": p.next_follow_up_date, "updated_at": now_iso()}})
+    return doc_to_out(await db.comm_logs.find_one({"_id": d["_id"]}))
+
+
+@api.get("/comms")
+async def comm_list(lead_id: Optional[str] = None, staff_id: Optional[str] = None, date_from: Optional[str] = None, date_to: Optional[str] = None,
+                    pending: bool = False, limit: int = 300, user: dict = Depends(get_current_user)):
+    q: dict = {}
+    if lead_id:
+        await _get_lead_or_403(lead_id, user, include_deleted=True)
+        q["lead_id"] = lead_id
+    else:
+        q = _and_q(q, await _lead_child_scope(user)) if user["role"] not in LEAD_ADMIN_ROLES else q
+    if staff_id:
+        q = _and_q(q, {"employee_id_ref": staff_id})
+    if date_from or date_to:
+        rng = {}
+        if date_from:
+            rng["$gte"] = date_from
+        if date_to:
+            rng["$lte"] = date_to
+        q = _and_q(q, {"date_ist": rng})
+    if pending:
+        q = _and_q(q, {"status": "initiated", "employee_id_ref": user["id"]})
+    docs = await db.comm_logs.find(q).sort("started_at", -1).limit(min(limit, 2000)).to_list(2000)
+    return {"items": [doc_to_out(d) for d in docs]}
+
+
+@api.delete("/comms/{cid}")
+async def comm_delete(cid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    """Only admins may remove a communication record (employees can never edit/delete history)."""
+    oid = _oid_or_none(cid)
+    r = await db.comm_logs.delete_one({"_id": oid}) if oid else None
+    if not r or r.deleted_count == 0:
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+@api.get("/comms/report")
+async def comm_report(period: Literal["daily", "weekly", "monthly"] = "daily", date: Optional[str] = None, user: dict = Depends(get_current_user)):
+    """Employee-wise totals for managers/admins (scoped to the reporting tree)."""
+    if user["role"] not in LEAD_ASSIGNER_ROLES:
+        raise HTTPException(403, "Forbidden")
+    anchor = _ist_now().date()
+    if date:
+        try:
+            anchor = datetime.strptime(date, "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(400, "date must be YYYY-MM-DD")
+    if period == "daily":
+        start, end = anchor, anchor
+    elif period == "weekly":
+        start = anchor - timedelta(days=anchor.weekday()); end = start + timedelta(days=6)
+    else:
+        start = anchor.replace(day=1); end = (start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    tree = None if user["role"] in LEAD_ADMIN_ROLES else list(await _subtree_ids(user["id"]))
+    q: dict = {"date_ist": {"$gte": start.isoformat(), "$lte": end.isoformat()}}
+    if tree is not None:
+        q["employee_id_ref"] = {"$in": tree}
+    docs = await db.comm_logs.find(q).to_list(100000)
+    rows: dict = {}
+    for d in docs:
+        r = rows.setdefault(d["employee_id_ref"], {"employee_id": d["employee_id_ref"], "name": d.get("employee_name", ""), "employee_code": d.get("employee_code", ""),
+                                                   "total_calls": 0, "answered": 0, "unanswered": 0, "wa_calls": 0, "wa_messages": 0, "sms": 0, "pending_outcome": 0, "duration_seconds": 0, "leads": set()})
+        r["leads"].add(d["lead_id"])
+        ch = d["channel"]
+        if ch in ("call", "wa_call"):
+            r["total_calls"] += 1
+            if ch == "wa_call":
+                r["wa_calls"] += 1
+            if d.get("status") == "initiated":
+                r["pending_outcome"] += 1
+            elif d.get("result") == "answered":
+                r["answered"] += 1
+                r["duration_seconds"] += int(d.get("duration_seconds") or 0)
+            else:
+                r["unanswered"] += 1
+        elif ch == "wa_msg":
+            r["wa_messages"] += 1
+        else:
+            r["sms"] += 1
+    out = []
+    for r in rows.values():
+        r["unique_leads"] = len(r.pop("leads"))
+        out.append(r)
+    out.sort(key=lambda r: (-r["total_calls"], r["name"].lower()))
+    totals = {k: sum(r[k] for r in out) for k in ("total_calls", "answered", "unanswered", "wa_calls", "wa_messages", "sms", "pending_outcome", "duration_seconds")}
+    return {"period": period, "start": start.isoformat(), "end": end.isoformat(), "rows": out, "totals": totals, "is_admin": tree is None}
 
 
 # ---------- Router registration (must be last, after all endpoints) ----------

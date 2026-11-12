@@ -46,8 +46,9 @@ export default function AdminLogin() {
   };
 
   return (
+    <>
+    <Toaster position="top-right" richColors />
     <div className="min-h-screen grid lg:grid-cols-2 bg-background">
-      <Toaster position="top-right" richColors />
       <div className="relative hidden lg:block brand-gradient grain">
         <img src="https://images.unsplash.com/photo-1624204386084-dd8c05e32226?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwxfHxsdXh1cnklMjBoaWdocmlzZSUyMGFwYXJ0bWVudCUyMGJ1aWxkaW5nJTIwZXh0ZXJpb3J8ZW58MHx8fHwxNzgxODU2NzQ4fDA&ixlib=rb-4.1.0&q=85" alt="" className="absolute inset-0 w-full h-full object-cover opacity-25" />
         <div className="relative z-10 h-full flex flex-col justify-between p-12 text-white">
@@ -104,5 +105,6 @@ export default function AdminLogin() {
         </div>
       </div>
     </div>
+    </>
   );
 }

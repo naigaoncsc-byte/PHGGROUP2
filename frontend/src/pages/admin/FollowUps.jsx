@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, BACKEND_URL } from "@/lib/api";
+import { CommButtons } from "@/components/comms/CommButtons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -128,6 +129,7 @@ export default function AdminFollowUps() {
                 <td className="px-3 py-2 align-top">
                   <Link to={`/admin/leads/${f.lead_id}`} className="font-medium hover:text-brand inline-flex items-center gap-1" data-testid={`fu-lead-link-${f.id}`}>{f.lead_name || "—"} <ExternalLink size={10} /></Link>
                   <div className="text-[11px] text-muted-foreground flex items-center gap-2">{f.lead_code}{f.phone && <a href={`tel:${f.phone}`} className="inline-flex items-center gap-0.5 hover:text-brand"><Phone size={10} />{f.phone}</a>}</div>
+                  <div className="mt-1.5"><CommButtons lead={{ id: f.lead_id, name: f.lead_name, phone: f.phone }} onLogged={load} /></div>
                 </td>
                 <td className="px-3 py-2 align-top"><span className={`text-[10px] uppercase tracking-widest px-2 py-0.5 rounded ${STAGE_COLOR[f.stage] || "bg-muted"}`} data-testid={`fu-stage-${f.id}`}>{(meta.stages.find((s) => s.value === f.stage)?.label) || f.stage}</span></td>
                 <td className="px-3 py-2 align-top text-xs" data-testid={`fu-assignee-${f.id}`}>{f.assigned_to_name || "—"}</td>

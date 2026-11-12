@@ -1,0 +1,44 @@
+{
+  "summary": "Tested mandatory GPS login, single-device sessions and Location Tracking (backend + frontend). Backend: 12/12 pytest pass (428/422/200 login, session replacement with exact message, refresh rejected, logout, change-password relogin, admin password reset ends sessions, ping/history, tracking scope admin/manager/telecaller, sessions list, admin terminate, manager terminate 403, date=bad 400). Frontend: GPS-blocked login + Retry -> /admin passes; /admin/locations (stats, 17 rows, Leaflet tiles, trail polyline, Show all, active sessions, date change -> 'No GPS record') passes; telecaller has no nav item and sees location-forbidden; two-context single-device redirect worked in 5.7s with the exact banner; GPS revoke lock overlay, countdown, retry-unlock and 60s forced logout with GPS banner pass (auth_sessions.ended_reason='gps_revoked'); mobile 390 login + locations without overflow; regression Leads/Team Chat/Users/Daily Agenda OK. Found and fixed a login page layout regression (sonner <Toaster> was a grid child). Found a security issue in /auth/register and a small race in LocationGuard.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/auth/register", "issue": "Public, no auth, and accepts any role in ROLES, including super_admin, admin and telecaller. Verified: registering a TEST user with role=telecaller returned role telecaller. Anyone can create a privileged account and then log in with GPS. Pre-existing but serious: limit to role='customer' or require admin.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/auth/register", "issue": "Issues access/refresh tokens with no sid and creates no auth_sessions record, so the cookies it sets fail straight away (GET /auth/me -> 401 'Session expired'). Either create a session or don't set cookies."},
+      {"endpoint": "GET /api/location/tracking?staff_id=", "issue": "An admin passing a malformed staff_id sets uq['_id']=None, which silently returns 0 rows; should be 400. A manager passing an out-of-tree staff_id silently falls back to the whole tree."},
+      {"endpoint": "GET /api/location/my-history?date=", "issue": "date is not validated (tracking returns 400 for the same input)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Login.jsx", "issue": "FIXED by testing agent: <Toaster> inside the 'grid lg:grid-cols-2' container rendered a <section> as the first grid cell, so the hero sat top-right and the form wrapped to a second row on desktop. Moved Toaster outside the grid in a fragment; verified layout correct.", "selector": "[data-testid=login-form]", "priority": "HIGH"},
+      {"component": "LocationGuard.jsx", "issue": "Race: if permission is revoked while a successful ping is still in flight (getGpsFix + Nominatim reverse geocode can take ~4-8 s), the lock shows and is then removed when the stale ping resolves. The watcher only re-pings when state==='denied'; after a revoke Chrome reports 'prompt', so the CRM stays unlocked without GPS until the next 15-min ping. Reproduced once, clearing permissions ~6 s after login. Fix: tag each ping with a sequence/start time and ignore successes started before the lock; also treat 'prompt' as not-granted in the 30 s watcher.", "selector": "[data-testid=gps-lock-overlay]", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/admin/locations", "issues": ["Date filter uses the browser's native <input type=date> (location-date) instead of the shadcn Calendar/Popover used elsewhere", "On first load the map zooms to street level (~z18-19), so the tiles look almost empty; consider maxZoom ~16 for fitBounds", "Address often shows raw '19.39000, 72.84000' when client geocoding is rate-limited (expected)"]},
+      {"screen": "/admin/locations mobile", "issues": ["Active devices table scrolls horizontally inside its card (no page overflow); acceptable"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration27_gps_single_device.py", "/app/test_reports/pytest/pytest_iter27.xml"],
+  "action_items": [
+    "HIGH: Lock down POST /api/auth/register: force role='customer' (or require an admin); never accept staff/admin roles from a public request",
+    "Make /auth/register create an auth_sessions record with sid (or stop setting cookies)",
+    "Fix LocationGuard stale-ping race and treat permission state 'prompt' as revoked in the 30 s watcher",
+    "Validate staff_id (400 on malformed) in /location/tracking and date in /location/my-history",
+    "Optional: replace native date input with shadcn Calendar; cap map fitBounds maxZoom"
+  ],
+  "critical_code_review_comments": [
+    "server.py is ~9000 lines; the GPS/session block should move into its own module",
+    "_reverse_geocode runs inline in login/ping when the client sends no address (5 s timeout to Nominatim), adding latency to login; consider a background task",
+    "The client IP / XFF parsing in login duplicates _client_ip(); reuse the helper",
+    "Managers can read other users' session ids via /location/sessions (harmless now since terminate is admin-only, but avoid exposing them)"
+  ],
+  "updated_files": ["/app/frontend/src/pages/admin/Login.jsx", "/app/backend/tests/test_iteration27_gps_single_device.py"],
+  "success_rate": {"backend": "100% (12/12)", "frontend": "95% (all requested flows pass; one race edge case)"},
+  "seed_data_creation": "No seed data. Created and deleted one TEST user (test_reg_iter27@propertyhubs.com) to prove the register issue. Added location_logs/auth_sessions entries through normal logins. test_tc_b password was changed and then restored to TestPass@2026#; verified by logging in.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run the iter27 suite serially: pytest tests/test_iteration27_gps_single_device.py -n 0 (do not run in parallel because of single-device sessions). In Playwright, wait ~15 s after login before clear_permissions() to avoid the in-flight-ping race. Dismiss popups with notice-dismiss / agenda-close. The Daily Agenda popup did not auto-open (probably already seen today); it opens via the 'Today's Agenda' button."
+}

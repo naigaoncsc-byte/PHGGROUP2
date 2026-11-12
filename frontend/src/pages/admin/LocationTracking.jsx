@@ -19,7 +19,7 @@ function FitBounds({ points }) {
   useEffect(() => {
     if (!points.length) return;
     if (points.length === 1) map.setView(points[0], 15);
-    else map.fitBounds(points, { padding: [30, 30] });
+    else map.fitBounds(points, { padding: [30, 30], maxZoom: 16 });
   }, [points, map]);
   return null;
 }

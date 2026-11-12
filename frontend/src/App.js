@@ -32,6 +32,7 @@ import AdminTrash from "@/pages/admin/Trash";
 import AdminTasks from "@/pages/admin/TaskTracker";
 import TeamChat from "@/pages/admin/TeamChat";
 import LocationTracking from "@/pages/admin/LocationTracking";
+import CommReports from "@/pages/admin/CommReports";
 import AdminMeetings from "@/pages/admin/Meetings";
 import AdminNotes from "@/pages/admin/Notes";
 import AdminLeadDetail from "@/pages/admin/LeadDetail";
@@ -85,6 +86,7 @@ export default function App() {
               <Route path="tasks" element={<AdminTasks />} />
               <Route path="chat" element={<TeamChat />} />
               <Route path="locations" element={<LocationTracking />} />
+              <Route path="comm-reports" element={<CommReports />} />
               <Route path="todos" element={<Navigate to="/admin/tasks" replace />} />
               <Route path="meetings" element={<AdminMeetings />} />
               <Route path="notes" element={<AdminNotes />} />

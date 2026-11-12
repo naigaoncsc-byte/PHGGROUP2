@@ -8,6 +8,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { CommButtons } from "@/components/comms/CommButtons";
+import { CommHistory } from "@/components/comms/CommHistory";
 import { ArrowLeft, Phone, MessageSquare, Mail, MapPin, Plus, Calendar as CalendarIcon, Activity, User, ExternalLink, CheckCircle2, Trash2, FileText, Cake, Heart } from "lucide-react";
 import { toast } from "sonner";
 import DatePicker from "@/components/DatePicker";
@@ -36,6 +38,7 @@ export default function AdminLeadDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [lead, setLead] = useState(null);
+  const [commKey, setCommKey] = useState(0);
   const [tab, setTab] = useState("overview");
   const [followUps, setFollowUps] = useState([]);
   const [siteVisits, setSiteVisits] = useState([]);
@@ -135,6 +138,7 @@ export default function AdminLeadDetail() {
             <a href={`tel:${lead.phone}`} className="flex items-center gap-1 hover:text-brand" data-testid="detail-call"><Phone size={13} />{lead.phone}</a>
             {lead.email && <a href={`mailto:${lead.email}`} className="flex items-center gap-1 hover:text-brand" data-testid="detail-email"><Mail size={13} />{lead.email}</a>}
             <a href={`https://wa.me/91${lead.phone}`} target="_blank" rel="noreferrer" className="flex items-center gap-1 hover:text-green-600" data-testid="detail-whatsapp"><MessageSquare size={13} />WhatsApp</a>
+            <CommButtons lead={{ id: lead.id, name: lead.name, phone: lead.phone }} onLogged={() => setCommKey((k) => k + 1)} />
             <Link to={`/admin/chat?lead=${lead.id}`} className="flex items-center gap-1 rounded-full border border-brand/30 bg-brand-50 text-brand px-2.5 py-0.5 text-xs font-medium hover:bg-brand hover:text-white transition-colors" data-testid="detail-discuss"><MessageSquare size={12} />Discuss with team</Link>
           </div>
         </div>
@@ -272,6 +276,7 @@ export default function AdminLeadDetail() {
         </TabsContent>
 
         <TabsContent value="comms" className="mt-6">
+          <div className="mb-6" data-testid="lead-comm-history"><div className="text-[10px] uppercase tracking-[0.24em] text-brand mb-2">Calls, WhatsApp &amp; SMS activity</div><CommHistory leadId={lead.id} refreshKey={commKey} /></div>
           <div className="flex justify-between items-center mb-3">
             <div className="font-semibold">Communication log</div>
             <Button size="sm" onClick={() => setCommOpen(true)} className="bg-brand text-white hover:bg-brand-600" data-testid="add-comm-btn"><Plus size={12} className="mr-1" />Log comm</Button>
