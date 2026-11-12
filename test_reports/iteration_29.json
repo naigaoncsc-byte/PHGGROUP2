@@ -1,0 +1,43 @@
+{
+  "summary": "Tested the AI Voice Agent permissions feature (backend and UI) and re-checked the iteration_28 fixes. Backend: the new test file test_iteration29_voice_permissions.py passes 14/14. Regression: iteration_27 (GPS/single device) and iteration_28 (comms) pass 31/31. Frontend: all requested flows pass. As Super Admin: page, rows, switch toggle with toast, checkboxes disabled while OFF, a checkbox change survives reload, bulk select and disable, Enable all / Disable all (17/17 then 0/17), history dialog (162 rows, shows admin, employee, IST time), search filter (5 rows for 'Telecaller'). As Telecaller A: mic button bottom-right, panel lists only voice-cmd-search_leads, clicking it shows the 'Permission verified...' toast. When the admin turned TA off in a separate browser context, the mic disappeared after about 6s with the warning toast, and Leads and Follow-ups still work. As Telecaller B: no mic, no 'Voice Agent Access' nav item, /admin/voice-permissions shows voice-forbidden. Iteration_28 fixes: WhatsApp template fills {name} and {agent_name} in both frontend and backend; Record later from the Lead detail header shows the pending record without reload; at 390px, scrollWidth is 390 (no overflow); purge deletes comm_logs. Regression for Super Admin: GPS login, notice then Daily Agenda popup, Team Chat, Location Tracking, Call Reports and Leads all load with no page errors. No critical bugs; only minor gaps remain.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/comms/start (template fill)", "issue": "Only name/customer_name and agent_name/employee_name/agent are replaced. The seeded templates also use {interest} and {follow_up_date}; these stay literal in the message (seen: 'regarding {interest}'). The frontend fill() has the same gap."},
+      {"endpoint": "POST /api/leads/trash/empty", "issue": "The single-lead purge now deletes comm_logs and lead chat rooms, but empty_trash still does not, so its comm_logs, chat_rooms and chat_messages are orphaned."},
+      {"endpoint": "POST /api/voice/permissions/bulk {all:true, voice_access:true}", "issue": "By design this resets every user's command set to all ON. Disable all then leaves them all ticked, so the custom per-user command sets are lost after an Enable all / Disable all cycle. Consider warning about this in the confirm text."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "VoiceMicButton run()", "issue": "Any 403 from /voice/command sets voice_access=false, which hides the mic, even when the 403 is only 'command not permitted' (for example, the admin unticked that command while the panel was open). The mic comes back at the next 30s poll, with no warning toast. Only treat the 'access disabled' 403 as access-off, or simply refetch /voice/me.", "selector": "[data-testid='voice-mic-btn']", "priority": "LOW"},
+      {"component": "LeadDetail Comms tab label / COMMS stat chip", "issue": "Still shows 'Comms (0)' and 0 while several comm_logs records are listed (open since iteration_28).", "selector": "[data-testid='tab-comms']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Mobile (390px) any page with the voice mic", "issues": ["The fixed 56px mic button bottom-right covers card content (for example, the 'Answered' chip on Lead detail); add bottom padding to main when the mic is shown"]},
+      {"screen": "Voice permissions table", "issues": ["Command checkboxes stay checked (greyed) when access is OFF; this is fine, but a short 'inactive' hint would make it clearer"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration29_voice_permissions.py", "/app/test_reports/pytest/iter29.xml"],
+  "action_items": [
+    "(Optional) Fill {interest} and {follow_up_date} (and any other template tokens) in the frontend fill() and in backend comm_start.",
+    "Delete comm_logs, chat_rooms and chat_messages in POST /leads/trash/empty, as the single purge does.",
+    "In VoiceMicButton, do not hide the mic on a 'command not permitted' 403; refetch /voice/me instead.",
+    "Count comm_logs in the Comms tab label and stat chip.",
+    "Add bottom padding on mobile so the floating mic does not cover content."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 9300+ lines; the voice and comms blocks should move to their own router modules.",
+    "_voice_log runs one insert per target inside the bulk loop; use insert_many for bulk_all on large staff lists.",
+    "voice_permissions_list returns inactive users too (the 'active' flag is returned but the UI does not show or filter it).",
+    "Enforcement is done correctly server-side: _require_voice reads MongoDB live, unknown command → 400, access off → 403, admin cannot edit or bulk the super_admin."
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration29_voice_permissions.py"],
+  "success_rate": {"backend": "100% (14/14 new + 31/31 regression)", "frontend": "100% of requested flows (minor issues only)"},
+  "seed_data_creation": "Created and deleted by id: TEST_voice_admin_xxxx admin user, TEST_Voice Tpl template, TEST_Voice Lead (purged). Two pending call comm records created on the existing TEST Comm Lead during the Record later UI test were deleted by id. Final voice state: every user voice_access=false with empty permissions, except test_tc_a (ON, search_leads only). Note: Manager One's earlier all-commands set was reset to none (it was OFF anyway after the bulk tests).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: pytest /app/backend/tests/test_iteration29_voice_permissions.py -n 0 (serial is needed because of single-session logins). TA id 6aee1ce7656f643b10f84f85, TB id 6aee1ce7656f643b10f84f86. TEST Comm Lead id 6af62a5af54f1518dab44a95 (TA's upcoming follow-up). The Comms tab chips render uppercase via CSS, so inner_text gives 'OUTCOME PENDING'. A second browser context via page.context.browser.new_context() works for admin and employee tests in parallel. The agenda popup opens only after notice-dismiss.",
+  "rca of the issue": "No blocking bugs. Leftover {interest} in templates: the fill regex only covers the name and agent tokens."
+}

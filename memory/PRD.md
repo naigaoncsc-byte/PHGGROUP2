@@ -208,3 +208,20 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 - CSRF double-submit token
 - AI lead scoring, AI property description writer, AI chatbot
 - Payroll automation, Audit logs UI, DB backup/restore controls
+
+
+## 2026-06 — Call & WhatsApp Follow-up Module (DONE, iteration_28/29 passed)
+- Backend `comm_logs` block in server.py: POST /comms/start (call | wa_call | wa_msg | sms → launch_url tel:/wa.me/sms:), PATCH /comms/{id}/outcome (manual outcome, duration flagged `duration_source=manual`, optional next follow-up), GET /comms (lead/staff scoped), DELETE /comms/{id}, GET /comms/report (per-employee counts/duration). Templates fill {name} {agent_name} {interest} {follow_up_date}.
+- Frontend: components/comms/CommButtons.jsx + CommHistory.jsx (Follow-ups rows, Lead detail header + Comms tab), pages/admin/CommReports.jsx (/admin/comm-reports). Lead purge + empty trash remove comm_logs & lead chat rooms.
+- Constraint kept: external call duration is never shown as "verified" — manual entry only, unless an authorized telephony/WhatsApp provider is integrated later.
+
+## 2026-06 — AI Voice Agent Permissions (DONE, iteration_29 passed 14/14 backend + all UI flows)
+- Independent of CRM login & GPS. User fields `voice_access` (bool), `voice_permissions` {10 commands}. Collections `voice_permission_history` (admin_id/name, employee_id/name, action, changes, at IST) and `voice_command_log`.
+- API (admin/super_admin only; admin cannot edit super_admin; nobody edits own row): GET /voice/permissions, PUT /voice/permissions/{uid}, POST /voice/permissions/bulk {user_ids | all, voice_access, voice_permissions?}, GET /voice/permissions/history. Any user: GET /voice/me; POST /voice/command {command} enforced server-side (403 when access off / command not permitted).
+- UI: /admin/voice-permissions (nav "Voice Agent Access"): per-employee switch + command ticks, multi-select bulk bar, Enable all / Disable all, history dialog, search. Floating mic (components/voice/VoiceMicButton.jsx) shows only while voice_access is true; polls /voice/me every 30s → disappears with toast when admin disables. Panel lists permitted commands and verifies permission via /voice/command (actual speech/AI agent NOT built yet — permission layer only).
+
+## Backlog
+- P1: Real AI Voice Agent (speech-to-text + command execution) on top of the permission layer (needs LLM/STT choice).
+- P1: Authorized WhatsApp Business / telephony provider for verified call duration & delivery receipts.
+- P2: server.py modular router refactor (user previously declined; needs approval).
+- P2: Chat preview uses sender first name only (ambiguous for same first names).

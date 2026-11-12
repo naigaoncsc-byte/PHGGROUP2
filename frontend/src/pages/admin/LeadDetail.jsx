@@ -43,6 +43,7 @@ export default function AdminLeadDetail() {
   const [followUps, setFollowUps] = useState([]);
   const [siteVisits, setSiteVisits] = useState([]);
   const [comms, setComms] = useState([]);
+  const [commCount, setCommCount] = useState(0);
   const [timeline, setTimeline] = useState([]);
 
   // Dialog states
@@ -57,17 +58,19 @@ export default function AdminLeadDetail() {
 
   const loadAll = async () => {
     try {
-      const [detail, fu, sv, cm, tl] = await Promise.all([
+      const [detail, fu, sv, cm, tl, cl] = await Promise.all([
         api.get(`/leads/${id}/detail`),
         api.get(`/follow-ups`, { params: { lead_id: id, scope: "all" } }),
         api.get(`/site-visits`, { params: { lead_id: id } }),
         api.get(`/leads/${id}/communications`),
         api.get(`/leads/${id}/timeline`),
+        api.get(`/comms`, { params: { lead_id: id } }).catch(() => ({ data: { items: [] } })),
       ]);
       setLead(detail.data);
       setFollowUps((fu.data.items || []).slice().sort((a, b) => ((b.follow_up_date || "") + (b.follow_up_time || "")).localeCompare((a.follow_up_date || "") + (a.follow_up_time || ""))));
       setSiteVisits(sv.data);
       setComms(cm.data);
+      setCommCount((cl.data.items || []).length + cm.data.length);
       setTimeline(tl.data);
     } catch (e) {
       toast.error(e.response?.status === 403 ? "Access denied: this lead belongs to another team" : "Could not load lead");
@@ -138,14 +141,14 @@ export default function AdminLeadDetail() {
             <a href={`tel:${lead.phone}`} className="flex items-center gap-1 hover:text-brand" data-testid="detail-call"><Phone size={13} />{lead.phone}</a>
             {lead.email && <a href={`mailto:${lead.email}`} className="flex items-center gap-1 hover:text-brand" data-testid="detail-email"><Mail size={13} />{lead.email}</a>}
             <a href={`https://wa.me/91${lead.phone}`} target="_blank" rel="noreferrer" className="flex items-center gap-1 hover:text-green-600" data-testid="detail-whatsapp"><MessageSquare size={13} />WhatsApp</a>
-            <CommButtons lead={{ id: lead.id, name: lead.name, phone: lead.phone }} onLogged={() => setCommKey((k) => k + 1)} />
+            <CommButtons lead={{ id: lead.id, name: lead.name, phone: lead.phone }} onLogged={() => { setCommKey((k) => k + 1); loadAll(); }} />
             <Link to={`/admin/chat?lead=${lead.id}`} className="flex items-center gap-1 rounded-full border border-brand/30 bg-brand-50 text-brand px-2.5 py-0.5 text-xs font-medium hover:bg-brand hover:text-white transition-colors" data-testid="detail-discuss"><MessageSquare size={12} />Discuss with team</Link>
           </div>
         </div>
         <div className="grid grid-cols-4 gap-2 text-center">
           <StatChip icon={CalendarIcon} label="Follow-ups" value={lead.counts?.follow_ups || 0} />
           <StatChip icon={MapPin} label="Site visits" value={lead.counts?.site_visits || 0} />
-          <StatChip icon={MessageSquare} label="Comms" value={lead.counts?.communications || 0} />
+          <StatChip icon={MessageSquare} label="Comms" value={commCount} />
           <StatChip icon={Activity} label="Timeline" value={lead.counts?.timeline || 0} />
         </div>
       </div>
@@ -156,7 +159,7 @@ export default function AdminLeadDetail() {
           <TabsTrigger value="journey" data-testid="tab-journey">Journey</TabsTrigger>
           <TabsTrigger value="follow-ups" data-testid="tab-follow-ups">Follow-ups ({followUps.length})</TabsTrigger>
           <TabsTrigger value="visits" data-testid="tab-visits">Site Visits ({siteVisits.length})</TabsTrigger>
-          <TabsTrigger value="comms" data-testid="tab-comms">Comms ({comms.length})</TabsTrigger>
+          <TabsTrigger value="comms" data-testid="tab-comms">Comms ({commCount})</TabsTrigger>
           <TabsTrigger value="timeline" data-testid="tab-timeline">Timeline ({timeline.length})</TabsTrigger>
         </TabsList>
 

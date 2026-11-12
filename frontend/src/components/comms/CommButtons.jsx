@@ -23,7 +23,7 @@ export const RESULTS = [
   { key: "rejected", label: "Rejected", icon: Ban, cls: "bg-red-600 text-white border-red-600" },
   { key: "failed", label: "Failed", icon: AlertTriangle, cls: "bg-slate-600 text-white border-slate-600" },
 ];
-const fill = (tpl, lead, me) => (tpl || "").replace(/\{\{?\s*(name|customer_name)\s*\}?\}/gi, lead?.name || "").replace(/\{\{?\s*(agent_name|employee_name|agent)\s*\}?\}/gi, me?.name || "");
+const fill = (tpl, lead, me) => (tpl || "").replace(/\{\{?\s*(name|customer_name)\s*\}?\}/gi, lead?.name || "").replace(/\{\{?\s*(agent_name|employee_name|agent)\s*\}?\}/gi, me?.name || "").replace(/\{\{?\s*(interest|property|project|requirement)\s*\}?\}/gi, lead?.interest || lead?.property_interest || lead?.requirement || "").replace(/\{\{?\s*(follow_up_date|next_follow_up|date)\s*\}?\}/gi, lead?.next_follow_up_date || lead?.follow_up_date || "");
 
 function launch(url) {
   if (url.startsWith("http")) window.open(url, "_blank", "noopener");

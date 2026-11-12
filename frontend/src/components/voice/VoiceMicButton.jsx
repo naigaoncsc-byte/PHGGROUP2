@@ -28,10 +28,11 @@ export function VoiceMicButton() {
   const allowed = Object.entries(perm.voice_permissions || {}).filter(([, v]) => v).map(([k]) => k);
   const run = async (cmd) => {
     try { const { data } = await api.post("/voice/command", { command: cmd, text: "" }); toast.success(data.message); }
-    catch (e) { toast.error(formatApiError(e.response?.data?.detail)); if (e.response?.status === 403) setPerm((p) => ({ ...p, voice_access: false })); }
+    catch (e) { toast.error(formatApiError(e.response?.data?.detail)); if (e.response?.status === 403) api.get("/voice/me").then((r) => { setPerm(r.data); hadAccess.current = r.data.voice_access; if (!r.data.voice_access) setOpen(false); }).catch(() => {}); }
   };
   return (
     <>
+      <div className="h-16 md:hidden" aria-hidden="true" />
       <button type="button" onClick={() => setOpen(!open)} className="fixed bottom-5 right-5 z-[90] h-14 w-14 rounded-full bg-brand text-white shadow-xl grid place-items-center hover:scale-105 transition-transform" title="AI Voice Agent" data-testid="voice-mic-btn"><Mic size={22} /></button>
       {open && (
         <div className="fixed bottom-24 right-5 z-[90] w-80 rounded-2xl border border-border bg-card shadow-2xl p-4" data-testid="voice-panel">

@@ -1219,6 +1219,11 @@ async def empty_trash(user: dict = Depends(require_role("super_admin"))):
         for coll in (db.follow_ups, db.site_visits, db.lead_timeline, db.lead_communications):
             await coll.delete_many({"lead_id": {"$in": ids}})
         await db.call_logs.delete_many({"entity_type": "lead", "entity_id": {"$in": ids}})
+        await db.comm_logs.delete_many({"lead_id": {"$in": ids}})
+        rooms = [str(x["_id"]) for x in await db.chat_rooms.find({"type": "lead", "lead_id": {"$in": ids}}, {"_id": 1}).to_list(100000)]
+        if rooms:
+            await db.chat_messages.delete_many({"room_id": {"$in": rooms}})
+            await db.chat_rooms.delete_many({"_id": {"$in": [ObjectId(x) for x in rooms]}})
     return {"ok": True, "purged": r.deleted_count}
 
 
@@ -9071,6 +9076,8 @@ async def comm_start(p: CommStartIn, user: dict = Depends(get_current_user)):
         message = (t or {}).get("message", "")
     message = re.sub(r"\{\{?\s*(name|customer_name)\s*\}?\}", lead.get("name", ""), message, flags=re.I)
     message = re.sub(r"\{\{?\s*(agent_name|employee_name|agent)\s*\}?\}", user.get("name", ""), message, flags=re.I)
+    message = re.sub(r"\{\{?\s*(interest|property|project|requirement)\s*\}?\}", lead.get("interest") or lead.get("property_interest") or lead.get("requirement") or "", message, flags=re.I)
+    message = re.sub(r"\{\{?\s*(follow_up_date|next_follow_up|date)\s*\}?\}", _fmt_in_date(lead.get("next_follow_up_date")) if lead.get("next_follow_up_date") else "", message, flags=re.I)
     if p.channel in ("wa_msg", "sms") and not message:
         raise HTTPException(400, "Message text is required")
     now = _ist_now()
