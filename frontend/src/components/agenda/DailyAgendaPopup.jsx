@@ -120,8 +120,8 @@ export function DailyAgendaPopup({ user, onCount }) {
               {empty(tab) ? (
                 <div className="py-14 text-center text-muted-foreground" data-testid={`agenda-empty-${tab}`}>
                   <Inbox size={34} className="mx-auto mb-3 opacity-40" />
-                  <div className="font-medium text-foreground">No Tasks Scheduled</div>
-                  <div className="text-xs mt-1">Nothing on the list for {tab}. Enjoy the breathing room.</div>
+                  <div className="font-medium text-foreground">{tab === "today" && c.snoozed > 0 && !showSnoozed ? "All items snoozed" : "No Tasks Scheduled"}</div>
+                  <div className="text-xs mt-1">{tab === "today" && c.snoozed > 0 && !showSnoozed ? <>{c.snoozed} snoozed item{c.snoozed === 1 ? "" : "s"} hidden · <button type="button" className="underline text-brand" onClick={() => { setShowSnoozed(true); load(staff, true); }} data-testid="agenda-empty-show-snoozed">show them</button></> : <>Nothing on the list for {tab}. Enjoy the breathing room.</>}</div>
                 </div>
               ) : sections(tab).map(({ s, items }) => <Section key={s.key} sec={s} items={items} onChanged={() => load()} onClose={close} />)}
             </TabsContent>

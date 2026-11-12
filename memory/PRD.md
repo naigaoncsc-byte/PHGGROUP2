@@ -166,6 +166,11 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 - Frontend: `components/agenda/{DailyAgendaPopup,AgendaItem,agendaMeta}.jsx`. Auto-opens once per login session (sessionStorage `agenda_seen_<uid>`, cleared on login/logout) and waits for the admin NoticePopup to finish (`notice-popup-done` event). Reopen via header icon (`agenda-open-btn` + badge) or Dashboard "Today's Agenda" button (`openDailyAgenda()` event). Polls every 30 s while open / 2 min in background. Quick actions: Complete, Call (tel:), WhatsApp (wa.me, phone normalised), Reschedule, Remarks, View. Empty state "No Tasks Scheduled". Mobile verified at 390 px.
 - Side change: single global sonner `<Toaster>` now lives in `AdminLayout`; per-page Toasters removed from all admin pages (Login keeps its own).
 - Tested: `/app/test_reports/iteration_24.json` (backend 10/10 + frontend flows); the 3 reported issues (missing toaster on dashboard, wa.me with +91, loose date validation) fixed and self-verified.
+### Nov 2026 (Team Chat + Agenda Snooze)
+- **Team Chat** (`/admin/chat`, nav "Team Chat", header `ChatBadge` with unread count polled 15 s): direct messages (deduped per pair), group rooms (name + members; creator/admin can delete, others leave via `DELETE /chat/rooms/{id}`), per-lead discussion threads (`GET /chat/rooms/lead/{lead_id}` get-or-create; access = lead hierarchy access; joins caller as member; messages also logged to lead timeline as "Team chat: …"). Messages: text + up to 5 shared cards (lead within visibility / property / listing) via `GET /chat/share-search?q=`. Endpoints: `GET /chat/rooms`, `GET /chat/unread` (only rooms I'm a member of), `GET /chat/contacts`, `POST /chat/rooms`, `GET/POST /chat/rooms/{rid}/messages?after=`. Collections `chat_rooms`, `chat_messages`; purge cascades lead rooms. Frontend: `pages/admin/TeamChat.jsx`, `components/chat/{Composer,MessageBubble,NewChatDialog,ChatBadge,chatMeta}`; Lead detail "Discuss with team" → `/admin/chat?lead=<id>`; room selection derived from `?room=` (mobile back works).
+- **Snooze** in Daily Agenda: `POST /daily-agenda/{kind}/{id}/snooze {until: 1h|tomorrow|clear}` stores `snoozed_until.{user_id}` (per user, due date unchanged; tomorrow = 08:00 IST). `GET /daily-agenda?include_snoozed=true`; `counts.snoozed`; items carry `snoozed/snoozed_until`. UI: Snooze dropdown / Unsnooze on each card, footer "N snoozed · show" toggle, "All items snoozed" empty state.
+- Tested: `/app/test_reports/iteration_26.json` (backend 11/11 pytest `tests/test_iteration26_chat_snooze.py`; frontend desktop+mobile pass). Fixed after test: mobile chat back race, lead-thread unread noise, snooze permission incl. lead owner, room leave/delete, indexes.
+
 ### Nov 2026 (Role-Based Lead Access & Reporting Hierarchy)
 - New role `senior_manager` (between admin and manager; added to ROLES, hierarchy-allowed, default permissions, all manager role tuples). Users carry `employee_id` (auto `PHG-0xxx`), `designation`, `department`, `reports_to` (user id, cycle/self validated), `team_id` (validated). `teams` collection + `GET/POST/PUT/DELETE /api/teams`; `GET /api/hierarchy` (tree; admins whole company, others own subtree).
 - Lead ownership fields: `lead_owner_id`(=assigned_to), `assignment_type` self|manager_assigned, `assigned_by(_name)`, `reporting_manager_id(_name)`, `team_id(_name)`, `reassignment_history[]`; `created_by` never overwritten. Startup `_migrate_lead_ownership()` back-fills existing leads (idempotent).
@@ -186,7 +191,7 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 
 ### P0 (next iteration)
 - **Refactor `server.py` (>7,000 lines) into `routes/`** — CRITICAL; user declined once (Task Tracker), raise again before next big feature
-- **Team Chat** (direct + group + lead threads) and **Snooze agenda items** (1 hour / tomorrow) — user picked these next, then pivoted to hierarchy; clarification form was sent but unanswered
+- ~~Team Chat / Snooze~~ — done (see Nov 2026 Team Chat entry)
 
 ### P1
 - Finance module: Payments, Receipts, Expenses, Commission, GST, Invoices, Salary

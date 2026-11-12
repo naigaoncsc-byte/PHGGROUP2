@@ -1,0 +1,41 @@
+{
+  "summary": "Tested Team Chat (DMs, groups, lead threads, sharing cards, unread) and Daily Agenda Snooze end to end. Backend: new pytest suite tests/test_iteration26_chat_snooze.py (11 tests) passes 11/11. It covers DM title and dedupe, DM/group validation with 400s, contacts, member vs non-member 403s, empty message 400, the unread increment/reset cycle, lead-thread access (tA/mA/SM/admin 200 with the same room id; tC/mB 403), the timeline 'Team chat:' note, lead-room visibility in /chat/rooms, share-search scoping, attachment 403/200/404 with label/sub filled, and snooze (1h, tomorrow 08:00 IST, clear, counts.snoozed, include_snoozed, per-user, 403 for tC, 422 for an invalid kind or until value, due date unchanged). Frontend: as Manager A on desktop, chat-open-btn, New message, sending with Enter, sharing a lead card (links to /admin/leads/<id>) and creating a group (header shows members) all pass. As Telecaller A, the unread badge (2) and per-room unread show, and the header badge clears after opening the room. Discuss with team opens the lead thread with Open lead and Call buttons; the message appears as a 'Team chat:' entry on the lead Timeline. Agenda snooze 1h shows its toast, hides the item and shows the '1 snoozed · show' toggle, the snoozed chip and Unsnooze, and Unsnooze shows 'Snooze removed'. On mobile 390px the room list and conversation pane work, with no horizontal overflow and a usable composer. One bug found: on mobile, the chat-back button does not return to the room list. Regression for Super Admin passes: dashboard, agenda popup, leads list (33), lead detail and chat load with no JS errors (the only errors are the expected 401s from /auth/me before login).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/chat/unread, GET /api/chat/rooms", "issue": "Lead-thread rooms count as unread for every user who can see the lead, even if they never opened or joined the thread. Super Admin's badge counts every lead thread message in the system (it showed 3 for threads they never participated in). Managers and Senior Managers get the same noise for every lead in their tree. Suggestion: count unread only for lead rooms where the user is in member_ids (or has last_read set)."},
+      {"endpoint": "POST /api/chat/rooms", "issue": "There is no endpoint to delete or leave a room, and nothing to clean up test groups. Each test run leaves TEST_ groups behind (TEST_Group it26 and TEST_Share it26 x2, TEST_UI Group 26). DM dedupe has no unique index, so two concurrent creates can produce duplicate DMs."},
+      {"endpoint": "POST /api/daily-agenda/site_visit/{id}/snooze", "issue": "The permission set is {assigned_to, created_by}. Unlike /action, it does not include the lead owner (lead.assigned_to). A telecaller who owns a lead cannot snooze a site visit that a manager created for that lead with an empty assigned_to, even though the agenda shows it to them (the agenda falls back to lead.assigned_to). Found by code review, not exercised by a test."},
+      {"endpoint": "GET /api/chat/unread", "issue": "Runs one count query per room (N+1, up to 1000 rooms) and is polled every 15s by every logged-in user. Consider an aggregation."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "TeamChat mobile back button", "issue": "On 390px, tapping chat-back clears ?room from the URL, but the conversation pane stays open and the room list never comes back (still hidden after 9s). RCA: the onClick runs setActive(null) and then setParams({}). React Router applies the URL change in a later render, so the effect at TeamChat.jsx line 48-52 runs with active=null while roomId is still the old id, finds the room and calls setActive(r) again. Fix: in the back handler, clear params first and guard the effect with a ref (e.g. skip the auto-open once after back), or derive active from roomId only.", "selector": "[data-testid='chat-back']", "priority": "HIGH"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Daily Agenda popup", "issues": ["When every item is snoozed, the popup shows 'No Tasks Scheduled — Nothing on the list for today' with Total/Today at 0, even though there is 1 snoozed item. The small footer link is the only hint. Consider saying 'All items snoozed' in the empty state."]},
+      {"screen": "TeamChat room list", "issues": ["The preview prefix uses the sender's first name (e.g. 'TEST:'), which is ambiguous when names share a first word. Minor."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration26_chat_snooze.py", "/app/test_reports/pytest/iteration26.xml"],
+  "action_items": [
+    "Fix the mobile chat-back race in TeamChat.jsx (the effect re-opens the room before the URL updates).",
+    "Count lead-thread unread only for rooms where the user is a member or has read the room before; otherwise admin and manager badges inflate.",
+    "Add lead.assigned_to to the snooze permission check (same as /daily-agenda/.../action).",
+    "Optional: add a delete/leave endpoint for rooms (useful for cleanup) and a unique index for DM dedupe."
+  ],
+  "critical_code_review_comments": [
+    "TeamChat.jsx: polling re-fetches the last 100 messages every 4s instead of using the ?after= param the backend already supports.",
+    "TeamChat.jsx loadMsgs: an in-flight request for the previous room can resolve after a room switch and briefly show the old room's messages (no room-id guard on setMsgs).",
+    "_chat_unread_counts: N+1 count_documents calls on a 15s poll for every user.",
+    "Groups accept any user id, including customers, as members (only checks that the id exists)."
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration26_chat_snooze.py"],
+  "success_rate": {"backend": "100% (11/11)", "frontend": "~93% (all flows pass except mobile chat-back)"},
+  "seed_data_creation": "Created TEST_ChatLead Zebra (purged by the fixture) and a follow-up on it (deleted). Created task TEST_Snooze UI task for Telecaller A (deleted). Groups TEST_Group it26 x2, TEST_Share it26 x2 and TEST_UI Group 26 remain because there is no room delete endpoint. Messages were added to the existing Mgr A ↔ Telecaller A DM, the TEST Sales Group and the TEST S1 Lead (LD-1020) lead thread, which also got timeline notes.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: cd /app/backend && pytest tests/test_iteration26_chat_snooze.py -p no:xdist -o addopts=''. Timeline events use the field event_type (not type). Telecaller A's only lead is TEST S1 Lead (6aee1ceb656f643b10f84f94). Telecaller A has no agenda items by default, so create a task due today_ist first. Selector gotcha: [data-testid^='chat-room-'] also matches chat-room-list and chat-room-title, and [data-testid^='chat-unread-'] also matches chat-unread-badge, so use button[data-testid^='chat-room-']. Retest mobile chat-back after the fix."
+}

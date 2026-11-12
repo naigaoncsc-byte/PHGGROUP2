@@ -17,7 +17,7 @@ function RoomRow({ r, active, onClick }) {
       <span className={`h-9 w-9 shrink-0 rounded-full grid place-items-center text-[11px] font-semibold ${r.type === "lead" ? "bg-amber-100 text-amber-800" : r.type === "group" ? "bg-violet-100 text-violet-700" : "bg-brand text-white"}`}>{Icon ? <Icon size={14} /> : initials(r.title)}</span>
       <span className="min-w-0 flex-1">
         <span className="flex items-center justify-between gap-2"><span className="font-medium text-sm truncate">{r.title}</span><span className="text-[10px] text-muted-foreground shrink-0">{fmtMsgTime(r.last_message_at)}</span></span>
-        <span className="flex items-center justify-between gap-2"><span className="text-xs text-muted-foreground truncate">{r.last_sender_name ? `${r.last_sender_name.split(" ")[0]}: ` : ""}{r.last_message || (r.type === "lead" ? "Lead discussion" : "No messages yet")}</span>{r.unread > 0 && <span className="shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-brand text-white text-[10px] grid place-items-center" data-testid={`chat-unread-${r.id}`}>{r.unread}</span>}</span>
+        <span className="flex items-center justify-between gap-2"><span className="text-xs text-muted-foreground truncate">{r.last_sender_name ? `${r.last_sender_name}: ` : ""}{r.last_message || (r.type === "lead" ? "Lead discussion" : "No messages yet")}</span>{r.unread > 0 && <span className="shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-brand text-white text-[10px] grid place-items-center" data-testid={`chat-unread-${r.id}`}>{r.unread}</span>}</span>
       </span>
     </button>
   );
@@ -45,11 +45,13 @@ export default function TeamChat() {
     api.get(`/chat/rooms/lead/${leadId}`).then((r) => { setActive(r.data); setParams({ room: r.data.id }, { replace: true }); loadRooms(); }).catch(() => navigate("/admin/chat", { replace: true }));
   }, [leadId, loadRooms, navigate, setParams]);
 
+  // Derive the open room from the URL (?room=) so back/forward and the mobile back button stay in sync
   useEffect(() => {
-    if (!roomId || active?.id === roomId) return;
+    if (!roomId) { if (!leadId) setActive(null); return; }
+    if (active?.id === roomId) return;
     const r = rooms.find((x) => x.id === roomId);
     if (r) setActive(r);
-  }, [roomId, rooms, active]);
+  }, [roomId, leadId, rooms, active]);
 
   const loadMsgs = useCallback(async () => {
     if (!active) return;
@@ -96,7 +98,7 @@ export default function TeamChat() {
           ) : (
             <>
               <header className="flex items-center gap-2 px-3 py-2.5 border-b border-border bg-muted/40">
-                <Button variant="ghost" size="icon" className="md:hidden" onClick={() => { setActive(null); setParams({}); }} data-testid="chat-back"><ArrowLeft size={16} /></Button>
+                <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setParams({})} data-testid="chat-back"><ArrowLeft size={16} /></Button>
                 <div className="min-w-0 flex-1">
                   <div className="font-medium text-sm truncate" data-testid="chat-room-title">{active.title}</div>
                   <div className="text-[11px] text-muted-foreground truncate">{active.type === "lead" ? <>Lead thread · {active.lead?.assigned_to_name ? `Owner ${active.lead.assigned_to_name}` : "visible to the lead's reporting chain"}</> : active.type === "group" ? `${active.member_names?.length || 0} members · ${active.member_names?.join(", ")}` : "Private conversation"}</div>

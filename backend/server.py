@@ -4855,6 +4855,9 @@ async def startup():
     await db.users.create_index("reports_to")
     await db.leads.create_index("assigned_by")
     await db.leads.create_index("reporting_manager_id")
+    await db.chat_messages.create_index([("room_id", 1), ("created_at", 1)])
+    await db.chat_rooms.create_index("member_ids")
+    await db.chat_rooms.create_index("lead_id")
     await _migrate_lead_ownership()
     await seed_admin()
     await seed_demo_properties()
@@ -8602,6 +8605,9 @@ async def _chat_names(ids: set) -> dict:
 
 async def _chat_unread_counts(rooms: list, user: dict) -> None:
     for r in rooms:
+        if user["id"] not in r.get("member_ids", []):
+            r["_unread"] = 0  # lead threads I haven't joined don't nag
+            continue
         last_read = (r.get("last_read") or {}).get(user["id"], "")
         q = {"room_id": str(r["_id"]), "sender_id": {"$ne": user["id"]}}
         if last_read:
@@ -8627,7 +8633,7 @@ async def chat_rooms(user: dict = Depends(get_current_user)):
 
 @api.get("/chat/unread")
 async def chat_unread(user: dict = Depends(get_current_user)):
-    rooms = await db.chat_rooms.find(await _my_rooms_query(user), {"last_read": 1, "type": 1}).to_list(1000)
+    rooms = await db.chat_rooms.find({"$or": [{"type": {"$in": ["direct", "group"]}, "member_ids": user["id"]}, {"type": "lead", "member_ids": user["id"]}]}, {"last_read": 1, "type": 1, "member_ids": 1}).to_list(1000)
     await _chat_unread_counts(rooms, user)
     return {"unread": sum(r["_unread"] for r in rooms)}
 
@@ -8656,6 +8662,21 @@ async def chat_create_room(p: ChatRoomIn, user: dict = Depends(get_current_user)
            "last_message": "", "last_message_at": now_iso(), "message_count": 0, "last_read": {user["id"]: now_iso()}}
     res = await db.chat_rooms.insert_one(doc)
     return _chat_room_out({**doc, "_id": res.inserted_id}, user, await _chat_names(set(members)))
+
+
+@api.delete("/chat/rooms/{rid}")
+async def chat_leave_room(rid: str, user: dict = Depends(get_current_user)):
+    """Leave a group/DM (creator or admin deletes a group outright). Lead threads cannot be deleted."""
+    room = await _chat_room_or_403(rid, user)
+    if room["type"] == "lead":
+        raise HTTPException(400, "Lead discussions cannot be deleted")
+    is_owner = room.get("created_by") == user["id"] or user["role"] in LEAD_ADMIN_ROLES
+    if room["type"] == "direct" or (room["type"] == "group" and is_owner):
+        await db.chat_messages.delete_many({"room_id": rid})
+        await db.chat_rooms.delete_one({"_id": room["_id"]})
+        return {"ok": True, "deleted": True}
+    await db.chat_rooms.update_one({"_id": room["_id"]}, {"$pull": {"member_ids": user["id"]}})
+    return {"ok": True, "left": True}
 
 
 @api.get("/chat/rooms/lead/{lead_id}")
@@ -8744,7 +8765,9 @@ async def daily_agenda_snooze(kind: Literal["task", "follow_up", "site_visit"], 
     d = await coll.find_one({"_id": oid})
     if not d:
         raise HTTPException(404, "Not found")
-    allowed = {d.get("assigned_to"), d.get("created_by")} - {None, ""}
+    lead_oid = _oid_or_none(d.get("lead_id") or (d.get("related_id") if d.get("related_type") == "lead" else ""))
+    lead = await db.leads.find_one({"_id": lead_oid}, {"assigned_to": 1}) if lead_oid else None
+    allowed = {d.get("assigned_to"), d.get("created_by"), (lead or {}).get("assigned_to")} - {None, ""}
     if user["role"] not in LEAD_ADMIN_ROLES and not (allowed & await _subtree_ids(user["id"])):
         raise HTTPException(403, "Forbidden")
     now = _ist_now()
