@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -108,7 +109,7 @@ export default function Flats({ canEdit }) {
   };
 
   const del = async (f) => {
-    if (!window.confirm(`Delete "${f.title}"?`)) return;
+    if (!(await confirmDelete("Website Flats", `Delete "${f.title}"?`))) return;
     try { await api.delete(`/website/flats/${f.id}`); toast.success("Deleted"); load(); }
     catch { toast.error("Delete failed"); }
   };
@@ -150,7 +151,7 @@ export default function Flats({ canEdit }) {
                 {canEdit && (
                   <div className="flex gap-1 shrink-0">
                     <Button size="icon" variant="ghost" onClick={() => openEdit(f)} data-testid={`flat-edit-${f.id}`}><Pencil size={14} /></Button>
-                    <Button size="icon" variant="ghost" onClick={() => del(f)} className="text-destructive" data-testid={`flat-del-${f.id}`}><Trash2 size={14} /></Button>
+                    <Button data-perm="delete" size="icon" variant="ghost" onClick={() => del(f)} className="text-destructive" data-testid={`flat-del-${f.id}`}><Trash2 size={14} /></Button>
                   </div>
                 )}
               </div>

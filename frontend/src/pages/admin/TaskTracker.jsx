@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Plus, ListChecks, AlertTriangle, CalendarClock, CheckCircle2, FileSpreadsheet, CalendarDays } from "lucide-react";
@@ -61,7 +62,7 @@ export default function TaskTracker() {
   };
   const onComplete = (t) => act(() => api.patch(`/tasks/${t.id}/complete`), "Task marked completed");
   const onReopen = (t) => act(() => api.patch(`/tasks/${t.id}/reopen`), "Task reopened");
-  const onDelete = (t) => { if (window.confirm(`Delete "${t.title}"?`)) act(() => api.delete(`/tasks/${t.id}`), "Task deleted"); };
+  const onDelete = async (t) => { if (await confirmDelete("Task Tracker", `Delete "${t.title}"?`)) act(() => api.delete(`/tasks/${t.id}`), "Task deleted"); };
   const onInline = (t, patch) => {
     if (patch.status && Object.keys(patch).length === 1) return act(() => api.patch(`/tasks/${t.id}/status`, { status: patch.status }));
     return act(() => api.put(`/tasks/${t.id}`, { ...toPayload(t), ...patch }));

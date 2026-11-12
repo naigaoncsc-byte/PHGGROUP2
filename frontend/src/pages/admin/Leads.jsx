@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, formatApiError } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import WhatsAppTemplateSender from "@/components/WhatsAppTemplateSender";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -168,7 +169,7 @@ export default function AdminLeads() {
   const startNew = () => { setEditing(null); setForm(EMPTY); setOpen(true); };
   const startEdit = (l) => { setEditing(l); setForm({ ...EMPTY, ...l }); setOpen(true); };
   const del = async (l) => {
-    if (!window.confirm(`Delete lead ${l.name}?`)) return;
+    if (!(await confirmDelete("Leads", `Delete lead ${l.name}?`))) return;
     try { await api.delete(`/leads/${l.id}`); toast.success("Deleted"); load(); } catch { toast.error("Failed"); }
   };
 
@@ -353,7 +354,7 @@ export default function AdminLeads() {
                   <Button variant="ghost" size="sm" onClick={() => setCallHistoryLead(l)} data-testid={`lead-calls-${l.id}`} title="Call history"><PhoneCall size={14} className="text-brand" /></Button>
                   <WhatsAppTemplateSender lead={l} testId={`lead-wa-${l.id}`} label="" size="sm" />
                   <Button variant="ghost" size="sm" onClick={() => startEdit(l)}><Pencil size={14} /></Button>
-                  <Button variant="ghost" size="sm" onClick={() => del(l)}><Trash2 size={14} className="text-destructive" /></Button>
+                  <Button data-perm="delete" variant="ghost" size="sm" onClick={() => del(l)}><Trash2 size={14} className="text-destructive" /></Button>
                 </td>
               </tr>
               );

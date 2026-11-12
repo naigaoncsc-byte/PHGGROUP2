@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, formatCurrency } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -259,7 +260,7 @@ export default function AdminLegal() {
   };
 
   const deleteSavedQuotation = async (q) => {
-    if (!window.confirm(`Move quotation ${q.quotation_no} to trash?`)) return;
+    if (!(await confirmDelete("Legal Documents", `Move quotation ${q.quotation_no} to trash?`))) return;
     try {
       await api.delete(`/legal/quotations/${q.id}`);
       toast.success(isSuperAdmin ? "Moved to Trash — restore from Trash tab anytime" : "Moved to Trash — Super Admin can restore it");
@@ -278,7 +279,7 @@ export default function AdminLegal() {
   };
 
   const permanentlyDeleteQuotation = async (q) => {
-    if (!window.confirm(`PERMANENTLY delete ${q.quotation_no}? This cannot be undone.`)) return;
+    if (!(await confirmDelete("Legal Documents", `PERMANENTLY delete ${q.quotation_no}? This cannot be undone.`))) return;
     try {
       await api.delete(`/legal/quotations/${q.id}?permanent=true`);
       toast.success("Permanently deleted");
@@ -414,7 +415,7 @@ export default function AdminLegal() {
   };
 
   const del = async (a) => {
-    if (!window.confirm(`Delete agreement ${a.agreement_no}?`)) return;
+    if (!(await confirmDelete("Legal Documents", `Delete agreement ${a.agreement_no}?`))) return;
     try { await api.delete(`/legal/agreements/${a.id}`); toast.success("Deleted"); load(); }
     catch { toast.error("Delete failed"); }
   };
@@ -602,7 +603,7 @@ export default function AdminLegal() {
                 <td className="px-4 py-3 text-right">
                   <Button variant="ghost" size="sm" onClick={() => downloadPdf(a)} data-testid={`download-${a.id}`}><Download size={14} /></Button>
                   <Button variant="ghost" size="sm" onClick={() => openShareForAgreement(a)} data-testid={`whatsapp-${a.id}`} title="Send on WhatsApp"><MessageCircle size={14} className="text-emerald-600" /></Button>
-                  <Button variant="ghost" size="sm" onClick={() => del(a)}><Trash2 size={14} className="text-destructive" /></Button>
+                  <Button data-perm="delete" variant="ghost" size="sm" onClick={() => del(a)}><Trash2 size={14} className="text-destructive" /></Button>
                 </td>
               </tr>
               );
@@ -666,7 +667,7 @@ export default function AdminLegal() {
                     <Button variant="ghost" size="sm" onClick={() => openEditQuotation(q)} data-testid={`q-edit-${q.id}`} title="Edit quotation"><FileSignature size={14} className="text-brand" /></Button>
                     <Button variant="ghost" size="sm" onClick={() => downloadSavedQuotationPdf(q)} data-testid={`q-download-${q.id}`} title="Download PDF"><Download size={14} /></Button>
                     <Button variant="ghost" size="sm" onClick={() => shareSavedQuotationWhatsApp(q)} data-testid={`q-whatsapp-${q.id}`} title="Send on WhatsApp"><MessageCircle size={14} className="text-emerald-600" /></Button>
-                    <Button variant="ghost" size="sm" onClick={() => deleteSavedQuotation(q)} data-testid={`q-delete-${q.id}`} title="Delete"><Trash2 size={14} className="text-destructive" /></Button>
+                    <Button data-perm="delete" variant="ghost" size="sm" onClick={() => deleteSavedQuotation(q)} data-testid={`q-delete-${q.id}`} title="Delete"><Trash2 size={14} className="text-destructive" /></Button>
                   </td>
                 </tr>
               );
@@ -712,7 +713,7 @@ export default function AdminLegal() {
                     <Button variant="outline" size="sm" onClick={() => restoreTrashedQuotation(q)} data-testid={`trash-restore-${q.id}`} className="text-emerald-700 border-emerald-200 hover:bg-emerald-50">
                       <RotateCcw size={13} className="mr-1" />Restore
                     </Button>
-                    <Button variant="ghost" size="sm" onClick={() => permanentlyDeleteQuotation(q)} data-testid={`trash-delete-${q.id}`} title="Delete permanently" className="ml-1">
+                    <Button data-perm="delete" variant="ghost" size="sm" onClick={() => permanentlyDeleteQuotation(q)} data-testid={`trash-delete-${q.id}`} title="Delete permanently" className="ml-1">
                       <Trash2 size={14} className="text-destructive" />
                     </Button>
                   </td>

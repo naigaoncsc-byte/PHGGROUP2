@@ -17,7 +17,7 @@ import bcrypt
 import jwt
 from bson import ObjectId
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 import io
 import json
 from starlette.middleware.cors import CORSMiddleware
@@ -1574,7 +1574,9 @@ async def upcoming_reminders(days: int = 1, user: dict = Depends(get_current_use
 
 # ---------- Permissions (Super Admin only) ----------
 MODULES = ["properties", "leads", "customers", "staff", "reports", "legal", "finance", "settings", "website", "tasks", "listings"]
-ACTIONS = ["view", "create", "edit", "delete"]
+ACTIONS = ["view", "create", "edit", "delete", "assign", "export"]
+DELETE_ROLES = {"super_admin", "admin"}          # hard rule: nobody else can ever delete
+DELETE_DENIED_MSG = "Delete permission is restricted to Admin and Super Admin."
 
 _TASKS_OWN = {"view": True, "create": True, "edit": False, "delete": False}  # own tasks only; no assign/reassign
 _LISTINGS_DRAFT = {"view": True, "create": True, "edit": False, "delete": False}  # can add drafts; cannot publish/archive
@@ -1584,7 +1586,7 @@ DEFAULT_PERMISSIONS = {
     "admin":             {m: {a: True for a in ACTIONS} for m in MODULES},
     "senior_manager":    {m: {a: (a != "delete") for a in ACTIONS} for m in MODULES},
     "manager":           {m: {a: (a != "delete") for a in ACTIONS} for m in MODULES},
-    "team_leader":       {m: {"view": True, "create": True, "edit": True, "delete": False} for m in MODULES},
+    "team_leader":       {m: {"view": True, "create": True, "edit": True, "delete": False, "assign": True, "export": True} for m in MODULES},
     "sales_executive":   {**{m: {"view": True, "create": False, "edit": False, "delete": False} for m in MODULES},
                           "leads": {"view": True, "create": True, "edit": True, "delete": False},
                           "customers": {"view": True, "create": True, "edit": True, "delete": False},
@@ -1617,7 +1619,7 @@ DEFAULT_PERMISSIONS = {
 
 
 @api.get("/permissions")
-async def get_permissions(user: dict = Depends(require_role("super_admin"))):
+async def get_permissions(user: dict = Depends(require_role("super_admin", "admin"))):
     doc = await db.permissions.find_one({"_id": "matrix"})
     if not doc:
         await db.permissions.insert_one({"_id": "matrix", "roles": DEFAULT_PERMISSIONS, "updated_at": now_iso()})
@@ -1630,10 +1632,23 @@ class PermissionsUpdate(BaseModel):
 
 
 @api.put("/permissions")
-async def update_permissions(payload: PermissionsUpdate, user: dict = Depends(require_role("super_admin"))):
+async def update_permissions(payload: PermissionsUpdate, user: dict = Depends(require_role("super_admin", "admin"))):
+    current = ((await db.permissions.find_one({"_id": "matrix"})) or {}).get("roles") or DEFAULT_PERMISSIONS
+    matrix = {r: dict(v) for r, v in payload.matrix.items() if r in ROLES}
+    if user["role"] != "super_admin":
+        for locked in ("super_admin", "admin"):
+            if matrix.get(locked) != current.get(locked, DEFAULT_PERMISSIONS.get(locked)):
+                raise HTTPException(403, f"Only the Super Admin can change {locked.replace('_', ' ').title()} privileges")
+    for role, mods in matrix.items():
+        if role in DELETE_ROLES:
+            continue
+        for m, acts in (mods or {}).items():
+            if isinstance(acts, dict) and acts.get("delete"):
+                raise HTTPException(400, f"Delete cannot be granted to {role.replace('_', ' ').title()} — only Admin and Super Admin may delete records")
+    await db.permission_history.insert_one({"admin_id": user["id"], "admin_name": user.get("name", ""), "before": current, "after": matrix, "at": now_iso()})
     await db.permissions.update_one(
         {"_id": "matrix"},
-        {"$set": {"roles": payload.matrix, "updated_at": now_iso(), "updated_by": user["id"]}},
+        {"$set": {"roles": matrix, "updated_at": now_iso(), "updated_by": user["id"]}},
         upsert=True,
     )
     return {"ok": True, "updated_at": now_iso()}
@@ -1735,7 +1750,9 @@ def _ist_today() -> str:
 
 
 async def _has_perm(user: dict, module: str, action: str) -> bool:
-    """Effective permission = per-user override > stored role matrix > code defaults."""
+    """Effective permission = per-user override > stored role matrix > code defaults. Delete is never available outside DELETE_ROLES."""
+    if action == "delete" and user["role"] not in DELETE_ROLES:
+        return False
     if user["role"] == "super_admin":
         return True
     ov = (user.get("permissions_override") or {}).get(module) or {}
@@ -9360,6 +9377,7 @@ class _VoiceCtx:
     def __init__(self, request: Request, user: dict):
         self.user = user
         self.headers = {k: v for k, v in request.headers.items() if k.lower() in ("cookie", "authorization")}
+        self.headers["x-voice-agent"] = "1"
         self.effects: List[dict] = []
 
     async def call(self, method: str, path: str, json_body: Optional[dict] = None, params: Optional[dict] = None):
@@ -10034,6 +10052,10 @@ async def _voice_dispatch(ctx: _VoiceCtx, name: str, args: dict, session: dict) 
         return {"error": "Unknown action"}
     if not await _voice_allowed(ctx.user, spec["module"]):
         return {"error": f"Voice permission for '{VOICE_COMMAND_LABEL[spec['module']]}' is not enabled for you. Ask your administrator."}
+    if name.startswith("delete_") and ctx.user.get("role") not in DELETE_ROLES:
+        await db.deletion_log.insert_one({"user_id": ctx.user["id"], "user_name": ctx.user.get("name", ""), "role": ctx.user.get("role"), "module": spec["module"], "path": f"voice:{name}", "method": "VOICE", "record_id": args.get("lead_id"),
+                                          "record_summary": args.get("lead_query") or "", "via": "voice_agent", "status": "blocked", "at": now_iso(), "date_ist": _ist_now().date().isoformat(), "time_ist": _ist_now().strftime("%H:%M:%S")})
+        return {"error": DELETE_DENIED_MSG}
     if spec["sensitive"]:
         res = await spec["fn"](ctx, args, dry_run=True)
         if _is_err(res):
@@ -10146,6 +10168,126 @@ async def voice_logs(user_id: Optional[str] = None, date: Optional[str] = None, 
         q["date_ist"] = date
     docs = await db.voice_command_log.find(q).sort("at", -1).limit(max(1, min(limit, 500))).to_list(500)
     return {"items": [doc_to_out(d) for d in docs]}
+
+
+
+
+# ==========================================================================
+# CENTRAL DELETE / EXPORT / ASSIGN POLICY MIDDLEWARE
+# Every DELETE (and delete-like POST) under /api passes through here, so new modules
+# inherit the policy automatically. Enforced server-side, logged to deletion_log.
+# ==========================================================================
+_POLICY_MODULE_MAP = [
+    ("/api/leads", "leads"), ("/api/follow-ups", "leads"), ("/api/site-visits", "leads"), ("/api/comms", "leads"), ("/api/call-logs", "leads"),
+    ("/api/customers", "customers"), ("/api/properties", "properties"), ("/api/listings", "listings"), ("/api/website", "website"),
+    ("/api/users", "staff"), ("/api/staff", "staff"), ("/api/teams", "staff"), ("/api/attendance", "staff"), ("/api/leaves", "staff"), ("/api/goals", "staff"), ("/api/location", "staff"),
+    ("/api/tasks", "tasks"), ("/api/todo-categories", "tasks"), ("/api/meetings", "tasks"), ("/api/notes", "tasks"), ("/api/notices", "tasks"), ("/api/daily-agenda", "tasks"),
+    ("/api/legal", "legal"), ("/api/whatsapp", "legal"), ("/api/bills", "finance"), ("/api/reports", "reports"), ("/api/data", "reports"),
+    ("/api/settings", "settings"), ("/api/voice", "settings"), ("/api/permissions", "settings"),
+]
+_POLICY_COLLECTION = {"/api/leads/trash": "leads", "/api/leads": "leads", "/api/follow-ups": "follow_ups", "/api/site-visits": "site_visits", "/api/comms": "comm_logs", "/api/call-logs": "call_logs", "/api/customers": "customers",
+                      "/api/properties": "properties", "/api/listings": "listings", "/api/website/flats": "website_flats", "/api/website/branches": "branches", "/api/website/services": "services", "/api/website/documents": "required_documents",
+                      "/api/users": "users", "/api/staff": "staff", "/api/teams": "teams", "/api/attendance": "attendance", "/api/leaves": "leaves", "/api/goals": "goals", "/api/tasks": "tasks", "/api/meetings": "meetings", "/api/notes": "notes",
+                      "/api/notices": "notices", "/api/legal/agreements": "agreements", "/api/legal/quotations": "quotations", "/api/legal/custom-types": "legal_custom_types", "/api/whatsapp/templates": "wa_templates", "/api/bills": "bills"}
+_DELETE_LIKE_POST = ("/trash/empty", "/purge", "/bulk-delete")
+_POLICY_EXEMPT_DELETE = ("/api/chat/rooms/",)     # leaving a chat room is not a data deletion
+_SNAPSHOT_SKIP = {"images", "photos", "floor_plans", "data", "file", "content", "base64", "image", "logo", "password_hash", "password"}
+_NAME_KEYS = ("name", "title", "bill_no", "quotation_no", "agreement_no", "subject", "customer_name", "email", "property_address", "conversation")
+
+
+def _policy_module(path: str) -> str:
+    for prefix, mod in _POLICY_MODULE_MAP:
+        if path.startswith(prefix):
+            return mod
+    return "settings"
+
+
+async def _policy_user(request: Request) -> Optional[dict]:
+    token = request.cookies.get("access_token") or (request.headers.get("Authorization", "")[7:] if request.headers.get("Authorization", "").startswith("Bearer ") else "")
+    if not token:
+        return None
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
+        u = await db.users.find_one({"_id": ObjectId(payload["sub"])})
+        return doc_to_out(u) if u else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _policy_snapshot(path: str) -> tuple:
+    seg = path.rstrip("/").split("/")
+    rid = next((x for x in reversed(seg) if len(x) == 24 and all(c in "0123456789abcdefABCDEF" for c in x)), None)
+    coll = next((c for p, c in sorted(_POLICY_COLLECTION.items(), key=lambda kv: -len(kv[0])) if path.startswith(p)), None)
+    if not rid or not coll:
+        return rid, None, ""
+    doc = await db[coll].find_one({"_id": ObjectId(rid)}, {k: 0 for k in _SNAPSHOT_SKIP})
+    if not doc:
+        return rid, None, ""
+    snap = json.loads(json.dumps(doc_to_out(doc), default=str))
+    summary = next((str(snap[k]) for k in _NAME_KEYS if snap.get(k)), rid)
+    return rid, snap, summary[:200]
+
+
+@app.middleware("http")
+async def delete_policy_middleware(request: Request, call_next):
+    path = request.url.path
+    method = request.method
+    is_delete = (method == "DELETE" or (method == "POST" and path.endswith(_DELETE_LIKE_POST))) and path.startswith("/api/") and not path.startswith(_POLICY_EXEMPT_DELETE)
+    is_export = method == "GET" and path.startswith("/api/") and ("/export" in path or path.endswith(".xlsx")) and "/template" not in path
+    is_assign = method == "POST" and path == "/api/leads/bulk-assign"
+    if not (is_delete or is_export or is_assign):
+        return await call_next(request)
+    user = await _policy_user(request)
+    if not user:
+        return await call_next(request)       # endpoint returns 401 itself
+    module = _policy_module(path)
+    if is_export or is_assign:
+        action = "export" if is_export else "assign"
+        if not await _has_perm(user, module, action):
+            return JSONResponse(status_code=403, content={"detail": f"{action.title()} permission is not enabled for your role ({module})."})
+        return await call_next(request)
+    ip = _client_ip(request)
+    rid, snap, summary = await _policy_snapshot(path)
+    base = {"user_id": user["id"], "user_name": user.get("name", ""), "role": user.get("role"), "module": module, "path": path, "method": method, "record_id": rid, "record_summary": summary,
+            "ip": ip, "via": "voice_agent" if request.headers.get("x-voice-agent") else "app", "at": now_iso(), "date_ist": _ist_now().date().isoformat(), "time_ist": _ist_now().strftime("%H:%M:%S")}
+    if not await _has_perm(user, module, "delete"):
+        await db.deletion_log.insert_one({**base, "status": "blocked"})
+        return JSONResponse(status_code=403, content={"detail": DELETE_DENIED_MSG})
+    response = await call_next(request)
+    if response.status_code < 300:
+        await db.deletion_log.insert_one({**base, "status": "deleted", "snapshot": snap, "soft_delete": path.startswith("/api/leads/") and "/trash/" not in path or "/legal/quotations/" in path and "permanent" not in str(request.url.query)})
+    return response
+
+
+@api.get("/permissions/deletion-log")
+async def deletion_log(user_id: Optional[str] = None, module: Optional[str] = None, status: Optional[str] = None, date: Optional[str] = None, limit: int = 200, user: dict = Depends(require_role("super_admin", "admin"))):
+    q: dict = {}
+    if user_id:
+        q["user_id"] = user_id
+    if module:
+        q["module"] = module
+    if status:
+        q["status"] = status
+    if date:
+        q["date_ist"] = date
+    docs = await db.deletion_log.find(q, {"snapshot": 0}).sort("at", -1).limit(max(1, min(limit, 1000))).to_list(1000)
+    return {"items": [doc_to_out(d) for d in docs]}
+
+
+@api.get("/permissions/deletion-log/{log_id}")
+async def deletion_log_detail(log_id: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    oid = _oid_or_none(log_id)
+    d = await db.deletion_log.find_one({"_id": oid}) if oid else None
+    if not d:
+        raise HTTPException(404, "Not found")
+    return doc_to_out(d)
+
+
+@api.get("/permissions/me")
+async def my_permissions(user: dict = Depends(get_current_user)):
+    """Effective action flags for the logged-in user (used by the UI to hide controls; the server enforces regardless)."""
+    out = {m: {a: await _has_perm(user, m, a) for a in ACTIONS} for m in MODULES}
+    return {"role": user["role"], "can_delete": user["role"] in DELETE_ROLES, "modules": out}
 
 
 # ---------- Router registration (must be last, after all endpoints) ----------

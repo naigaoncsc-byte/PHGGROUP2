@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, formatApiError } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -30,7 +31,7 @@ export function TeamsDialog({ open, onOpenChange, users, onChanged }) {
     } catch (err) { toast.error(formatApiError(err.response?.data?.detail)); } finally { setBusy(false); }
   };
   const del = async (t) => {
-    if (!window.confirm(`Delete team "${t.name}"?`)) return;
+    if (!(await confirmDelete("Teams", `Delete team "${t.name}"?`))) return;
     try { await api.delete(`/teams/${t.id}`); toast.success("Team deleted"); load(); onChanged?.(); }
     catch (err) { toast.error(formatApiError(err.response?.data?.detail)); }
   };
@@ -62,7 +63,7 @@ export function TeamsDialog({ open, onOpenChange, users, onChanged }) {
               <div className="min-w-0"><div className="font-medium truncate">{t.name}</div><div className="text-[11px] text-muted-foreground">{t.manager_name ? `Manager: ${t.manager_name}` : "No manager"} · {t.members} member{t.members === 1 ? "" : "s"}</div></div>
               <div className="shrink-0 flex gap-1">
                 <Button variant="ghost" size="sm" onClick={() => { setEditing(t.id); setForm({ name: t.name, manager_id: t.manager_id || "", department: t.department || "" }); }} data-testid={`team-edit-${t.id}`}><Pencil size={13} /></Button>
-                <Button variant="ghost" size="sm" onClick={() => del(t)} data-testid={`team-del-${t.id}`}><Trash2 size={13} className="text-destructive" /></Button>
+                <Button data-perm="delete" variant="ghost" size="sm" onClick={() => del(t)} data-testid={`team-del-${t.id}`}><Trash2 size={13} className="text-destructive" /></Button>
               </div>
             </div>
           ))}

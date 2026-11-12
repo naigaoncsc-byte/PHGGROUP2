@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -43,7 +44,7 @@ export default function Services({ canEdit }) {
   };
 
   const del = async (s) => {
-    if (!window.confirm(`Delete service "${s.title}"?`)) return;
+    if (!(await confirmDelete("Website Services", `Delete service "${s.title}"?`))) return;
     try { await api.delete(`/website/services/${s.id}`); toast.success("Deleted"); load(); }
     catch { toast.error("Delete failed"); }
   };
@@ -72,7 +73,7 @@ export default function Services({ canEdit }) {
               {canEdit && (
                 <div className="flex gap-1 shrink-0">
                   <Button size="icon" variant="ghost" onClick={() => openEdit(s)} data-testid={`service-edit-${s.id}`}><Pencil size={14} /></Button>
-                  <Button size="icon" variant="ghost" onClick={() => del(s)} className="text-destructive" data-testid={`service-del-${s.id}`}><Trash2 size={14} /></Button>
+                  <Button data-perm="delete" size="icon" variant="ghost" onClick={() => del(s)} className="text-destructive" data-testid={`service-del-${s.id}`}><Trash2 size={14} /></Button>
                 </div>
               )}
             </div>

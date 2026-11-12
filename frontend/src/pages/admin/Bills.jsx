@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -70,7 +71,7 @@ export default function Bills() {
   };
 
   const deleteBill = async (b) => {
-    if (!window.confirm(`Delete bill ${b.bill_no}?`)) return;
+    if (!(await confirmDelete("Bills & Payments", `Delete bill ${b.bill_no}?`))) return;
     try {
       await api.delete(`/bills/${b.id}`);
       toast.success("Bill deleted");
@@ -189,7 +190,7 @@ export default function Bills() {
                   <Button variant="ghost" size="sm" onClick={() => printBill(b)} data-testid={`bill-print-${b.id}`} title="Print"><Printer size={14} /></Button>
                   <Button variant="ghost" size="sm" onClick={() => downloadPdf(b)} data-testid={`bill-download-${b.id}`} title="Download PDF"><Download size={14} /></Button>
                   <Button variant="ghost" size="sm" onClick={() => openShare(b)} data-testid={`bill-whatsapp-${b.id}`} title="Share on WhatsApp"><MessageCircle size={14} className="text-emerald-600" /></Button>
-                  {canEdit && <Button variant="ghost" size="sm" onClick={() => deleteBill(b)} data-testid={`bill-delete-${b.id}`} title="Delete"><Trash2 size={14} className="text-destructive" /></Button>}
+                  {canEdit && <Button data-perm="delete" variant="ghost" size="sm" onClick={() => deleteBill(b)} data-testid={`bill-delete-${b.id}`} title="Delete"><Trash2 size={14} className="text-destructive" /></Button>}
                 </td>
               </tr>
             ))}

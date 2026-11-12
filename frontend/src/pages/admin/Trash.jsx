@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, formatApiError } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -57,14 +58,14 @@ export default function AdminTrash() {
   };
 
   const purge = async (lead) => {
-    if (!window.confirm(`Permanently delete "${lead.name}"? This cannot be undone.`)) return;
+    if (!(await confirmDelete("Recycle Bin", `Permanently delete "${lead.name}"? This cannot be undone.`))) return;
     try { await api.delete(`/leads/trash/${lead.id}/purge`); toast.success("Purged"); load(); }
     catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Purge failed"); }
   };
 
   const emptyAll = async () => {
     if (items.length === 0) return;
-    if (!window.confirm(`Empty recycle bin? ${items.length} leads will be permanently deleted.`)) return;
+    if (!(await confirmDelete("Recycle Bin", `Empty recycle bin? ${items.length} leads will be permanently deleted.`))) return;
     try { const { data } = await api.post("/leads/trash/empty"); toast.success(`Purged ${data.purged} leads`); load(); }
     catch { toast.error("Failed"); }
   };
@@ -85,7 +86,7 @@ export default function AdminTrash() {
           <h1 className="font-display text-4xl leading-tight">Lead Recycle Bin</h1>
           <p className="text-sm text-muted-foreground mt-1">Every lead deleted by staff or admin lands here. Restore it, reassign it to a different agent, or purge forever.</p>
         </div>
-        <Button variant="outline" onClick={emptyAll} disabled={items.length === 0} data-testid="empty-trash-btn"><Trash2 size={14} className="mr-1" />Empty bin</Button>
+        <Button data-perm="delete" variant="outline" onClick={emptyAll} disabled={items.length === 0} data-testid="empty-trash-btn"><Trash2 size={14} className="mr-1" />Empty bin</Button>
       </div>
 
       <div className="rounded-xl border border-border bg-card overflow-x-auto">
@@ -116,7 +117,7 @@ export default function AdminTrash() {
                 <td className="px-4 py-3 text-xs text-muted-foreground">{l.deleted_at ? new Date(l.deleted_at).toLocaleString("en-IN") : "—"}</td>
                 <td className="px-4 py-3 text-right">
                   <Button variant="outline" size="sm" onClick={() => openRestore(l)} data-testid={`restore-${l.id}`}><RotateCcw size={13} className="mr-1" />Restore</Button>
-                  <Button variant="ghost" size="sm" onClick={() => purge(l)} data-testid={`purge-${l.id}`}><Flame size={13} className="text-destructive" /></Button>
+                  <Button data-perm="delete" variant="ghost" size="sm" onClick={() => purge(l)} data-testid={`purge-${l.id}`}><Flame size={13} className="text-destructive" /></Button>
                 </td>
               </tr>
             ))}

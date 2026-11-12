@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -48,7 +49,7 @@ export default function AdminMeetings() {
   };
 
   const del = async (m) => {
-    if (!window.confirm(`Delete meeting "${m.title}"?`)) return;
+    if (!(await confirmDelete("Meetings", `Delete meeting "${m.title}"?`))) return;
     await api.delete(`/meetings/${m.id}`);
     toast.success("Deleted");
     load();
@@ -129,7 +130,7 @@ export default function AdminMeetings() {
                 </div>
                 <div className="flex justify-end gap-1 mt-2">
                   <Button variant="ghost" size="sm" onClick={() => startEdit(m)} data-testid={`edit-meeting-${m.id}`}><Pencil size={13} /></Button>
-                  <Button variant="ghost" size="sm" onClick={() => del(m)} data-testid={`del-meeting-${m.id}`}><Trash2 size={13} className="text-destructive" /></Button>
+                  <Button data-perm="delete" variant="ghost" size="sm" onClick={() => del(m)} data-testid={`del-meeting-${m.id}`}><Trash2 size={13} className="text-destructive" /></Button>
                 </div>
               </div>
             );

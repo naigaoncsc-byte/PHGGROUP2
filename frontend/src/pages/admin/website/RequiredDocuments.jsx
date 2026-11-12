@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -51,7 +52,7 @@ export default function RequiredDocuments({ canEdit }) {
   };
 
   const del = async (d) => {
-    if (!window.confirm(`Delete "${d.title}"?`)) return;
+    if (!(await confirmDelete("Required Documents", `Delete "${d.title}"?`))) return;
     try { await api.delete(`/website/documents/${d.id}`); toast.success("Deleted"); load(); }
     catch { toast.error("Delete failed"); }
   };
@@ -86,7 +87,7 @@ export default function RequiredDocuments({ canEdit }) {
               {canEdit && (
                 <div className="flex gap-1 shrink-0">
                   <Button size="icon" variant="ghost" onClick={() => openEdit(d)} data-testid={`doc-edit-${d.id}`}><Pencil size={14} /></Button>
-                  <Button size="icon" variant="ghost" onClick={() => del(d)} className="text-destructive" data-testid={`doc-del-${d.id}`}><Trash2 size={14} /></Button>
+                  <Button data-perm="delete" size="icon" variant="ghost" onClick={() => del(d)} className="text-destructive" data-testid={`doc-del-${d.id}`}><Trash2 size={14} /></Button>
                 </div>
               )}
             </div>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { MapPin, CheckCircle2, Trash2, CalendarClock, ExternalLink, Home } from "lucide-react";
@@ -29,7 +30,7 @@ export default function AdminSiteVisits() {
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [scope]);
 
   const doComplete = async (v) => { await api.patch(`/site-visits/${v.id}/complete`); toast.success("Marked completed"); load(); };
-  const doDelete = async (v) => { if (!window.confirm("Delete visit?")) return; await api.delete(`/site-visits/${v.id}`); load(); };
+  const doDelete = async (v) => { if (!(await confirmDelete("Site Visits", "Delete visit?"))) return; await api.delete(`/site-visits/${v.id}`); load(); };
 
   return (
     <div className="space-y-6">
@@ -81,7 +82,7 @@ export default function AdminSiteVisits() {
                   ) : <span />}
                   <div className="flex gap-0.5">
                     {status !== "completed" && <Button variant="ghost" size="sm" onClick={() => doComplete(v)} data-testid={`sv-complete-${v.id}`}><CheckCircle2 size={14} className="text-emerald-600" /></Button>}
-                    <Button variant="ghost" size="sm" onClick={() => doDelete(v)}><Trash2 size={13} className="text-destructive" /></Button>
+                    <Button data-perm="delete" variant="ghost" size="sm" onClick={() => doDelete(v)}><Trash2 size={13} className="text-destructive" /></Button>
                   </div>
                 </div>
               </div>

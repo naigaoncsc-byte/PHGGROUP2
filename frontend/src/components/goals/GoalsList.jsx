@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -72,7 +73,7 @@ export function GoalsList({ meta }) {
   const [hist, setHist] = useState(null);
   const load = () => api.get("/goals", { params: { staff_id: staff, period } }).then((r) => setItems(r.data.items || [])).catch(() => setItems([]));
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [staff, period]);
-  const del = async (g) => { if (!window.confirm("Delete this goal?")) return; try { await api.delete(`/goals/${g.id}`); toast.success("Deleted"); load(); } catch (e) { toast.error(e.response?.data?.detail || "Failed"); } };
+  const del = async (g) => { if (!(await confirmDelete("Goals & Targets", "Delete this goal?"))) return; try { await api.delete(`/goals/${g.id}`); toast.success("Deleted"); load(); } catch (e) { toast.error(e.response?.data?.detail || "Failed"); } };
   return (
     <div className="space-y-3" data-testid="goals-list">
       <div className="flex flex-wrap items-center gap-2">
@@ -95,7 +96,7 @@ export function GoalsList({ meta }) {
                 <td className="px-3 py-2"><div className="flex justify-end gap-0.5">
                   <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => { setEditing(g); setFormOpen(true); }} data-testid={`goal-edit-${g.id}`}><Pencil size={13} /></Button>
                   <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setHist(g)} data-testid={`goal-history-${g.id}`}><History size={13} /></Button>
-                  <Button size="icon" variant="ghost" className="h-7 w-7 text-red-600" onClick={() => del(g)} data-testid={`goal-delete-${g.id}`}><Trash2 size={13} /></Button>
+                  <Button data-perm="delete" size="icon" variant="ghost" className="h-7 w-7 text-red-600" onClick={() => del(g)} data-testid={`goal-delete-${g.id}`}><Trash2 size={13} /></Button>
                 </div></td>
               </tr>
             ))}

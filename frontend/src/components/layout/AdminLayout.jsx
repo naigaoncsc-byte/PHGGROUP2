@@ -11,6 +11,8 @@ import { DailyAgendaPopup } from "@/components/agenda/DailyAgendaPopup";
 import { ChatBadge } from "@/components/chat/ChatBadge";
 import { LocationGuard } from "@/components/location/LocationGuard";
 import { VoiceMicButton } from "@/components/voice/VoiceMicButton";
+import { DeleteConfirmHost } from "@/components/perms/DeleteConfirmHost";
+import { canDelete } from "@/lib/confirmDelete";
 import { openDailyAgenda } from "@/components/agenda/agendaMeta";
 
 const baseNav = [
@@ -58,9 +60,9 @@ export default function AdminLayout() {
     if (user?.role === "super_admin" || user?.role === "admin") {
       items.splice(items.length - 1, 0, { to: "/admin/users", label: "Users", icon: ShieldCheck });
       items.splice(items.length - 1, 0, { to: "/admin/voice-permissions", label: "Voice Agent Access", icon: Mic });
+      items.splice(items.length - 1, 0, { to: "/admin/permissions", label: "Role & Permissions", icon: KeyRound });
     }
     if (user?.role === "super_admin") {
-      items.splice(items.length - 1, 0, { to: "/admin/permissions", label: "Permissions", icon: KeyRound });
       items.splice(items.length - 1, 0, { to: "/admin/data", label: "Data Centre", icon: Database });
       items.splice(items.length - 1, 0, { to: "/admin/trash", label: "Recycle Bin", icon: Archive });
     }
@@ -118,7 +120,7 @@ export default function AdminLayout() {
   );
 
   return (
-    <div className="min-h-screen flex bg-[hsl(var(--muted))]">
+    <div className={`min-h-screen flex bg-[hsl(var(--muted))] ${canDelete(user) ? "" : "no-delete"}`} data-testid="admin-root" data-can-delete={canDelete(user) ? "1" : "0"}>
       <aside className="hidden md:flex md:w-64 lg:w-72 flex-col bg-[#06213E] text-white/85 fixed h-screen">
         {sidebarInner}
       </aside>
@@ -162,6 +164,7 @@ export default function AdminLayout() {
           <Toaster position="top-right" richColors />
           <LocationGuard />
           <VoiceMicButton />
+          <DeleteConfirmHost />
           <NoticePopup />
           <DailyAgendaPopup user={user} onCount={onAgendaCount} />
           <Outlet />

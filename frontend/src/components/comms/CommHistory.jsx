@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { useAuth } from "@/context/AuthContext";
 import { OutcomeDialog, RESULTS } from "./CommButtons";
 import { Button } from "@/components/ui/button";
@@ -17,7 +18,7 @@ export function CommHistory({ leadId, staffId, refreshKey, compact = false }) {
   const isAdmin = ["super_admin", "admin"].includes(user?.role);
   const load = () => api.get("/comms", { params: { lead_id: leadId, staff_id: staffId } }).then((r) => setItems(r.data.items)).catch(() => setItems([]));
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [leadId, staffId, refreshKey]);
-  const del = async (id) => { if (!window.confirm("Delete this communication record? (admin action, logged)")) return; await api.delete(`/comms/${id}`); load(); };
+  const del = async (id) => { if (!(await confirmDelete("Communication History", "Delete this communication record? (admin action, logged)"))) return; await api.delete(`/comms/${id}`); load(); };
 
   return (
     <div className="space-y-2" data-testid="comm-history">
@@ -47,7 +48,7 @@ export function CommHistory({ leadId, staffId, refreshKey, compact = false }) {
             {!compact && (
               <div className="mt-2 flex gap-1.5">
                 {c.status === "initiated" && c.employee_id_ref === user?.id && <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setPending(c)} data-testid={`comm-record-${c.id}`}>Record outcome</Button>}
-                {isAdmin && <Button size="sm" variant="ghost" className="h-7 text-xs text-destructive" onClick={() => del(c.id)} data-testid={`comm-delete-${c.id}`}><Trash2 size={12} className="mr-1" />Delete</Button>}
+                {isAdmin && <Button data-perm="delete" size="sm" variant="ghost" className="h-7 text-xs text-destructive" onClick={() => del(c.id)} data-testid={`comm-delete-${c.id}`}><Trash2 size={12} className="mr-1" />Delete</Button>}
               </div>
             )}
           </div>

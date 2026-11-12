@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -47,7 +48,7 @@ export default function Branches({ canEdit }) {
   };
 
   const del = async (b) => {
-    if (!window.confirm(`Delete branch "${b.name}"?`)) return;
+    if (!(await confirmDelete("Branches", `Delete branch "${b.name}"?`))) return;
     try { await api.delete(`/website/branches/${b.id}`); toast.success("Deleted"); load(); }
     catch { toast.error("Delete failed"); }
   };
@@ -74,7 +75,7 @@ export default function Branches({ canEdit }) {
               {canEdit && (
                 <div className="flex gap-1">
                   <Button size="icon" variant="ghost" onClick={() => openEdit(b)} data-testid={`branch-edit-${b.id}`}><Pencil size={14} /></Button>
-                  <Button size="icon" variant="ghost" onClick={() => del(b)} className="text-destructive" data-testid={`branch-del-${b.id}`}><Trash2 size={14} /></Button>
+                  <Button data-perm="delete" size="icon" variant="ghost" onClick={() => del(b)} className="text-destructive" data-testid={`branch-del-${b.id}`}><Trash2 size={14} /></Button>
                 </div>
               )}
             </div>

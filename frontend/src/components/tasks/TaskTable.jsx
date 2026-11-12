@@ -65,7 +65,7 @@ export function RowActions({ t, meta, onEdit, onHistory, onReopen, onDelete }) {
       {canEdit && <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => onEdit(t)} title="Edit" data-testid={`task-edit-${t.id}`}><Pencil size={13} /></Button>}
       <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => onHistory(t)} title="History" data-testid={`task-history-${t.id}`}><History size={13} /></Button>
       {t.status === "completed" && meta.can_manage && <Button size="icon" variant="ghost" className="h-7 w-7 text-orange-600" onClick={() => onReopen(t)} title="Reopen" data-testid={`task-reopen-${t.id}`}><RotateCcw size={13} /></Button>}
-      {canDelete && <Button size="icon" variant="ghost" className="h-7 w-7 text-red-600" onClick={() => onDelete(t)} title="Delete" data-testid={`task-delete-${t.id}`}><Trash2 size={13} /></Button>}
+      {canDelete && <Button data-perm="delete" size="icon" variant="ghost" className="h-7 w-7 text-red-600" onClick={() => onDelete(t)} title="Delete" data-testid={`task-delete-${t.id}`}><Trash2 size={13} /></Button>}
     </div>
   );
 }

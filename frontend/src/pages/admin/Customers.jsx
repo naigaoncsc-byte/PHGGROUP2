@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -47,7 +48,7 @@ export default function AdminCustomers() {
     finally { setBusy(false); }
   };
   const del = async (c) => {
-    if (!window.confirm(`Delete customer ${c.name}?`)) return;
+    if (!(await confirmDelete("Customers", `Delete customer ${c.name}?`))) return;
     try { await api.delete(`/customers/${c.id}`); toast.success("Deleted"); load(); } catch { toast.error("Failed"); }
   };
 
@@ -88,7 +89,7 @@ export default function AdminCustomers() {
                 <td className="px-4 py-3 text-right">
                   <Button variant="ghost" size="sm" onClick={() => setCallHistoryCustomer(c)} data-testid={`cust-calls-${c.id}`} title="Call history"><PhoneCall size={14} className="text-brand" /></Button>
                   <Button variant="ghost" size="sm" onClick={() => { setEditing(c); setForm({ ...EMPTY, ...c }); setOpen(true); }}><Pencil size={14} /></Button>
-                  <Button variant="ghost" size="sm" onClick={() => del(c)}><Trash2 size={14} className="text-destructive" /></Button>
+                  <Button data-perm="delete" variant="ghost" size="sm" onClick={() => del(c)}><Trash2 size={14} className="text-destructive" /></Button>
                 </td>
               </tr>
             ))}

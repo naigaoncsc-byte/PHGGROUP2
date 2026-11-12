@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, formatCurrency } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -43,7 +44,7 @@ export default function ManageListings() {
 
   const act = async (fn, msg) => { try { await fn(); toast.success(msg); load(); } catch (e) { toast.error(e.response?.data?.detail || "Action failed"); } };
   const setStatus = (p, status, msg) => act(() => api.patch(`/listings/${p.id}/status`, { status }), msg);
-  const remove = (p) => { if (window.confirm(`Permanently delete "${p.title}"?`)) act(() => api.delete(`/listings/${p.id}`), "Deleted"); };
+  const remove = async (p) => { if (await confirmDelete("Website Listings", `Permanently delete "${p.title}"?`)) act(() => api.delete(`/listings/${p.id}`), "Deleted"); };
   const savePrice = () => act(async () => {
     const { id, created_at, updated_at, created_by, created_by_name, updated_by, updated_by_name, listing_code, status, published_at, ...rest } = priceEdit;
     await api.put(`/listings/${id}`, { ...rest, price: Number(price) || 0 }); setPriceEdit(null);
@@ -125,7 +126,7 @@ export default function ManageListings() {
                     {meta.can_edit && p.status === "published" && <Button size="icon" variant="ghost" className="h-7 w-7 text-amber-700" onClick={() => setStatus(p, "unpublished", "Unpublished — hidden from website")} title="Unpublish" data-testid={`listing-unpublish-${p.id}`}><EyeOff size={13} /></Button>}
                     {meta.can_archive && p.status !== "archived" && <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setStatus(p, "archived", "Archived")} title="Archive" data-testid={`listing-archive-${p.id}`}><Archive size={13} /></Button>}
                     {meta.can_edit && p.status === "archived" && <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setStatus(p, "draft", "Restored to drafts")} title="Restore" data-testid={`listing-restore-${p.id}`}><RotateCcw size={13} /></Button>}
-                    {meta.me.role === "super_admin" && <Button size="icon" variant="ghost" className="h-7 w-7 text-red-600" onClick={() => remove(p)} title="Delete permanently" data-testid={`listing-delete-${p.id}`}><Trash2 size={13} /></Button>}
+                    {meta.me.role === "super_admin" && <Button data-perm="delete" size="icon" variant="ghost" className="h-7 w-7 text-red-600" onClick={() => remove(p)} title="Delete permanently" data-testid={`listing-delete-${p.id}`}><Trash2 size={13} /></Button>}
                   </div>
                 </td>
               </tr>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -44,7 +45,7 @@ export default function SystemSettingsCard() {
   };
 
   const del = async (n) => {
-    if (!window.confirm(`Delete notice "${n.title}"?`)) return;
+    if (!(await confirmDelete("Notices", `Delete notice "${n.title}"?`))) return;
     await api.delete(`/notices/${n.id}`);
     toast.success("Deleted"); load();
   };
@@ -85,7 +86,7 @@ export default function SystemSettingsCard() {
                     <p className="text-xs text-muted-foreground line-clamp-2 mt-0.5">{n.body}</p>
                   </div>
                   <Button variant="ghost" size="sm" onClick={() => openEdit(n)}>{n.active ? <Eye size={13} /> : <EyeOff size={13} />}</Button>
-                  <Button variant="ghost" size="sm" onClick={() => del(n)}><Trash2 size={13} className="text-destructive" /></Button>
+                  <Button data-perm="delete" variant="ghost" size="sm" onClick={() => del(n)}><Trash2 size={13} className="text-destructive" /></Button>
                 </li>
               ))}
             </ul>

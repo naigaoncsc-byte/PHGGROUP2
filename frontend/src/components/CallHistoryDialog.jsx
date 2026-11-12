@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
@@ -83,7 +84,7 @@ export default function CallHistoryDialog({ open, onOpenChange, entityType, enti
   };
 
   const del = async (id) => {
-    if (!window.confirm("Delete this call log?")) return;
+    if (!(await confirmDelete("Call History", "Delete this call log?"))) return;
     try {
       await api.delete(`/call-logs/${id}`);
       toast.success("Deleted");
@@ -174,7 +175,7 @@ export default function CallHistoryDialog({ open, onOpenChange, entityType, enti
                           <p className="text-sm mt-2 whitespace-pre-wrap break-words">{l.notes}</p>
                           <div className="text-[10px] text-muted-foreground mt-2 flex items-center gap-1"><User size={10} /> {l.created_by_name || "—"} · {new Date(l.created_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</div>
                         </div>
-                        <Button variant="ghost" size="icon" onClick={() => del(l.id)} data-testid={`cl-delete-${l.id}`} aria-label="Delete">
+                        <Button data-perm="delete" variant="ghost" size="icon" onClick={() => del(l.id)} data-testid={`cl-delete-${l.id}`} aria-label="Delete">
                           <Trash2 size={14} className="text-destructive" />
                         </Button>
                       </div>

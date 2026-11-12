@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -78,7 +79,7 @@ export default function AdminLeaves() {
   };
 
   const del = async (l) => {
-    if (!window.confirm("Delete this leave request?")) return;
+    if (!(await confirmDelete("Leave Requests", "Delete this leave request?"))) return;
     await api.delete(`/leaves/${l.id}`);
     toast.success("Deleted"); load();
   };
@@ -137,7 +138,7 @@ export default function AdminLeaves() {
                     </>
                   )}
                   {(l.user_id === user?.id || isHR) && l.status !== "approved" && (
-                    <Button size="sm" variant="ghost" onClick={() => del(l)} className="h-7 ml-1"><Trash2 size={12} className="text-destructive" /></Button>
+                    <Button data-perm="delete" size="sm" variant="ghost" onClick={() => del(l)} className="h-7 ml-1"><Trash2 size={12} className="text-destructive" /></Button>
                   )}
                 </td>
               </tr>

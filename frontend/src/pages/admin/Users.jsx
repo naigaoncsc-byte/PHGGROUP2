@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, formatApiError } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -96,7 +97,7 @@ export default function AdminUsers() {
   };
 
   const del = async (u) => {
-    if (!window.confirm(`Delete user ${u.name || u.email}?`)) return;
+    if (!(await confirmDelete("Users", `Delete user ${u.name || u.email}?`))) return;
     try { await api.delete(`/users/${u.id}`); toast.success("Deleted"); load(); }
     catch (e) { toast.error(formatApiError(e.response?.data?.detail) || "Delete failed"); }
   };
@@ -170,7 +171,7 @@ export default function AdminUsers() {
                     <Button variant="ghost" size="sm" onClick={() => setPermUser({ id: u.id, name: u.name })} data-testid={`perm-user-${u.id}`} title="Edit permissions"><ShieldCheck size={14} className="text-brand" /></Button>
                   )}
                   <Button variant="ghost" size="sm" onClick={() => startEdit(u)} disabled={!canModify(u)} data-testid={`edit-user-${u.id}`}><Pencil size={14} /></Button>
-                  <Button variant="ghost" size="sm" onClick={() => del(u)} disabled={!canModify(u)} data-testid={`del-user-${u.id}`}><Trash2 size={14} className="text-destructive" /></Button>
+                  <Button data-perm="delete" variant="ghost" size="sm" onClick={() => del(u)} disabled={!canModify(u)} data-testid={`del-user-${u.id}`}><Trash2 size={14} className="text-destructive" /></Button>
                 </td>
               </tr>
             ))}

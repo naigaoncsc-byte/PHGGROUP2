@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -84,7 +85,7 @@ export default function AdminLeadDetail() {
     toast.success("Marked complete"); loadAll();
   };
   const delFu = async (f) => {
-    if (!window.confirm("Delete follow-up?")) return;
+    if (!(await confirmDelete("Lead", "Delete follow-up?"))) return;
     await api.delete(`/follow-ups/${f.id}`); loadAll();
   };
 
@@ -101,7 +102,7 @@ export default function AdminLeadDetail() {
     toast.success("Visit completed"); loadAll();
   };
   const delSv = async (v) => {
-    if (!window.confirm("Delete site visit?")) return;
+    if (!(await confirmDelete("Lead", "Delete site visit?"))) return;
     await api.delete(`/site-visits/${v.id}`); loadAll();
   };
 
@@ -237,7 +238,7 @@ export default function AdminLeadDetail() {
                       {f.status !== "completed" && <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => completeFu(f)} data-testid={`fu-done-${f.id}`}><CheckCircle2 size={14} className="text-emerald-600" /></Button>}
                       <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => { setFuEditing(f); setFuOpen(true); }} data-testid={`fu-edit-${f.id}`}><Activity size={13} /></Button>
                       <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => setFuHistory(f)} data-testid={`fu-hist-${f.id}`}><FileText size={13} /></Button>
-                      <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => delFu(f)}><Trash2 size={13} className="text-destructive" /></Button>
+                      <Button data-perm="delete" variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => delFu(f)}><Trash2 size={13} className="text-destructive" /></Button>
                     </div>
                   </div>
                   {f.conversation && <p className="text-sm mt-2 whitespace-pre-line">{f.conversation}</p>}
@@ -271,7 +272,7 @@ export default function AdminLeadDetail() {
                     </div>
                   </div>
                   {v.status !== "completed" && <Button variant="ghost" size="sm" onClick={() => completeSv(v)} data-testid={`sv-done-${v.id}`}><CheckCircle2 size={14} className="text-emerald-600" /></Button>}
-                  <Button variant="ghost" size="sm" onClick={() => delSv(v)}><Trash2 size={13} className="text-destructive" /></Button>
+                  <Button data-perm="delete" variant="ghost" size="sm" onClick={() => delSv(v)}><Trash2 size={13} className="text-destructive" /></Button>
                 </div>
               ))}
             </div>

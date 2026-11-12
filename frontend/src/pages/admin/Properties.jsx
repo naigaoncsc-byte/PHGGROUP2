@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, formatCurrency } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -83,7 +84,7 @@ export default function AdminProperties() {
   };
 
   const del = async (p) => {
-    if (!window.confirm(`Delete "${p.title}"?`)) return;
+    if (!(await confirmDelete("Properties", `Delete "${p.title}"?`))) return;
     try {
       await api.delete(`/properties/${p.id}`);
       toast.success("Deleted"); load();
@@ -166,7 +167,7 @@ export default function AdminProperties() {
                 <td className="px-4 py-3">{p.featured ? <Star size={14} className="text-gold fill-gold" /> : "—"}</td>
                 <td className="px-4 py-3 text-right">
                   <Button variant="ghost" size="sm" onClick={() => startEdit(p)} data-testid={`edit-${p.id}`}><Pencil size={14} /></Button>
-                  <Button variant="ghost" size="sm" onClick={() => del(p)} data-testid={`del-${p.id}`}><Trash2 size={14} className="text-destructive" /></Button>
+                  <Button data-perm="delete" variant="ghost" size="sm" onClick={() => del(p)} data-testid={`del-${p.id}`}><Trash2 size={14} className="text-destructive" /></Button>
                 </td>
               </tr>
             ))}

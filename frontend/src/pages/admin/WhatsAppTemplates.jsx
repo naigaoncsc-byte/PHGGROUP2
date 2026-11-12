@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -41,7 +42,7 @@ export default function WhatsAppTemplates() {
   };
 
   const del = async (t) => {
-    if (!window.confirm(`Delete template "${t.name}"?`)) return;
+    if (!(await confirmDelete("WhatsApp Templates", `Delete template "${t.name}"?`))) return;
     try { await api.delete(`/whatsapp/templates/${t.id}`); toast.success("Deleted"); load(); }
     catch { toast.error("Delete failed"); }
   };
@@ -86,7 +87,7 @@ export default function WhatsAppTemplates() {
                 </div>
                 <div className="shrink-0">
                   <Button variant="ghost" size="sm" onClick={() => { setEditing(t); setForm({ name: t.name, category: t.category, message: t.message }); setOpen(true); }} data-testid={`edit-tpl-${t.id}`}><Pencil size={14} /></Button>
-                  <Button variant="ghost" size="sm" onClick={() => del(t)} data-testid={`del-tpl-${t.id}`}><Trash2 size={14} className="text-destructive" /></Button>
+                  <Button data-perm="delete" variant="ghost" size="sm" onClick={() => del(t)} data-testid={`del-tpl-${t.id}`}><Trash2 size={14} className="text-destructive" /></Button>
                 </div>
               </div>
               <div className="mt-3 text-sm text-foreground/85 whitespace-pre-line line-clamp-6 rounded-md bg-muted/40 p-3 border border-border/60">{t.message}</div>

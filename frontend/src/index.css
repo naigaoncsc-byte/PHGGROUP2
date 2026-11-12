@@ -114,3 +114,6 @@ code, pre {
 @layer base {
   [data-debug-wrapper="true"] { display: contents !important; }
 }
+
+/* Centralized delete policy: non-admin roles never see delete controls */
+.no-delete [data-perm="delete"] { display: none !important; }

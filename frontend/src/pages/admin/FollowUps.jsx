@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, BACKEND_URL } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { CommButtons } from "@/components/comms/CommButtons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -60,7 +61,7 @@ export default function AdminFollowUps() {
 
   const act = async (fn, msg) => { try { await fn(); if (msg) toast.success(msg); load(); } catch (e) { toast.error(e.response?.data?.detail || "Action failed"); } };
   const setStatus = (f, status) => act(() => api.patch(`/follow-ups/${f.id}/status`, { status }), `Marked ${FU_STATUS_META[status].label}`);
-  const del = (f) => { if (window.confirm("Delete this follow-up?")) act(() => api.delete(`/follow-ups/${f.id}`), "Deleted"); };
+  const del = async (f) => { if (await confirmDelete("Follow-ups", "Delete this follow-up?")) act(() => api.delete(`/follow-ups/${f.id}`), "Deleted"); };
   const setF = (k, v) => setFilters((x) => ({ ...x, [k]: v }));
   const dirty = JSON.stringify(filters) !== JSON.stringify(EMPTY_F);
 
@@ -146,7 +147,7 @@ export default function AdminFollowUps() {
                     {f.status !== "completed" && <Button size="icon" variant="ghost" className="h-7 w-7 text-emerald-600" onClick={() => setStatus(f, "completed")} title="Mark completed" data-testid={`fu-complete-${f.id}`}><CheckCircle2 size={14} /></Button>}
                     <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => { setEditing(f); setFormOpen(true); }} title="Edit" data-testid={`fu-edit-${f.id}`}><Pencil size={13} /></Button>
                     <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setHistoryFu(f)} title="History" data-testid={`fu-history-${f.id}`}><History size={13} /></Button>
-                    {(meta.can_manage || f.created_by === meta.me.id) && <Button size="icon" variant="ghost" className="h-7 w-7 text-red-600" onClick={() => del(f)} title="Delete" data-testid={`fu-delete-${f.id}`}><Trash2 size={13} /></Button>}
+                    {(meta.can_manage || f.created_by === meta.me.id) && <Button data-perm="delete" size="icon" variant="ghost" className="h-7 w-7 text-red-600" onClick={() => del(f)} title="Delete" data-testid={`fu-delete-${f.id}`}><Trash2 size={13} /></Button>}
                   </div>
                 </td>
               </tr>

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -61,7 +62,7 @@ export default function AdminNotes() {
   };
 
   const del = async (n) => {
-    if (!window.confirm(`Delete "${n.title || "Untitled"}"?`)) return;
+    if (!(await confirmDelete("Notes", `Delete "${n.title || "Untitled"}"?`))) return;
     await api.delete(`/notes/${n.id}`);
     toast.success("Deleted");
     load(q.trim());
@@ -108,7 +109,7 @@ export default function AdminNotes() {
         <span>{(n.updated_at || n.created_at || "").slice(0, 10)}</span>
         <div className="flex gap-0.5">
           <Button variant="ghost" size="sm" onClick={() => startEdit(n)} data-testid={`edit-note-${n.id}`}><Pencil size={13} /></Button>
-          <Button variant="ghost" size="sm" onClick={() => del(n)} data-testid={`del-note-${n.id}`}><Trash2 size={13} className="text-red-600" /></Button>
+          <Button data-perm="delete" variant="ghost" size="sm" onClick={() => del(n)} data-testid={`del-note-${n.id}`}><Trash2 size={13} className="text-red-600" /></Button>
         </div>
       </div>
     </div>

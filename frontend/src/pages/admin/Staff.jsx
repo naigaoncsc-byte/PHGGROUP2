@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -44,7 +45,7 @@ export default function AdminStaff() {
     finally { setBusy(false); }
   };
   const del = async (s) => {
-    if (!window.confirm(`Delete ${s.name}?`)) return;
+    if (!(await confirmDelete("Staff", `Delete ${s.name}?`))) return;
     try { await api.delete(`/staff/${s.id}`); toast.success("Deleted"); load(); } catch { toast.error("Failed"); }
   };
 
@@ -89,7 +90,7 @@ export default function AdminStaff() {
                 <td className="px-4 py-3"><span className="text-xs uppercase tracking-widest bg-gold/15 text-gold-dark px-2 py-0.5 rounded">{s.status}</span></td>
                 <td className="px-4 py-3 text-right">
                   <Button variant="ghost" size="sm" onClick={() => { setEditing(s); setForm({ ...EMPTY, ...s }); setOpen(true); }}><Pencil size={14} /></Button>
-                  <Button variant="ghost" size="sm" onClick={() => del(s)}><Trash2 size={14} className="text-destructive" /></Button>
+                  <Button data-perm="delete" variant="ghost" size="sm" onClick={() => del(s)}><Trash2 size={14} className="text-destructive" /></Button>
                 </td>
               </tr>
             ))}
