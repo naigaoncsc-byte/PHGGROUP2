@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
-import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home, Database, Target } from "lucide-react";
+import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, MessageSquare, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home, Database, Target } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import NoticePopup from "@/components/NoticePopup";
 import { Toaster } from "sonner";
 import { ReminderBell } from "@/components/followups/ReminderBell";
 import { DailyAgendaPopup } from "@/components/agenda/DailyAgendaPopup";
+import { ChatBadge } from "@/components/chat/ChatBadge";
 import { openDailyAgenda } from "@/components/agenda/agendaMeta";
 
 const baseNav = [
@@ -20,6 +21,7 @@ const baseNav = [
   { to: "/admin/calendar", label: "Calendar", icon: CalendarDays },
   { to: "/admin/tasks", label: "Task Tracker", icon: ListChecks },
   { to: "/admin/goals", label: "Staff Goals", icon: Target },
+  { to: "/admin/chat", label: "Team Chat", icon: MessageSquare },
   { to: "/admin/meetings", label: "Meetings", icon: Video },
   { to: "/admin/notes", label: "Notes", icon: StickyNote },
   { to: "/admin/customers", label: "Customers", icon: UserCircle2 },
@@ -141,6 +143,7 @@ export default function AdminLayout() {
                 <CalendarCheck size={18} />
                 {agendaCount > 0 && <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-brand text-white text-[9px] font-bold grid place-items-center" data-testid="agenda-badge">{agendaCount}</span>}
               </Button>
+              <ChatBadge />
               <ReminderBell user={user} />
               <div className="md:hidden">
                 <Button variant="outline" size="sm" onClick={doLogout} data-testid="logout-btn-mobile"><LogOut size={14} /></Button>

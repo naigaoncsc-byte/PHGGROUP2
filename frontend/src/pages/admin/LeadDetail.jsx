@@ -135,6 +135,7 @@ export default function AdminLeadDetail() {
             <a href={`tel:${lead.phone}`} className="flex items-center gap-1 hover:text-brand" data-testid="detail-call"><Phone size={13} />{lead.phone}</a>
             {lead.email && <a href={`mailto:${lead.email}`} className="flex items-center gap-1 hover:text-brand" data-testid="detail-email"><Mail size={13} />{lead.email}</a>}
             <a href={`https://wa.me/91${lead.phone}`} target="_blank" rel="noreferrer" className="flex items-center gap-1 hover:text-green-600" data-testid="detail-whatsapp"><MessageSquare size={13} />WhatsApp</a>
+            <Link to={`/admin/chat?lead=${lead.id}`} className="flex items-center gap-1 rounded-full border border-brand/30 bg-brand-50 text-brand px-2.5 py-0.5 text-xs font-medium hover:bg-brand hover:text-white transition-colors" data-testid="detail-discuss"><MessageSquare size={12} />Discuss with team</Link>
           </div>
         </div>
         <div className="grid grid-cols-4 gap-2 text-center">

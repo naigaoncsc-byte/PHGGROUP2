@@ -1075,6 +1075,10 @@ async def purge_lead(lid: str, user: dict = Depends(require_role("super_admin"))
     for coll in (db.follow_ups, db.site_visits, db.lead_timeline, db.lead_communications):
         await coll.delete_many({"lead_id": lid})
     await db.call_logs.delete_many({"entity_type": "lead", "entity_id": lid})
+    rooms = [str(r["_id"]) for r in await db.chat_rooms.find({"type": "lead", "lead_id": lid}, {"_id": 1}).to_list(10)]
+    if rooms:
+        await db.chat_messages.delete_many({"room_id": {"$in": rooms}})
+        await db.chat_rooms.delete_many({"type": "lead", "lead_id": lid})
     return {"ok": True, "purged": True}
 
 
@@ -8403,7 +8407,7 @@ async def _agenda_leads(ids: set) -> dict:
 
 
 @api.get("/daily-agenda")
-async def daily_agenda(staff_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+async def daily_agenda(staff_id: Optional[str] = None, include_snoozed: bool = False, user: dict = Depends(get_current_user)):
     """Login popup feed: today's + tomorrow's tasks, follow-ups & site visits for me (admins: everyone, filterable)."""
     now = _ist_now()
     today = now.date().isoformat()
@@ -8439,8 +8443,14 @@ async def daily_agenda(staff_id: Optional[str] = None, user: dict = Depends(get_
             if it["key"] in seen:
                 continue
             seen.add(it["key"])
+            su = (d.get("snoozed_until") or {}).get(user["id"], "") if isinstance(d.get("snoozed_until"), dict) else ""
+            it["snoozed_until"] = su
+            it["snoozed"] = bool(su) and su > now.isoformat()
             items.append(it)
     items.sort(key=lambda x: (x["date"] or "9999-12-31", x["time"] or "23:59"))
+    snoozed_count = sum(1 for i in items if i["snoozed"])
+    if not include_snoozed:
+        items = [i for i in items if not i["snoozed"]]
 
     def sec(pred):
         return [i for i in items if pred(i)]
@@ -8463,7 +8473,7 @@ async def daily_agenda(staff_id: Optional[str] = None, user: dict = Depends(get_
     counts = {
         "today": len(today_keys), "tomorrow": len(tomorrow_keys), "total": len(today_keys | tomorrow_keys),
         "today_open": sum(1 for i in today_items if i["bucket"] in open_b), "today_completed": sum(1 for i in today_items if i["bucket"] == "completed"),
-        "overdue": len(today_s["overdue"]), "pending": len(today_s["pending"]),
+        "overdue": len(today_s["overdue"]), "pending": len(today_s["pending"]), "snoozed": snoozed_count,
     }
     staff = []
     if is_admin:
@@ -8530,6 +8540,225 @@ async def daily_agenda_action(kind: Literal["task", "follow_up", "site_visit"], 
         if kind == "follow_up" and p.action == "reschedule":
             await db.leads.update_one({"_id": lead["_id"]}, {"$set": {"follow_up_date": p.date, "updated_at": now_iso()}})
     return {"ok": True, "action": p.action}
+
+
+
+# ==========================================================================
+# TEAM CHAT — direct messages, group rooms, per-lead discussion threads
+# ==========================================================================
+class ChatRoomIn(BaseModel):
+    type: Literal["direct", "group"]
+    member_ids: List[str] = []
+    name: Optional[str] = ""
+
+
+class ChatAttachment(BaseModel):
+    kind: Literal["lead", "property", "listing"]
+    id: str
+    label: str = ""
+    sub: str = ""
+
+
+class ChatMessageIn(BaseModel):
+    text: str = ""
+    attachments: List[ChatAttachment] = []
+
+
+async def _chat_room_or_403(rid: str, user: dict) -> dict:
+    oid = _oid_or_none(rid)
+    room = await db.chat_rooms.find_one({"_id": oid}) if oid else None
+    if not room:
+        raise HTTPException(404, "Room not found")
+    if room["type"] == "lead":
+        await _get_lead_or_403(room["lead_id"], user, include_deleted=True)
+    elif user["id"] not in room.get("member_ids", []):
+        raise HTTPException(403, "You are not a member of this room")
+    return room
+
+
+def _chat_room_out(room: dict, user: dict, names: dict) -> dict:
+    d = doc_to_out(room)
+    me = user["id"]
+    if room["type"] == "direct":
+        other = next((m for m in room.get("member_ids", []) if m != me), me)
+        d["title"] = names.get(other, "Direct chat")
+        d["other_id"] = other
+    elif room["type"] == "lead":
+        d["title"] = room.get("name") or "Lead discussion"
+    else:
+        d["title"] = room.get("name") or "Group"
+    d["member_names"] = [names.get(m, "?") for m in room.get("member_ids", [])]
+    last_read = (room.get("last_read") or {}).get(me, "")
+    d["unread"] = room.get("_unread", 0)
+    d["last_read_at"] = last_read
+    return d
+
+
+async def _chat_names(ids: set) -> dict:
+    oids = [o for o in (_oid_or_none(i) for i in ids) if o]
+    docs = await db.users.find({"_id": {"$in": oids}}, {"name": 1, "email": 1}).to_list(len(oids) + 1) if oids else []
+    return {str(d["_id"]): d.get("name") or d.get("email", "") for d in docs}
+
+
+async def _chat_unread_counts(rooms: list, user: dict) -> None:
+    for r in rooms:
+        last_read = (r.get("last_read") or {}).get(user["id"], "")
+        q = {"room_id": str(r["_id"]), "sender_id": {"$ne": user["id"]}}
+        if last_read:
+            q["created_at"] = {"$gt": last_read}
+        r["_unread"] = await db.chat_messages.count_documents(q)
+
+
+async def _my_rooms_query(user: dict) -> dict:
+    visible = await _visible_lead_ids(user)
+    lead_q = {"type": "lead"} if visible is None else {"type": "lead", "lead_id": {"$in": visible}}
+    return {"$or": [{"type": {"$in": ["direct", "group"]}, "member_ids": user["id"]}, lead_q]}
+
+
+@api.get("/chat/rooms")
+async def chat_rooms(user: dict = Depends(get_current_user)):
+    rooms = await db.chat_rooms.find(await _my_rooms_query(user)).sort("last_message_at", -1).limit(300).to_list(300)
+    rooms = [r for r in rooms if r["type"] != "lead" or r.get("message_count", 0) > 0 or user["id"] in r.get("member_ids", [])]
+    await _chat_unread_counts(rooms, user)
+    ids = {m for r in rooms for m in r.get("member_ids", [])}
+    names = await _chat_names(ids)
+    return [_chat_room_out(r, user, names) for r in rooms]
+
+
+@api.get("/chat/unread")
+async def chat_unread(user: dict = Depends(get_current_user)):
+    rooms = await db.chat_rooms.find(await _my_rooms_query(user), {"last_read": 1, "type": 1}).to_list(1000)
+    await _chat_unread_counts(rooms, user)
+    return {"unread": sum(r["_unread"] for r in rooms)}
+
+
+@api.get("/chat/contacts")
+async def chat_contacts(user: dict = Depends(get_current_user)):
+    docs = await db.users.find({"role": {"$ne": "customer"}, "active": {"$ne": False}, "_id": {"$ne": ObjectId(user["id"])}}, {"name": 1, "email": 1, "role": 1, "designation": 1}).to_list(2000)
+    return sorted([{"id": str(d["_id"]), "name": d.get("name") or d.get("email", ""), "role": d.get("role", ""), "designation": d.get("designation", "")} for d in docs], key=lambda x: x["name"].lower())
+
+
+@api.post("/chat/rooms")
+async def chat_create_room(p: ChatRoomIn, user: dict = Depends(get_current_user)):
+    members = sorted({*(m for m in p.member_ids if m), user["id"]})
+    if p.type == "direct":
+        if len(members) != 2:
+            raise HTTPException(400, "Pick exactly one person for a direct chat")
+        existing = await db.chat_rooms.find_one({"type": "direct", "member_ids": members})
+        if existing:
+            return _chat_room_out(existing, user, await _chat_names(set(members)))
+    elif len(members) < 2 or not (p.name or "").strip():
+        raise HTTPException(400, "Group needs a name and at least one other member")
+    valid = await db.users.count_documents({"_id": {"$in": [o for o in (_oid_or_none(m) for m in members) if o]}})
+    if valid != len(members):
+        raise HTTPException(400, "Unknown member")
+    doc = {"type": p.type, "name": (p.name or "").strip(), "member_ids": members, "created_by": user["id"], "created_at": now_iso(),
+           "last_message": "", "last_message_at": now_iso(), "message_count": 0, "last_read": {user["id"]: now_iso()}}
+    res = await db.chat_rooms.insert_one(doc)
+    return _chat_room_out({**doc, "_id": res.inserted_id}, user, await _chat_names(set(members)))
+
+
+@api.get("/chat/rooms/lead/{lead_id}")
+async def chat_lead_room(lead_id: str, user: dict = Depends(get_current_user)):
+    lead = await _get_lead_or_403(lead_id, user, include_deleted=True)
+    room = await db.chat_rooms.find_one({"type": "lead", "lead_id": lead_id})
+    if not room:
+        doc = {"type": "lead", "lead_id": lead_id, "name": f"{lead.get('name', 'Lead')} · {lead.get('lead_code', '')}".strip(" ·"), "member_ids": [user["id"]],
+               "created_by": user["id"], "created_at": now_iso(), "last_message": "", "last_message_at": now_iso(), "message_count": 0, "last_read": {}}
+        res = await db.chat_rooms.insert_one(doc)
+        room = {**doc, "_id": res.inserted_id}
+    elif user["id"] not in room.get("member_ids", []):
+        await db.chat_rooms.update_one({"_id": room["_id"]}, {"$addToSet": {"member_ids": user["id"]}})
+        room["member_ids"] = room.get("member_ids", []) + [user["id"]]
+    room["_unread"] = 0
+    out = _chat_room_out(room, user, await _chat_names(set(room["member_ids"])))
+    out["lead"] = {"id": lead_id, "name": lead.get("name", ""), "phone": lead.get("phone", ""), "stage": lead.get("stage", ""), "assigned_to_name": lead.get("assigned_to_name", "")}
+    return out
+
+
+@api.get("/chat/rooms/{rid}/messages")
+async def chat_messages(rid: str, after: Optional[str] = None, limit: int = 100, user: dict = Depends(get_current_user)):
+    room = await _chat_room_or_403(rid, user)
+    q: dict = {"room_id": rid}
+    if after:
+        q["created_at"] = {"$gt": after}
+    docs = await db.chat_messages.find(q).sort("created_at", -1).limit(min(limit, 200)).to_list(200)
+    docs.reverse()
+    await db.chat_rooms.update_one({"_id": room["_id"]}, {"$set": {f"last_read.{user['id']}": now_iso()}})
+    return {"items": [doc_to_out(d) for d in docs], "room_id": rid, "server_time": now_iso()}
+
+
+@api.post("/chat/rooms/{rid}/messages")
+async def chat_send(rid: str, p: ChatMessageIn, user: dict = Depends(get_current_user)):
+    room = await _chat_room_or_403(rid, user)
+    text = (p.text or "").strip()
+    if not text and not p.attachments:
+        raise HTTPException(400, "Message is empty")
+    atts = []
+    for a in p.attachments[:5]:
+        if a.kind == "lead":
+            lead = await _get_lead_or_403(a.id, user, include_deleted=True)
+            atts.append({"kind": "lead", "id": a.id, "label": lead.get("name", ""), "sub": f"{lead.get('lead_code', '')} · {JOURNEY_LABEL.get(lead.get('stage'), lead.get('stage', ''))}".strip(" ·")})
+        else:
+            coll = db.properties if a.kind == "property" else db.listings
+            oid = _oid_or_none(a.id)
+            doc = await coll.find_one({"_id": oid}) if oid else None
+            if not doc:
+                raise HTTPException(404, f"{a.kind} not found")
+            atts.append({"kind": a.kind, "id": a.id, "label": doc.get("title", ""), "sub": doc.get("location") or doc.get("city") or ""})
+    msg = {"room_id": rid, "sender_id": user["id"], "sender_name": user.get("name", ""), "text": text[:4000], "attachments": atts, "created_at": now_iso()}
+    res = await db.chat_messages.insert_one(msg)
+    preview = text[:80] or ("📎 " + (atts[0]["label"] if atts else "attachment"))
+    await db.chat_rooms.update_one({"_id": room["_id"]}, {"$set": {"last_message": preview, "last_message_at": msg["created_at"], "last_sender_name": user.get("name", ""), f"last_read.{user['id']}": msg["created_at"]}, "$inc": {"message_count": 1}})
+    if room["type"] == "lead":
+        await _log_timeline(room["lead_id"], "note", f"Team chat: {user.get('name', '')}", text[:200], user=user)
+    return doc_to_out({**msg, "_id": res.inserted_id})
+
+
+@api.get("/chat/share-search")
+async def chat_share_search(q: str = "", user: dict = Depends(get_current_user)):
+    """Leads (within my visibility) and properties/listings matching q, for sharing as cards."""
+    q = (q or "").strip()
+    if len(q) < 2:
+        return {"items": []}
+    rx = {"$regex": re.escape(q), "$options": "i"}
+    L = await _leads_for(user)
+    leads = await L.find({"deleted_at": {"$exists": False}, "$or": [{"name": rx}, {"phone": rx}, {"lead_code": rx}]}, {"name": 1, "lead_code": 1, "stage": 1}).limit(6).to_list(6)
+    props = await db.properties.find({"$or": [{"title": rx}, {"location": rx}]}, {"title": 1, "location": 1}).limit(5).to_list(5)
+    lst = await db.listings.find({"$or": [{"title": rx}, {"location": rx}, {"listing_code": rx}]}, {"title": 1, "location": 1, "listing_code": 1}).limit(5).to_list(5)
+    items = [{"kind": "lead", "id": str(d["_id"]), "label": d.get("name", ""), "sub": f"{d.get('lead_code', '')} · {JOURNEY_LABEL.get(d.get('stage'), '')}".strip(" ·")} for d in leads]
+    items += [{"kind": "property", "id": str(d["_id"]), "label": d.get("title", ""), "sub": d.get("location", "")} for d in props]
+    items += [{"kind": "listing", "id": str(d["_id"]), "label": d.get("title", ""), "sub": f"{d.get('listing_code', '')} · {d.get('location', '')}".strip(" ·")} for d in lst]
+    return {"items": items}
+
+
+# ---------- Agenda snooze (hides the item until a time; due date unchanged) ----------
+class SnoozeIn(BaseModel):
+    until: Literal["1h", "tomorrow", "clear"]
+
+
+@api.post("/daily-agenda/{kind}/{item_id}/snooze")
+async def daily_agenda_snooze(kind: Literal["task", "follow_up", "site_visit"], item_id: str, p: SnoozeIn, user: dict = Depends(get_current_user)):
+    oid = _fu_oid(item_id)
+    coll = {"task": db.tasks, "follow_up": db.follow_ups, "site_visit": db.site_visits}[kind]
+    d = await coll.find_one({"_id": oid})
+    if not d:
+        raise HTTPException(404, "Not found")
+    allowed = {d.get("assigned_to"), d.get("created_by")} - {None, ""}
+    if user["role"] not in LEAD_ADMIN_ROLES and not (allowed & await _subtree_ids(user["id"])):
+        raise HTTPException(403, "Forbidden")
+    now = _ist_now()
+    if p.until == "clear":
+        until = ""
+    elif p.until == "1h":
+        until = (now + timedelta(hours=1)).isoformat()
+    else:
+        until = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), tzinfo=now.tzinfo).replace(hour=8).isoformat()
+    if until:
+        await coll.update_one({"_id": oid}, {"$set": {f"snoozed_until.{user['id']}": until}})
+    else:
+        await coll.update_one({"_id": oid}, {"$unset": {f"snoozed_until.{user['id']}": ""}})
+    return {"ok": True, "snoozed_until": until}
 
 
 # ---------- Router registration (must be last, after all endpoints) ----------

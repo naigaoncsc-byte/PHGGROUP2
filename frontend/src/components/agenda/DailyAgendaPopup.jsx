@@ -32,20 +32,21 @@ export function DailyAgendaPopup({ user, onCount }) {
   const [open, setOpen] = useState(false);
   const [data, setData] = useState(EMPTY);
   const [staff, setStaff] = useState("all");
+  const [showSnoozed, setShowSnoozed] = useState(false);
   const [loading, setLoading] = useState(false);
   const location = useLocation();
   const timer = useRef(null);
 
-  const load = useCallback(async (sid = staff) => {
+  const load = useCallback(async (sid = staff, snoozed = showSnoozed) => {
     if (!user || user === false) return;
     setLoading(true);
     try {
       const filtered = sid && sid !== "all";
-      const { data: d } = await api.get("/daily-agenda", { params: filtered ? { staff_id: sid } : {} });
+      const { data: d } = await api.get("/daily-agenda", { params: { ...(filtered ? { staff_id: sid } : {}), ...(snoozed ? { include_snoozed: true } : {}) } });
       setData(d);
       if (!filtered) onCount?.(d.counts);
     } catch { /* keep last */ } finally { setLoading(false); }
-  }, [user, staff, onCount]);
+  }, [user, staff, showSnoozed, onCount]);
 
   // Auto-open once per login session (after the admin notice, if any); reopen via dashboard/header event
   useEffect(() => {
@@ -128,7 +129,10 @@ export function DailyAgendaPopup({ user, onCount }) {
         </Tabs>
 
         <div className="border-t border-border px-4 sm:px-6 py-3 flex items-center justify-between gap-2 bg-muted/40">
-          <span className="text-[11px] text-muted-foreground">Auto-refreshes · Overdue in red, completed in green, pending in orange</span>
+          <span className="text-[11px] text-muted-foreground flex items-center gap-2 flex-wrap">
+            <span className="hidden sm:inline">Overdue in red · completed in green · pending in orange</span>
+            {(c.snoozed > 0 || showSnoozed) && <button type="button" onClick={() => { setShowSnoozed(!showSnoozed); load(staff, !showSnoozed); }} className="underline text-brand" data-testid="agenda-toggle-snoozed">{showSnoozed ? "Hide snoozed" : `${c.snoozed} snoozed · show`}</button>}
+          </span>
           <Button onClick={close} className="bg-brand text-white hover:bg-brand-600" data-testid="agenda-close">Continue to CRM</Button>
         </div>
       </DialogContent>

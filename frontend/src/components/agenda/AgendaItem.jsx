@@ -5,7 +5,8 @@ import { api, formatApiError } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { CheckCircle2, Phone, MessageCircle, CalendarClock, MessageSquarePlus, ExternalLink, User, MapPin, Clock, UserCircle2, StickyNote } from "lucide-react";
+import { CheckCircle2, Phone, MessageCircle, CalendarClock, MessageSquarePlus, ExternalLink, User, MapPin, Clock, UserCircle2, StickyNote, AlarmClockOff, BellOff } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { BUCKET_META, KIND_META, fmtDate, fmtTime } from "./agendaMeta";
 
 function Meta({ icon: Icon, children, testid }) {
@@ -40,6 +41,14 @@ export function AgendaItem({ item, onChanged, onClose }) {
   };
 
   const view = () => { onClose?.(); navigate(k.link(item)); };
+  const snooze = async (until) => {
+    setBusy(true);
+    try {
+      await api.post(`/daily-agenda/${item.kind}/${item.id}/snooze`, { until });
+      toast.success(until === "clear" ? "Snooze removed" : until === "1h" ? "Snoozed for 1 hour" : "Snoozed until tomorrow 8 AM");
+      onChanged?.();
+    } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); } finally { setBusy(false); }
+  };
 
   return (
     <div className={`rounded-lg border border-border border-l-4 ${b.bar} ${b.bg} p-3`} data-testid={`agenda-item-${item.kind}-${item.id}`}>
@@ -49,6 +58,7 @@ export function AgendaItem({ item, onChanged, onClose }) {
             <span className={`text-[10px] uppercase tracking-widest px-1.5 py-0.5 rounded border ${k.chip}`}>{k.label}</span>
             <span className={`text-[10px] uppercase tracking-widest px-1.5 py-0.5 rounded border ${b.chip}`} data-testid={`agenda-status-${item.id}`}>{b.label}</span>
             {item.priority && <span className="text-[10px] uppercase tracking-widest text-muted-foreground">{String(item.priority).replace(/_/g, " ")}</span>}
+            {item.snoozed && <span className="text-[10px] uppercase tracking-widest px-1.5 py-0.5 rounded border bg-slate-100 text-slate-600 border-slate-200 inline-flex items-center gap-1" data-testid={`agenda-snoozed-${item.id}`}><BellOff size={9} />Snoozed · back {fmtTime(String(item.snoozed_until).slice(11, 16))}</span>}
           </div>
           <div className="font-medium text-sm mt-1.5 leading-snug" data-testid={`agenda-desc-${item.id}`}>{item.description || item.title}</div>
           {item.description && item.title && item.description !== item.title && <div className="text-[11px] text-muted-foreground">{item.title}</div>}
@@ -73,6 +83,17 @@ export function AgendaItem({ item, onChanged, onClose }) {
         {item.phone && <Button asChild size="sm" variant="outline" className="h-7 text-xs gap-1 border-green-300 text-green-700 hover:bg-green-50"><a href={`https://wa.me/${waNumber}`} target="_blank" rel="noreferrer" data-testid={`agenda-whatsapp-${item.id}`}><MessageCircle size={12} />WhatsApp</a></Button>}
         {!done && <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => setMode(mode === "reschedule" ? null : "reschedule")} data-testid={`agenda-reschedule-${item.id}`}><CalendarClock size={12} />Reschedule</Button>}
         <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => setMode(mode === "remark" ? null : "remark")} data-testid={`agenda-remark-${item.id}`}><MessageSquarePlus size={12} />Remarks</Button>
+        {!done && (item.snoozed ? (
+          <Button size="sm" variant="outline" className="h-7 text-xs gap-1" disabled={busy} onClick={() => snooze("clear")} data-testid={`agenda-unsnooze-${item.id}`}><AlarmClockOff size={12} />Unsnooze</Button>
+        ) : (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild><Button size="sm" variant="outline" className="h-7 text-xs gap-1" disabled={busy} data-testid={`agenda-snooze-${item.id}`}><BellOff size={12} />Snooze</Button></DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem onClick={() => snooze("1h")} data-testid={`agenda-snooze-1h-${item.id}`}>Snooze 1 hour</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => snooze("tomorrow")} data-testid={`agenda-snooze-tomorrow-${item.id}`}>Until tomorrow (8 AM)</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ))}
         <Button size="sm" variant="ghost" className="h-7 text-xs gap-1 text-brand" onClick={view} data-testid={`agenda-view-${item.id}`}><ExternalLink size={12} />View</Button>
       </div>
 
