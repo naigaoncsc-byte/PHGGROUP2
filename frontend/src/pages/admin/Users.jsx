@@ -13,7 +13,8 @@ import { toast } from "sonner";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 import UserPermissionsDialog from "@/components/UserPermissionsDialog";
 import { TeamsDialog } from "@/components/hierarchy/TeamsDialog";
-import { Users2, GitBranch } from "lucide-react";
+import { Users2, GitBranch, Flame } from "lucide-react";
+import { HabitUserPermsDialog } from "@/components/habits/HabitPermissions";
 
 const EMPTY = { name: "", email: "", phone: "", branch: "", role: "manager", password: "", active: true, employee_id: "", designation: "", department: "", reports_to: "", team_id: "" };
 const HIER = ["employee_id", "designation", "department", "reports_to", "team_id"];
@@ -40,6 +41,7 @@ export default function AdminUsers() {
   const [items, setItems] = useState([]);
   const [allowedRoles, setAllowedRoles] = useState([]);
   const [open, setOpen] = useState(false);
+  const [habitUser, setHabitUser] = useState(null);
   const [editing, setEditing] = useState(null);
   const [permUser, setPermUser] = useState(null); // {id, name} for permissions dialog
   const [form, setForm] = useState(EMPTY);
@@ -171,6 +173,7 @@ export default function AdminUsers() {
                     <Button variant="ghost" size="sm" onClick={() => setPermUser({ id: u.id, name: u.name })} data-testid={`perm-user-${u.id}`} title="Edit permissions"><ShieldCheck size={14} className="text-brand" /></Button>
                   )}
                   <Button variant="ghost" size="sm" onClick={() => startEdit(u)} disabled={!canModify(u)} data-testid={`edit-user-${u.id}`}><Pencil size={14} /></Button>
+                  {["super_admin", "admin"].includes(user?.role) && u.role !== "customer" && <Button variant="ghost" size="sm" title="Habit Tracker permissions" onClick={() => setHabitUser(u.id)} data-testid={`habit-perms-user-${u.id}`}><Flame size={14} className="text-orange-500" /></Button>}
                   <Button data-perm="delete" variant="ghost" size="sm" onClick={() => del(u)} disabled={!canModify(u)} data-testid={`del-user-${u.id}`}><Trash2 size={14} className="text-destructive" /></Button>
                 </td>
               </tr>
@@ -234,6 +237,7 @@ export default function AdminUsers() {
       </Dialog>
 
       <TeamsDialog open={teamsOpen} onOpenChange={setTeamsOpen} users={items} onChanged={loadTeams} />
+      <HabitUserPermsDialog userId={habitUser} onClose={() => setHabitUser(null)} />
       <UserPermissionsDialog
         open={!!permUser}
         onOpenChange={(v) => { if (!v) setPermUser(null); }}

@@ -17,6 +17,8 @@ import DatePicker from "@/components/DatePicker";
 import LeadJourney from "@/components/LeadJourney";
 import { FollowUpFormDialog } from "@/components/followups/FollowUpFormDialog";
 import { FollowUpHistoryDialog } from "@/components/followups/FollowUpHistoryDialog";
+import { LeadActivity } from "@/components/leads/LeadActivity";
+import { SiteVisitCard } from "@/components/sitevisits/SiteVisitCard";
 import { FU_STATUS_META, STAGE_COLOR, fmtD, fmtT } from "@/components/followups/fuMeta";
 
 const PRIORITY_STYLE = {
@@ -157,6 +159,7 @@ export default function AdminLeadDetail() {
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList data-testid="lead-tabs" className="flex w-full justify-start overflow-x-auto h-auto">
           <TabsTrigger value="overview" data-testid="tab-overview">Overview</TabsTrigger>
+          <TabsTrigger value="activity" data-testid="tab-activity">History</TabsTrigger>
           <TabsTrigger value="journey" data-testid="tab-journey">Journey</TabsTrigger>
           <TabsTrigger value="follow-ups" data-testid="tab-follow-ups">Follow-ups ({followUps.length})</TabsTrigger>
           <TabsTrigger value="visits" data-testid="tab-visits">Site Visits ({siteVisits.length})</TabsTrigger>
@@ -259,25 +262,10 @@ export default function AdminLeadDetail() {
             <Button size="sm" onClick={() => setSvOpen(true)} className="bg-brand text-white hover:bg-brand-600" data-testid="add-visit-btn"><Plus size={12} className="mr-1" />Schedule visit</Button>
           </div>
           {siteVisits.length === 0 ? <Empty text="No site visits yet." /> :
-            <div className="space-y-2">
-              {siteVisits.map((v) => (
-                <div key={v.id} className={`rounded-lg border p-3 flex items-center gap-3 ${v.status === "completed" ? "opacity-70 bg-muted/30" : "bg-card"}`} data-testid={`sv-${v.id}`}>
-                  <div className={`w-2 h-2 rounded-full ${v.status === "completed" ? "bg-emerald-500" : "bg-brand"}`} />
-                  <div className="flex-1 min-w-0">
-                    <div className="font-medium truncate">{v.property_address}</div>
-                    <div className="text-[10px] text-muted-foreground flex items-center gap-2">
-                      <CalendarIcon size={10} />{v.visit_date} {v.visit_time || ""} ·
-                      <span className="uppercase">{v.status}</span>
-                      {v.google_maps_url && <a href={v.google_maps_url} target="_blank" rel="noreferrer" className="text-brand hover:underline flex items-center gap-0.5" data-testid={`sv-map-${v.id}`}><MapPin size={10} />Maps</a>}
-                    </div>
-                  </div>
-                  {v.status !== "completed" && <Button variant="ghost" size="sm" onClick={() => completeSv(v)} data-testid={`sv-done-${v.id}`}><CheckCircle2 size={14} className="text-emerald-600" /></Button>}
-                  <Button data-perm="delete" variant="ghost" size="sm" onClick={() => delSv(v)}><Trash2 size={13} className="text-destructive" /></Button>
-                </div>
-              ))}
-            </div>
-          }
+            <div className="space-y-3">{siteVisits.map((v) => <SiteVisitCard key={v.id} v={v} leadStage={lead.stage} onChanged={loadAll} />)}</div>}
         </TabsContent>
+
+        <TabsContent value="activity" className="mt-6"><LeadActivity leadId={id} refreshKey={`${followUps.length}-${siteVisits.length}-${lead.stage}-${commKey}`} /></TabsContent>
 
         <TabsContent value="comms" className="mt-6">
           <div className="mb-6" data-testid="lead-comm-history"><div className="text-[10px] uppercase tracking-[0.24em] text-brand mb-2">Calls, WhatsApp &amp; SMS activity</div><CommHistory leadId={lead.id} refreshKey={commKey} /></div>

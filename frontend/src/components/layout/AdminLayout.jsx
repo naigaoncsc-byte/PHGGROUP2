@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
-import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, MessageSquare, MapPinned, PhoneCall, Mic, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home, Database, Target } from "lucide-react";
+import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, MessageSquare, MapPinned, PhoneCall, Mic, Flame, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home, Database, Target } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import NoticePopup from "@/components/NoticePopup";
@@ -24,6 +24,7 @@ const baseNav = [
   { to: "/admin/site-visits", label: "Site Visits", icon: MapPin },
   { to: "/admin/calendar", label: "Calendar", icon: CalendarDays },
   { to: "/admin/tasks", label: "Task Tracker", icon: ListChecks },
+  { to: "/admin/habits", label: "Habit Tracker", icon: Flame },
   { to: "/admin/goals", label: "Staff Goals", icon: Target },
   { to: "/admin/chat", label: "Team Chat", icon: MessageSquare },
   { to: "/admin/meetings", label: "Meetings", icon: Video },

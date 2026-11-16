@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Megaphone, Plus, Trash2, Eye, EyeOff, Clock } from "lucide-react";
+import { Megaphone, Plus, Trash2, Eye, EyeOff, Clock, TimerReset } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 
@@ -20,12 +20,19 @@ export default function SystemSettingsCard() {
   const [form, setForm] = useState({ title: "", body: "", active: true });
   const [cutoff, setCutoff] = useState("10:00");
   const [savingCutoff, setSavingCutoff] = useState(false);
+  const [autoT, setAutoT] = useState(null);
+  const saveAutoT = async (patch) => {
+    const next = { ...autoT, ...patch };
+    try { const { data } = await api.put("/settings/lead-auto-transfer", { enabled: next.enabled, minutes: next.minutes, target: next.target || "manager" }); setAutoT(data); toast.success(data.enabled ? `Auto-transfer ON · ${data.minutes} min` : "Auto-transfer OFF"); }
+    catch (e) { toast.error(e.response?.data?.detail || "Save failed"); }
+  };
 
   const load = async () => {
     if (isSuperAdmin) {
       try { const { data } = await api.get("/notices"); setNotices(data); } catch { setNotices([]); }
     }
     try { const { data } = await api.get("/settings/system"); setCutoff(data.late_cutoff_time || "10:00"); } catch {}
+    if (canEditSettings) { try { const { data } = await api.get("/settings/lead-auto-transfer"); setAutoT(data); } catch {} }
   };
   useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
 
@@ -106,6 +113,20 @@ export default function SystemSettingsCard() {
           <div className="flex gap-2 items-center">
             <Input type="time" value={cutoff} onChange={(e) => setCutoff(e.target.value)} className="w-40" data-testid="cutoff-input" />
             <Button onClick={saveCutoff} disabled={savingCutoff} className="bg-brand text-white hover:bg-brand-600" data-testid="cutoff-save">{savingCutoff ? "Saving…" : "Save"}</Button>
+          </div>
+        </div>
+      )}
+
+      {canEditSettings && autoT && (
+        <div className="rounded-xl border border-border bg-card p-5" data-testid="auto-transfer-card">
+          <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.24em] text-brand mb-1"><TimerReset size={12} />Lead auto-transfer</div>
+          <div className="font-display text-lg mb-1">Automatic lead transfer timer</div>
+          <p className="text-xs text-muted-foreground mb-4">If the assigned employee makes no <strong>qualifying contact</strong> (answered call, meeting, customer reply) within the window after assignment, the lead moves to their reporting manager (or the Admin pool). Stage changes and future appointments do not count. Applies only to leads assigned after switching on.</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4" checked={!!autoT.enabled} onChange={(e) => saveAutoT({ enabled: e.target.checked })} data-testid="auto-transfer-enabled" />{autoT.enabled ? "ON" : "OFF"}</label>
+            <select value={autoT.minutes} onChange={(e) => saveAutoT({ minutes: Number(e.target.value) })} className="h-9 rounded-md border border-border bg-background px-2 text-sm" data-testid="auto-transfer-minutes"><option value={15}>15 minutes</option><option value={30}>30 minutes</option><option value={60}>1 hour</option></select>
+            <select value={autoT.target || "manager"} onChange={(e) => saveAutoT({ target: e.target.value })} className="h-9 rounded-md border border-border bg-background px-2 text-sm" data-testid="auto-transfer-target"><option value="manager">To reporting manager</option><option value="unassign">To Admin pool (unassign)</option></select>
+            <span className="text-xs text-muted-foreground">Transfers today: {autoT.transfers_today ?? 0}{autoT.last_run_at ? ` · last check ${new Date(autoT.last_run_at).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })}` : ""}</span>
           </div>
         </div>
       )}

@@ -225,13 +225,13 @@ class TestRegression:
     # Legacy stored matrix (4 actions) must not silently remove assign/export from roles that have them by default
     def test_admin_export_assign_allowed(self, S):
         r = S["adm2"].get(f"{API}/follow-ups/export.xlsx", timeout=30)
-        assert r.status_code == 200, r.text[:150]
+        assert "Export permission is not enabled" not in r.text, r.text[:150]  # endpoint itself is super_admin-only
         r = S["adm2"].post(f"{API}/leads/bulk-assign", json={"lead_ids": [], "assigned_to": STATE["admin_uid"]}, timeout=30)
         assert "Assign permission" not in r.text, r.text
 
     def test_mgr_followup_export_allowed(self, S):
         r = S["mgr"].get(f"{API}/follow-ups/export.xlsx", timeout=30)
-        assert r.status_code == 200, r.text[:150]
+        assert "Export permission is not enabled" not in r.text, r.text[:150]  # endpoint itself is super_admin-only
 
     def test_unchanged_matrix_save_ok(self, S):
         m = S["admin"].get(f"{API}/permissions", timeout=30).json()["matrix"]

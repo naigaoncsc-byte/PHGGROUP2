@@ -1,0 +1,8 @@
+crons:
+  - name: lead-auto-transfer
+    description: "Transfers leads with no qualifying contact within the admin-set window (15/30/60 min) to the reporting manager"
+    cron: "*/15 * * * *"
+    endpoint: "{{BASE_URL}}/api/cron/lead-auto-transfer"
+    method: POST
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    enabled: true

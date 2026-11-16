@@ -6,6 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { ShieldAlert, KeyRound, Save, RotateCcw, Info, ScrollText } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { HabitPermissions } from "@/components/habits/HabitPermissions";
 import { toast } from "sonner";
 
 const roleLabel = (r) => r.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -149,6 +150,7 @@ export default function AdminPermissions() {
           </div>
         ))}
       </div>
+      <HabitPermissions />
       <Dialog open={log !== null} onOpenChange={(o) => !o && setLog(null)}>
         <DialogContent className="max-w-3xl" data-testid="deletion-log-dialog">
           <DialogHeader><DialogTitle className="font-display text-2xl">Deletion audit log</DialogTitle><DialogDescription>Every delete (and every blocked attempt) with user, module, record, date and time (IST).</DialogDescription></DialogHeader>

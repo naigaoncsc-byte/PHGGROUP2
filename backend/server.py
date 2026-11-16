@@ -5,6 +5,7 @@ ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
 
 import os
+import asyncio
 import logging
 import secrets
 from datetime import datetime, timezone, timedelta
@@ -565,7 +566,7 @@ async def _assignment_fields(user: dict, owner_id: str, prev: Optional[dict] = N
     """Fields to $set when a lead is (re)assigned; also returns a `_history` entry when prev is given."""
     ctx = await _owner_context(owner_id)
     self_gen = owner_id == user["id"]
-    fields = {**ctx, "assigned_to": owner_id, "assignment_type": "self" if self_gen else "manager_assigned",
+    fields = {**ctx, "assigned_to": owner_id, "assigned_at": now_iso(), "assignment_type": "self" if self_gen else "manager_assigned",
               "assigned_by": "" if self_gen else user["id"], "assigned_by_name": "" if self_gen else user.get("name", "")}
     if prev is not None:
         fields["_history"] = {"from": prev.get("assigned_to") or "", "from_name": prev.get("assigned_to_name") or "", "to": owner_id,
@@ -887,6 +888,7 @@ async def delete_property(pid: str, user: dict = Depends(require_role("super_adm
 # ---------- Leads ----------
 @api.get("/leads")
 async def list_leads(stage: Optional[str] = None, source: Optional[str] = None, search: Optional[str] = None, user: dict = Depends(get_current_user)):
+    asyncio.create_task(_auto_transfer_sweep())
     q = {"deleted_at": {"$exists": False}}
     if stage:
         q["stage"] = stage
@@ -1136,6 +1138,8 @@ async def update_lead(lid: str, p: LeadIn, user: dict = Depends(get_current_user
     if old.get("stage") != update.get("stage"):
         await _log_timeline(lid, "status", f"Stage: {old.get('stage','—')} → {update.get('stage')}", user=user)
         await db.leads.update_one({"_id": oid}, {"$push": {"journey_history": {"from": old.get("stage"), "to": update.get("stage"), "note": "", "at": now_iso(), "by": user["id"], "by_name": user.get("name", "")}}})
+    if update.get("assigned_to") and update.get("assigned_to") != old.get("assigned_to"):
+        await db.leads.update_one({"_id": oid}, {"$set": {"assigned_at": now_iso(), "auto_transfer_checked_for": None}})
     if reassigned:
         await _log_timeline(lid, "assigned", f"Reassigned: {hist['from_name'] or '—'} → {hist['to_name']}", f"by {user.get('name','')}", user=user)
         await _fu_reassign_for_lead(lid, new_owner, hist["to_name"], user)
@@ -1573,7 +1577,7 @@ async def upcoming_reminders(days: int = 1, user: dict = Depends(get_current_use
 
 
 # ---------- Permissions (Super Admin only) ----------
-MODULES = ["properties", "leads", "customers", "staff", "reports", "legal", "finance", "settings", "website", "tasks", "listings"]
+MODULES = ["habits", "properties", "leads", "customers", "staff", "reports", "legal", "finance", "settings", "website", "tasks", "listings"]
 ACTIONS = ["view", "create", "edit", "delete", "assign", "export"]
 DELETE_ROLES = {"super_admin", "admin"}          # hard rule: nobody else can ever delete
 DELETE_DENIED_MSG = "Delete permission is restricted to Admin and Super Admin."
@@ -5051,6 +5055,11 @@ class FollowUpIn(BaseModel):
     next_follow_up_time: Optional[str] = ""
     status: Literal["pending", "in_progress", "completed", "missed"] = "pending"
     phone: OptionalMobile = ""
+    contact_method: Optional[Literal["Normal Call", "WhatsApp Call", "WhatsApp Message", "Meeting", ""]] = ""
+    outcome: Optional[str] = ""              # answered | not_answered | busy | switched_off | callback_requested | interested | not_interested | meeting_done | message_sent | replied
+    contact_at: Optional[str] = ""           # ISO datetime (IST) of the actual contact
+    site_visit: Optional[dict] = None        # required when stage == site_visit and no scheduled visit exists
+    site_visit_id: Optional[str] = ""
 
 
 class FollowUpStatusIn(BaseModel):
@@ -5106,19 +5115,18 @@ async def _fu_resolve_assignee(assigned_to: str, user: dict) -> tuple:
     return assigned_to, u.get("name") or u.get("email", "")
 
 
-async def _fu_sync_lead(lead: dict, stage: str, assigned_to: str, assigned_to_name: str, next_date: str, user: dict):
-    """Keep the Lead Pipeline in step with the follow-up (stage + assignee + next follow-up date)."""
+async def _fu_sync_lead(lead: dict, stage: str, assigned_to: str, assigned_to_name: str, next_date: str, user: dict, outcome: str = ""):
+    """Keep the Lead Pipeline in step with the follow-up (stage + next follow-up date). Ownership is NEVER changed here."""
     upd = {}
-    if stage and stage != lead.get("stage") and stage in JOURNEY_LABEL:
+    if stage and stage != lead.get("stage") and (stage in JOURNEY_LABEL or stage == "lost"):
         upd["stage"] = stage
-        await _log_timeline(str(lead["_id"]), "status", f"Stage: {lead.get('stage', '—')} → {stage} (via follow-up)", user=user)
+        await _log_timeline(str(lead["_id"]), "status", f"Stage: {JOURNEY_LABEL.get(lead.get('stage'), lead.get('stage', '—'))} → {JOURNEY_LABEL.get(stage, 'Lost / Not Interested')} (via follow-up)", user=user)
         await db.leads.update_one({"_id": lead["_id"]}, {"$push": {"journey_history": {"from": lead.get("stage"), "to": stage, "note": "via follow-up", "at": now_iso(), "by": user["id"], "by_name": user.get("name", "")}}})
-    if assigned_to and assigned_to != lead.get("assigned_to"):
-        upd["assigned_to"] = assigned_to
-        upd["assigned_to_name"] = assigned_to_name
-        await _log_timeline(str(lead["_id"]), "assigned", f"Assigned to {assigned_to_name} (via follow-up)", user=user)
     if next_date and next_date != lead.get("follow_up_date"):
         upd["follow_up_date"] = next_date
+    if outcome in QUALIFYING_OUTCOMES:
+        upd["last_qualifying_contact_at"] = now_iso()
+        upd["last_qualifying_contact_by"] = user.get("name", "")
     if upd:
         upd["updated_at"] = now_iso()
         await db.leads.update_one({"_id": lead["_id"]}, {"$set": upd})
@@ -5335,18 +5343,34 @@ async def get_followup(fid: str, user: dict = Depends(get_current_user)):
 @api.post("/follow-ups")
 async def create_followup(p: FollowUpIn, user: dict = Depends(get_current_user)):
     lead = await _get_lead_or_403(p.lead_id, user)
-    if p.stage not in JOURNEY_LABEL:
+    if p.stage not in JOURNEY_LABEL and p.stage != "lost":
         raise HTTPException(400, "Invalid stage")
     aid, aname = await _fu_resolve_assignee(p.assigned_to or lead.get("assigned_to") or "", user)
+    sv_doc = await _fu_prepare_site_visit(p, lead, user)
     doc = p.model_dump()
+    doc.pop("site_visit", None)
+    doc.update({"previous_stage": lead.get("stage"), "new_stage": p.stage if p.stage != lead.get("stage") else None, "qualifying": p.outcome in QUALIFYING_OUTCOMES})
     doc.update({"assigned_to": aid, "assigned_to_name": aname, "lead_name": lead.get("name", ""), "lead_code": lead.get("lead_code", ""),
                 "phone": p.phone or lead.get("phone", ""), "schema_v": 2, "created_at": now_iso(), "created_by": user["id"], "created_by_name": user.get("name", ""),
                 "completed_at": None, "completed_by": "", "completed_by_name": "", "history": [_hist(user, "created", f"{JOURNEY_LABEL[p.stage]} · assigned to {aname}")]})
     if doc["status"] == "completed":
         doc.update({"completed_at": now_iso(), "completed_by": user["id"], "completed_by_name": user.get("name", "")})
     res = await db.follow_ups.insert_one(doc)
-    await _fu_sync_lead(lead, p.stage, aid, aname, p.next_follow_up_date or p.follow_up_date, user)
-    await _log_timeline(p.lead_id, "followup", f"Follow-up ({JOURNEY_LABEL[p.stage]}) on {_fmt_in_date(p.follow_up_date)} {p.follow_up_time or ''}".strip(), (p.conversation or "")[:200], user=user)
+    try:
+        if sv_doc:
+            sv_doc["follow_up_id"] = str(res.inserted_id)
+            svr = await db.site_visits.insert_one(sv_doc)
+            doc["site_visit_id"] = str(svr.inserted_id)
+            await db.follow_ups.update_one({"_id": res.inserted_id}, {"$set": {"site_visit_id": doc["site_visit_id"]}})
+            await _log_timeline(p.lead_id, "site_visit", f"Site visit scheduled: {sv_doc['property_address']}", f"{sv_doc['visit_date']} {sv_doc.get('visit_time') or ''} · {len(sv_doc.get('properties') or [])} propert(y/ies)", user=user)
+        await _fu_sync_lead(lead, p.stage, aid, aname, p.next_follow_up_date or p.follow_up_date, user, outcome=p.outcome)
+    except Exception:
+        await db.follow_ups.delete_one({"_id": res.inserted_id})
+        if doc.get("site_visit_id"):
+            await db.site_visits.delete_one({"_id": ObjectId(doc["site_visit_id"])})
+        raise
+    label = JOURNEY_LABEL.get(p.stage, "Lost / Not Interested")
+    await _log_timeline(p.lead_id, "followup", f"Follow-up ({label}) on {_fmt_in_date(p.follow_up_date)} {p.follow_up_time or ''}".strip(), (f"{p.contact_method or p.type} · {p.outcome or ''} · " if (p.contact_method or p.outcome) else "") + (p.conversation or "")[:200], user=user)
     return _fu_out({**doc, "_id": res.inserted_id}, _ist_now())
 
 
@@ -5439,10 +5463,15 @@ class SiteVisitIn(BaseModel):
     lead_id: str
     visit_date: str
     visit_time: Optional[str] = ""
-    property_address: str
+    property_address: Optional[str] = ""
     google_maps_url: Optional[str] = ""
     notes: Optional[str] = ""
-    status: Literal["scheduled", "completed", "cancelled"] = "scheduled"
+    status: Literal["scheduled", "completed", "cancelled", "no_show"] = "scheduled"
+    field_executive_id: Optional[str] = ""
+    field_executive_name: Optional[str] = ""
+    property_ids: List[str] = []
+    meeting_location: Optional[str] = ""
+    follow_up_id: Optional[str] = ""
 
 
 class CommIn(BaseModel):
@@ -5476,6 +5505,16 @@ async def list_site_visits(lead_id: Optional[str] = None, status: Optional[str] 
 async def create_site_visit(p: SiteVisitIn, user: dict = Depends(get_current_user)):
     lead = await _get_lead_or_403(p.lead_id, user)
     doc = p.model_dump()
+    doc["properties"] = await _sv_property_snapshots(p.property_ids)
+    if not doc["properties"] and not (p.property_address or "").strip():
+        raise HTTPException(400, "Select at least one property to be shown")
+    if not doc.get("property_address"):
+        doc["property_address"] = "; ".join(x["title"] for x in doc["properties"])
+    if p.field_executive_id:
+        fe = await db.users.find_one({"_id": _oid_or_none(p.field_executive_id)}, {"name": 1})
+        doc["field_executive_name"] = (fe or {}).get("name", "")
+    doc["history"] = [_hist(user, "scheduled", f"{p.visit_date} {p.visit_time or ''}".strip())]
+    doc["feedback"] = []
     if not doc.get("google_maps_url") and doc.get("property_address"):
         from urllib.parse import quote_plus
         doc["google_maps_url"] = f"https://www.google.com/maps/search/?api=1&query={quote_plus(doc['property_address'])}"
@@ -5579,7 +5618,7 @@ async def bulk_assign(p: BulkAssignIn, user: dict = Depends(require_role("super_
             continue
         fields = await _assignment_fields(user, p.assigned_to, prev=lead, reason="bulk")
         hist = fields.pop("_history")
-        await db.leads.update_one({"_id": lead["_id"]}, {"$set": {**fields, "updated_at": now_iso()}, "$push": {"reassignment_history": hist}})
+        await db.leads.update_one({"_id": lead["_id"]}, {"$set": {**fields, "assigned_at": now_iso(), "auto_transfer_checked_for": None, "updated_at": now_iso()}, "$push": {"reassignment_history": hist}})
         await _log_timeline(lid, "assigned", f"Bulk-assigned: {hist['from_name'] or '—'} → {hist['to_name']}", f"by {user.get('name','')}", user=user)
         await _fu_reassign_for_lead(lid, p.assigned_to, hist["to_name"], user)
         modified += 1
@@ -9255,8 +9294,8 @@ async def comm_report(period: Literal["daily", "weekly", "monthly"] = "daily", d
 # ==========================================================================
 # AI VOICE AGENT PERMISSIONS — independent of CRM login & GPS (admin controlled)
 # ==========================================================================
-VOICE_COMMANDS = ["leads", "customers", "followups", "communications", "properties", "site_visits", "deals", "payments", "attendance", "employees", "tasks", "goals", "reports", "documents", "notifications", "admin_settings"]
-VOICE_COMMAND_LABEL = {"leads": "Leads (add, search, edit, assign)", "customers": "Customers", "followups": "Follow-ups", "communications": "Calls & WhatsApp", "properties": "Properties & listings", "site_visits": "Site visits",
+VOICE_COMMANDS = ["leads", "customers", "followups", "habits", "communications", "properties", "site_visits", "deals", "payments", "attendance", "employees", "tasks", "goals", "reports", "documents", "notifications", "admin_settings"]
+VOICE_COMMAND_LABEL = {"habits": "Habit Tracker", "leads": "Leads (add, search, edit, assign)", "customers": "Customers", "followups": "Follow-ups", "communications": "Calls & WhatsApp", "properties": "Properties & listings", "site_visits": "Site visits",
                        "deals": "Booking, agreement & loan stages", "payments": "Payments, bills & commission", "attendance": "Attendance & leave", "employees": "Employees & team performance", "tasks": "Tasks & to-do",
                        "goals": "Goals & targets", "reports": "MIS reports", "documents": "Legal documents", "notifications": "Reminders, agenda & notes", "admin_settings": "Admin settings"}
 
@@ -10191,14 +10230,14 @@ async def voice_logs(user_id: Optional[str] = None, date: Optional[str] = None, 
 # inherit the policy automatically. Enforced server-side, logged to deletion_log.
 # ==========================================================================
 _POLICY_MODULE_MAP = [
-    ("/api/leads", "leads"), ("/api/follow-ups", "leads"), ("/api/site-visits", "leads"), ("/api/comms", "leads"), ("/api/call-logs", "leads"),
+    ("/api/habits", "habits"), ("/api/leads", "leads"), ("/api/follow-ups", "leads"), ("/api/site-visits", "leads"), ("/api/comms", "leads"), ("/api/call-logs", "leads"),
     ("/api/customers", "customers"), ("/api/properties", "properties"), ("/api/listings", "listings"), ("/api/website", "website"),
     ("/api/users", "staff"), ("/api/staff", "staff"), ("/api/teams", "staff"), ("/api/attendance", "staff"), ("/api/leaves", "staff"), ("/api/goals", "staff"), ("/api/location", "staff"),
     ("/api/tasks", "tasks"), ("/api/todo-categories", "tasks"), ("/api/meetings", "tasks"), ("/api/notes", "tasks"), ("/api/notices", "tasks"), ("/api/daily-agenda", "tasks"),
     ("/api/legal", "legal"), ("/api/whatsapp", "legal"), ("/api/bills", "finance"), ("/api/reports", "reports"), ("/api/data", "reports"),
     ("/api/settings", "settings"), ("/api/voice", "settings"), ("/api/permissions", "settings"),
 ]
-_POLICY_COLLECTION = {"/api/leads/trash": "leads", "/api/leads": "leads", "/api/follow-ups": "follow_ups", "/api/site-visits": "site_visits", "/api/comms": "comm_logs", "/api/call-logs": "call_logs", "/api/customers": "customers",
+_POLICY_COLLECTION = {"/api/habits/logs": "habit_logs", "/api/habits": "habits", "/api/leads/trash": "leads", "/api/leads": "leads", "/api/follow-ups": "follow_ups", "/api/site-visits": "site_visits", "/api/comms": "comm_logs", "/api/call-logs": "call_logs", "/api/customers": "customers",
                       "/api/properties": "properties", "/api/listings": "listings", "/api/website/flats": "website_flats", "/api/website/branches": "branches", "/api/website/services": "services", "/api/website/documents": "required_documents",
                       "/api/users": "users", "/api/staff": "staff", "/api/teams": "teams", "/api/attendance": "attendance", "/api/leaves": "leaves", "/api/goals": "goals", "/api/tasks": "tasks", "/api/meetings": "meetings", "/api/notes": "notes",
                       "/api/notices": "notices", "/api/legal/agreements": "agreements", "/api/legal/quotations": "quotations", "/api/legal/custom-types": "legal_custom_types", "/api/whatsapp/templates": "wa_templates", "/api/bills": "bills"}
@@ -10304,6 +10343,761 @@ async def my_permissions(user: dict = Depends(get_current_user)):
     """Effective action flags for the logged-in user (used by the UI to hide controls; the server enforces regardless)."""
     out = {m: {a: await _has_perm(user, m, a) for a in ACTIONS} for m in MODULES}
     return {"role": user["role"], "can_delete": user["role"] in DELETE_ROLES, "modules": out}
+
+
+
+
+# ==========================================================================
+# HABIT TRACKER — daily habits (tick or count-to-target), company habits assigned
+# to employees, history, daily/weekly/monthly reports, 15 granular permissions
+# (per role in Role & Permission Management + per-employee overrides).
+# ==========================================================================
+HABIT_ACTIONS = ["view", "create", "edit", "complete", "own_history", "team_history", "create_company", "assign", "edit_assigned",
+                 "report_daily", "report_weekly", "report_monthly", "export", "delete", "delete_history"]
+HABIT_ACTION_LABEL = {"view": "View Habit Tracker", "create": "Create Habit", "edit": "Edit Habit", "complete": "Mark Habit as Complete", "own_history": "View Own Habit History", "team_history": "View Team Habit History",
+                      "create_company": "Create Company Habits", "assign": "Assign Habits to Employees", "edit_assigned": "Edit Assigned Employee Habits", "report_daily": "View Daily Reports", "report_weekly": "View Weekly Reports",
+                      "report_monthly": "View Monthly Reports", "export": "Export Habit Reports", "delete": "Delete Habit", "delete_history": "Delete Habit History"}
+_H_OWN = {"view", "create", "edit", "complete", "own_history"}
+_H_MGR = _H_OWN | {"team_history", "create_company", "assign", "edit_assigned", "report_daily", "report_weekly", "report_monthly", "export"}
+HABIT_DEFAULTS = {r: {a: True for a in HABIT_ACTIONS} for r in ("super_admin", "admin")}
+HABIT_DEFAULTS.update({r: {a: (a in _H_MGR) for a in HABIT_ACTIONS} for r in ("senior_manager", "manager")})
+HABIT_DEFAULTS["team_leader"] = {a: (a in _H_OWN | {"team_history", "report_daily", "report_weekly"}) for a in HABIT_ACTIONS}
+HABIT_DEFAULTS.update({r: {a: (a in _H_OWN) for a in HABIT_ACTIONS} for r in ("sales_executive", "telecaller", "reception", "hr", "accountant", "legal", "document_executive")})
+HABIT_DEFAULTS["customer"] = {a: False for a in HABIT_ACTIONS}
+
+
+def _habit_matrix(stored: Optional[dict]) -> dict:
+    out = {}
+    for r in ROLES:
+        base = dict(HABIT_DEFAULTS.get(r, {a: False for a in HABIT_ACTIONS}))
+        base.update({k: bool(v) for k, v in ((stored or {}).get(r) or {}).items() if k in HABIT_ACTIONS})
+        if r not in DELETE_ROLES:
+            base["delete"] = base["delete_history"] = False
+        out[r] = base
+    return out
+
+
+async def _habit_perms(user: dict) -> dict:
+    doc = await db.permissions.find_one({"_id": "habits"})
+    perms = dict(_habit_matrix((doc or {}).get("roles")).get(user["role"], {}))
+    u = await db.users.find_one({"_id": ObjectId(user["id"])}, {"habit_permissions_override": 1}) or {}
+    for k, v in (u.get("habit_permissions_override") or {}).items():
+        if k in HABIT_ACTIONS and not (k in ("delete", "delete_history") and user["role"] not in DELETE_ROLES):
+            perms[k] = bool(v)
+    return perms
+
+
+async def _habit_require(user: dict, *actions: str) -> dict:
+    perms = await _habit_perms(user)
+    for a in actions:
+        if not perms.get(a):
+            raise HTTPException(403, f"Habit Tracker permission required: {HABIT_ACTION_LABEL[a]}")
+    return perms
+
+
+async def _habit_scope_ids(user: dict, perms: dict, staff_id: Optional[str]) -> List[str]:
+    """Which users' habits may this caller see: self always; team if team_history; everyone for admins."""
+    if not staff_id or staff_id == user["id"]:
+        return [user["id"]]
+    if user["role"] in DELETE_ROLES:
+        return [staff_id]
+    if perms.get("team_history") and staff_id in await _subtree_ids(user["id"]):
+        return [staff_id]
+    raise HTTPException(403, "You can only view habits of employees in your reporting team")
+
+
+class HabitIn(BaseModel):
+    title: str
+    description: Optional[str] = ""
+    target: Optional[int] = None          # None → simple tick; else count towards target
+    unit: Optional[str] = ""
+    type: Literal["personal", "company"] = "personal"
+    assigned_to: List[str] = []
+    active: bool = True
+
+
+class HabitLogIn(BaseModel):
+    date: Optional[str] = None
+    value: Optional[int] = None           # count habits
+    done: Optional[bool] = None           # tick habits
+    staff_id: Optional[str] = None        # managers/admins logging for an assigned employee
+    note: Optional[str] = ""
+
+
+class HabitPermsIn(BaseModel):
+    matrix: dict
+
+
+class HabitUserPermsIn(BaseModel):
+    override: dict
+
+
+def _habit_out(h: dict, log: Optional[dict] = None) -> dict:
+    o = doc_to_out(dict(h))
+    if log is not None:
+        o["today"] = {"value": log.get("value", 0), "done": bool(log.get("done")), "note": log.get("note", ""), "log_id": log.get("id")} if log else {"value": 0, "done": False, "note": "", "log_id": None}
+    return o
+
+
+def _habit_done(h: dict, log: Optional[dict]) -> bool:
+    if not log:
+        return False
+    return bool(log.get("done")) if not h.get("target") else int(log.get("value") or 0) >= int(h["target"])
+
+
+def _habit_q_for(uid: str) -> dict:
+    return {"active": {"$ne": False}, "$or": [{"type": "personal", "owner_id": uid}, {"type": "company", "assigned_to": uid}]}
+
+
+# ---- permissions management ----
+@api.get("/habits/permissions")
+async def habit_permissions_get(user: dict = Depends(require_role("super_admin", "admin"))):
+    doc = await db.permissions.find_one({"_id": "habits"})
+    return {"actions": [{"key": a, "label": HABIT_ACTION_LABEL[a]} for a in HABIT_ACTIONS], "roles": ROLES, "matrix": _habit_matrix((doc or {}).get("roles")), "updated_at": (doc or {}).get("updated_at")}
+
+
+@api.put("/habits/permissions")
+async def habit_permissions_put(p: HabitPermsIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    current = _habit_matrix(((await db.permissions.find_one({"_id": "habits"})) or {}).get("roles"))
+    matrix = _habit_matrix({r: v for r, v in p.matrix.items() if r in ROLES})
+    if user["role"] != "super_admin":
+        for locked in ("super_admin", "admin"):
+            if matrix[locked] != current[locked]:
+                raise HTTPException(403, f"Only the Super Admin can change {locked.replace('_', ' ').title()} privileges")
+    for r, acts in p.matrix.items():
+        if r not in DELETE_ROLES and isinstance(acts, dict) and (acts.get("delete") or acts.get("delete_history")):
+            raise HTTPException(400, f"Delete permissions cannot be granted to {r.replace('_', ' ').title()}")
+    await db.permission_history.insert_one({"admin_id": user["id"], "admin_name": user.get("name", ""), "section": "habits", "before": current, "after": matrix, "at": now_iso()})
+    await db.permissions.update_one({"_id": "habits"}, {"$set": {"roles": matrix, "updated_at": now_iso(), "updated_by": user["id"]}}, upsert=True)
+    return {"ok": True, "matrix": matrix}
+
+
+@api.get("/habits/permissions/user/{uid}")
+async def habit_user_perms_get(uid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    oid = _oid_or_none(uid)
+    u = await db.users.find_one({"_id": oid}) if oid else None
+    if not u:
+        raise HTTPException(404, "User not found")
+    eff = await _habit_perms({"id": uid, "role": u.get("role", "")})
+    return {"user": {"id": uid, "name": u.get("name"), "role": u.get("role")}, "actions": [{"key": a, "label": HABIT_ACTION_LABEL[a]} for a in HABIT_ACTIONS], "override": u.get("habit_permissions_override") or {}, "effective": eff}
+
+
+@api.put("/habits/permissions/user/{uid}")
+async def habit_user_perms_put(uid: str, p: HabitUserPermsIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    oid = _oid_or_none(uid)
+    u = await db.users.find_one({"_id": oid}) if oid else None
+    if not u:
+        raise HTTPException(404, "User not found")
+    if u.get("role") == "super_admin" and user["role"] != "super_admin":
+        raise HTTPException(403, "Only the Super Admin can change Super Admin privileges")
+    ov = {k: bool(v) for k, v in p.override.items() if k in HABIT_ACTIONS}
+    if u.get("role") not in DELETE_ROLES and (ov.get("delete") or ov.get("delete_history")):
+        raise HTTPException(400, "Delete permissions cannot be granted to this role")
+    await db.users.update_one({"_id": oid}, {"$set": {"habit_permissions_override": ov}})
+    await db.permission_history.insert_one({"admin_id": user["id"], "admin_name": user.get("name", ""), "section": "habits_user", "employee_id": uid, "employee_name": u.get("name", ""), "after": ov, "at": now_iso()})
+    return {"ok": True, "effective": await _habit_perms({"id": uid, "role": u.get("role", "")})}
+
+
+@api.get("/habits/me-permissions")
+async def habit_me_perms(user: dict = Depends(get_current_user)):
+    return {"permissions": await _habit_perms(user), "labels": HABIT_ACTION_LABEL}
+
+
+# ---- habits CRUD ----
+@api.get("/habits")
+async def habits_list(date: Optional[str] = None, staff_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    perms = await _habit_require(user, "view")
+    uid = (await _habit_scope_ids(user, perms, staff_id))[0]
+    day = date or _ist_now().date().isoformat()
+    habits = await db.habits.find(_habit_q_for(uid)).sort("created_at", 1).to_list(500)
+    logs = {str(l["habit_id"]): doc_to_out(l) for l in await db.habit_logs.find({"user_id": uid, "date": day}).to_list(1000)}
+    out = []
+    for h in habits:
+        hid = str(h["_id"])
+        o = _habit_out(h, logs.get(hid))
+        o["completed"] = _habit_done(h, logs.get(hid))
+        out.append(o)
+    return {"date": day, "staff_id": uid, "items": out, "done": sum(1 for o in out if o["completed"]), "total": len(out), "permissions": perms}
+
+
+@api.post("/habits")
+async def habit_create(p: HabitIn, user: dict = Depends(get_current_user)):
+    need = ["create"] if p.type == "personal" else ["create_company"]
+    if p.assigned_to:
+        need.append("assign")
+    perms = await _habit_require(user, *need)
+    assigned = []
+    if p.type == "company":
+        allowed = None if user["role"] in DELETE_ROLES else await _subtree_ids(user["id"])
+        for sid in p.assigned_to:
+            if allowed is not None and sid not in allowed:
+                raise HTTPException(403, "You can only assign habits to employees in your reporting team")
+            assigned.append(sid)
+    doc = {**p.model_dump(), "assigned_to": assigned, "owner_id": user["id"] if p.type == "personal" else None, "created_by": user["id"], "created_by_name": user.get("name", ""), "created_at": now_iso(), "updated_at": now_iso()}
+    res = await db.habits.insert_one(doc)
+    return _habit_out(await db.habits.find_one({"_id": res.inserted_id}))
+
+
+async def _habit_load_editable(hid: str, user: dict) -> dict:
+    oid = _oid_or_none(hid)
+    h = await db.habits.find_one({"_id": oid}) if oid else None
+    if not h:
+        raise HTTPException(404, "Habit not found")
+    if h.get("type") == "personal" and h.get("owner_id") == user["id"]:
+        await _habit_require(user, "edit")
+    else:
+        await _habit_require(user, "edit_assigned")
+        if user["role"] not in DELETE_ROLES and h.get("created_by") != user["id"]:
+            sub = await _subtree_ids(user["id"])
+            if not (set(h.get("assigned_to") or []) & sub or h.get("owner_id") in sub):
+                raise HTTPException(403, "This habit belongs to another team")
+    return h
+
+
+@api.put("/habits/{hid}")
+async def habit_update(hid: str, p: HabitIn, user: dict = Depends(get_current_user)):
+    h = await _habit_load_editable(hid, user)
+    upd = p.model_dump()
+    if upd["assigned_to"] != (h.get("assigned_to") or []):
+        await _habit_require(user, "assign")
+    upd["type"] = h.get("type", "personal")
+    upd["updated_at"] = now_iso()
+    await db.habits.update_one({"_id": h["_id"]}, {"$set": upd})
+    return _habit_out(await db.habits.find_one({"_id": h["_id"]}))
+
+
+@api.delete("/habits/{hid}")
+async def habit_delete(hid: str, user: dict = Depends(require_role(*DELETE_ROLES))):
+    await _habit_require(user, "delete")
+    oid = _oid_or_none(hid)
+    r = await db.habits.delete_one({"_id": oid}) if oid else None
+    if not r or r.deleted_count == 0:
+        raise HTTPException(404, "Habit not found")
+    await db.habit_logs.delete_many({"habit_id": hid})
+    return {"ok": True}
+
+
+# ---- logging / history ----
+@api.post("/habits/{hid}/log")
+async def habit_log(hid: str, p: HabitLogIn, user: dict = Depends(get_current_user)):
+    oid = _oid_or_none(hid)
+    h = await db.habits.find_one({"_id": oid}) if oid else None
+    if not h:
+        raise HTTPException(404, "Habit not found")
+    target_uid = p.staff_id or user["id"]
+    if target_uid == user["id"]:
+        await _habit_require(user, "complete")
+    else:
+        perms = await _habit_require(user, "edit_assigned")
+        await _habit_scope_ids(user, perms, target_uid)
+    if not (h.get("type") == "personal" and h.get("owner_id") == target_uid or target_uid in (h.get("assigned_to") or [])):
+        raise HTTPException(403, "This habit is not assigned to that employee")
+    day = p.date or _ist_now().date().isoformat()
+    if day > _ist_now().date().isoformat():
+        raise HTTPException(400, "Cannot log a future date")
+    value = int(p.value) if p.value is not None else (int(h["target"]) if (h.get("target") and p.done) else 0)
+    done = bool(p.done) if not h.get("target") else value >= int(h["target"])
+    await db.habit_logs.update_one({"habit_id": hid, "user_id": target_uid, "date": day},
+                                   {"$set": {"value": value, "done": done, "note": p.note or "", "logged_by": user["id"], "logged_by_name": user.get("name", ""), "at": now_iso(), "habit_title": h.get("title", "")},
+                                    "$setOnInsert": {"created_at": now_iso()}}, upsert=True)
+    log = await db.habit_logs.find_one({"habit_id": hid, "user_id": target_uid, "date": day})
+    return {"ok": True, "log": doc_to_out(log), "completed": done, "streak": await _habit_streak(hid, target_uid, h)}
+
+
+async def _habit_streak(hid: str, uid: str, h: dict) -> int:
+    logs = await db.habit_logs.find({"habit_id": hid, "user_id": uid}, {"date": 1, "done": 1, "value": 1}).sort("date", -1).limit(400).to_list(400)
+    done_days = {l["date"] for l in logs if _habit_done(h, l)}
+    d = _ist_now().date()
+    if d.isoformat() not in done_days:
+        d -= timedelta(days=1)
+    n = 0
+    while d.isoformat() in done_days:
+        n += 1
+        d -= timedelta(days=1)
+    return n
+
+
+@api.get("/habits/history")
+async def habit_history(staff_id: Optional[str] = None, date_from: Optional[str] = None, date_to: Optional[str] = None, habit_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    perms = await _habit_require(user, "view")
+    uid = (await _habit_scope_ids(user, perms, staff_id))[0]
+    await _habit_require(user, "own_history" if uid == user["id"] else "team_history")
+    end = date_to or _ist_now().date().isoformat()
+    start = date_from or (_ist_now().date() - timedelta(days=29)).isoformat()
+    q = {"user_id": uid, "date": {"$gte": start, "$lte": end}}
+    if habit_id:
+        q["habit_id"] = habit_id
+    logs = await db.habit_logs.find(q).sort("date", -1).to_list(5000)
+    habits = {str(h["_id"]): h for h in await db.habits.find({"_id": {"$in": [ObjectId(l["habit_id"]) for l in logs if _oid_or_none(l["habit_id"])]}}).to_list(500)}
+    return {"staff_id": uid, "from": start, "to": end, "items": [{**doc_to_out(l), "completed": _habit_done(habits.get(l["habit_id"], {}), l), "target": habits.get(l["habit_id"], {}).get("target"), "unit": habits.get(l["habit_id"], {}).get("unit", "")} for l in logs]}
+
+
+@api.delete("/habits/logs/{log_id}")
+async def habit_log_delete(log_id: str, user: dict = Depends(require_role(*DELETE_ROLES))):
+    await _habit_require(user, "delete_history")
+    oid = _oid_or_none(log_id)
+    r = await db.habit_logs.delete_one({"_id": oid}) if oid else None
+    if not r or r.deleted_count == 0:
+        raise HTTPException(404, "Record not found")
+    return {"ok": True}
+
+
+# ---- reports ----
+async def _habit_report_rows(user: dict, perms: dict, period: str, date: Optional[str], staff_id: Optional[str]) -> dict:
+    await _habit_require(user, {"daily": "report_daily", "weekly": "report_weekly", "monthly": "report_monthly"}[period])
+    ref = datetime.strptime(date, "%Y-%m-%d").date() if date else _ist_now().date()
+    if period == "daily":
+        start = end = ref
+    elif period == "weekly":
+        start = ref - timedelta(days=ref.weekday())
+        end = start + timedelta(days=6)
+    else:
+        start = ref.replace(day=1)
+        end = (start.replace(month=start.month % 12 + 1, year=start.year + (start.month // 12)) - timedelta(days=1))
+    end = min(end, _ist_now().date())
+    days = (end - start).days + 1
+    if staff_id:
+        uids = await _habit_scope_ids(user, perms, staff_id)
+    elif user["role"] in DELETE_ROLES:
+        uids = [str(u["_id"]) for u in await db.users.find({"role": {"$nin": ["customer"]}, "active": {"$ne": False}}, {"_id": 1}).to_list(5000)]
+    elif perms.get("team_history"):
+        uids = sorted(await _subtree_ids(user["id"]))
+    else:
+        uids = [user["id"]]
+    users = {str(u["_id"]): u for u in await db.users.find({"_id": {"$in": [ObjectId(x) for x in uids]}}, {"name": 1, "role": 1}).to_list(5000)}
+    habits = await db.habits.find({"active": {"$ne": False}, "$or": [{"type": "personal", "owner_id": {"$in": uids}}, {"type": "company", "assigned_to": {"$in": uids}}]}).to_list(2000)
+    logs = await db.habit_logs.find({"user_id": {"$in": uids}, "date": {"$gte": start.isoformat(), "$lte": end.isoformat()}}).to_list(100000)
+    by = {}
+    for l in logs:
+        by.setdefault((l["habit_id"], l["user_id"]), []).append(l)
+    rows = []
+    for h in habits:
+        hid = str(h["_id"])
+        for uid in ([h.get("owner_id")] if h.get("type") == "personal" else [x for x in h.get("assigned_to", []) if x in users]):
+            if uid not in users:
+                continue
+            ls = by.get((hid, uid), [])
+            done_days = sum(1 for l in ls if _habit_done(h, l))
+            total_val = sum(int(l.get("value") or 0) for l in ls)
+            rows.append({"habit_id": hid, "habit": h.get("title"), "type": h.get("type"), "target": h.get("target"), "unit": h.get("unit", ""), "staff_id": uid, "staff": users[uid].get("name"), "role": users[uid].get("role"),
+                         "days": days, "done_days": done_days, "pct": round(done_days * 100 / days) if days else 0, "total_value": total_val, "streak": await _habit_streak(hid, uid, h) if period == "daily" else None})
+    rows.sort(key=lambda r: (r["staff"] or "", r["habit"] or ""))
+    return {"period": period, "from": start.isoformat(), "to": end.isoformat(), "days": days, "rows": rows, "summary": {"habits": len(rows), "avg_pct": round(sum(r["pct"] for r in rows) / len(rows)) if rows else 0}}
+
+
+@api.get("/habits/report")
+async def habit_report(period: Literal["daily", "weekly", "monthly"] = "daily", date: Optional[str] = None, staff_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    perms = await _habit_require(user, "view")
+    return await _habit_report_rows(user, perms, period, date, staff_id)
+
+
+@api.get("/habits/report/export.xlsx")
+async def habit_report_export(period: Literal["daily", "weekly", "monthly"] = "daily", date: Optional[str] = None, staff_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    perms = await _habit_require(user, "view", "export")
+    rep = await _habit_report_rows(user, perms, period, date, staff_id)
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.title = f"Habits {period}"
+    ws.append(["Employee", "Role", "Habit", "Type", "Target", "Unit", "Days", "Done days", "Completion %", "Total logged", "Streak"])
+    for r in rep["rows"]:
+        ws.append([r["staff"], r["role"], r["habit"], r["type"], r["target"], r["unit"], r["days"], r["done_days"], r["pct"], r["total_value"], r["streak"]])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return Response(content=buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f'attachment; filename="habit_report_{period}_{rep["from"]}.xlsx"'})
+
+
+# ---- voice tools (permission-checked through the same endpoints) ----
+@vtool("habits", "List my habits for today (or a date) with completion status, or a team member's (managers).", {"date": "s|YYYY-MM-DD", "staff": "s|employee name (managers/admins)"})
+async def va_list_habits(ctx, a):
+    sid = None
+    if a.get("staff"):
+        s = await _resolve_staff(ctx, a["staff"])
+        if _is_err(s):
+            return s
+        sid = s["id"]
+    r = await ctx.call("GET", "/habits", params={"date": a.get("date"), "staff_id": sid})
+    return r if _is_err(r) else {"date": r["date"], "done": r["done"], "total": r["total"], "habits": [{"habit_id": h["id"], "title": h["title"], "target": h.get("target"), "unit": h.get("unit"), "today_value": h["today"]["value"], "completed": h["completed"]} for h in r["items"]]}
+
+
+@vtool("habits", "Mark a habit complete or log a count for it (e.g. '25 calls done'). Habit by name.", {"habit": "s|habit title", "value": "i|count logged (for target habits)", "done": "b|true to mark complete", "date": "s|YYYY-MM-DD (default today)"}, ["habit"])
+async def va_log_habit(ctx, a):
+    r = await ctx.call("GET", "/habits")
+    if _is_err(r):
+        return r
+    q = a["habit"].lower()
+    hits = [h for h in r["items"] if q == h["title"].lower()] or [h for h in r["items"] if q in h["title"].lower()]
+    if not hits:
+        return {"error": f"No habit named '{a['habit']}' in your list."}
+    if len(hits) > 1:
+        return {"ambiguous": [{"habit_id": h["id"], "title": h["title"]} for h in hits], "instruction": "Ask which habit."}
+    h = hits[0]
+    body = {"date": a.get("date")}
+    if a.get("value") is not None:
+        body["value"] = int(a["value"])
+    else:
+        body["done"] = True if a.get("done") is None else bool(a["done"])
+    res = await ctx.call("POST", f"/habits/{h['id']}/log", body)
+    return res if _is_err(res) else {"ok": True, "habit": h["title"], "completed": res["completed"], "value": res["log"].get("value"), "target": h.get("target"), "streak": res["streak"]}
+
+
+@vtool("habits", "Create a personal habit (or a company habit assigned to employees, if permitted).", {"title": "s|", "target": "i|daily count target, omit for a simple tick habit", "unit": "s|e.g. calls, visits", "type": "e:personal,company|", "assign_to": "s|comma separated employee names (company habits)"}, ["title"], sensitive=True)
+async def va_create_habit(ctx, a, dry_run=False):
+    ids = []
+    if a.get("type") == "company" and a.get("assign_to"):
+        for nm in a["assign_to"].split(","):
+            s = await _resolve_staff(ctx, nm.strip())
+            if _is_err(s):
+                return s
+            ids.append(s["id"])
+    if dry_run:
+        return f"Create {a.get('type') or 'personal'} habit '{a['title']}'" + (f" target {a['target']} {a.get('unit', '')}/day" if a.get("target") else " (daily tick)") + (f", assigned to {len(ids)} employee(s)" if ids else "")
+    r = await ctx.call("POST", "/habits", {"title": a["title"], "target": a.get("target"), "unit": a.get("unit") or "", "type": a.get("type") or "personal", "assigned_to": ids})
+    return r if _is_err(r) else {"ok": True, "habit_id": r["id"], "title": r["title"]}
+
+
+@vtool("habits", "Habit completion report: daily, weekly or monthly, for me, my team or one employee.", {"period": "e:daily,weekly,monthly|", "staff": "s|employee name", "date": "s|YYYY-MM-DD"}, ["period"])
+async def va_habit_report(ctx, a):
+    sid = None
+    if a.get("staff"):
+        s = await _resolve_staff(ctx, a["staff"])
+        if _is_err(s):
+            return s
+        sid = s["id"]
+    r = await ctx.call("GET", "/habits/report", params={"period": a["period"], "date": a.get("date"), "staff_id": sid})
+    return r if _is_err(r) else {"period": r["period"], "from": r["from"], "to": r["to"], "summary": r["summary"], "rows": [{"staff": x["staff"], "habit": x["habit"], "pct": x["pct"], "done_days": x["done_days"], "days": x["days"], "streak": x["streak"]} for x in r["rows"][:25]]}
+
+
+
+
+# ==========================================================================
+# FOLLOW-UP STAGES, SITE-VISIT PROPERTY SELECTION, LEAD ACTIVITY HISTORY,
+# AUTOMATIC LEAD TRANSFER (qualifying-contact timer, admin configurable)
+# ==========================================================================
+QUALIFYING_OUTCOMES = {"answered", "interested", "not_interested", "callback_requested", "meeting_done", "replied"}
+FU_OUTCOMES = {"answered": "Answered / Spoke", "not_answered": "Not answered", "busy": "Busy", "switched_off": "Switched off", "callback_requested": "Callback requested", "interested": "Interested",
+               "not_interested": "Not interested", "meeting_done": "Meeting done", "message_sent": "Message sent (no reply yet)", "replied": "Customer replied"}
+FU_CONTACT_METHODS = ["Normal Call", "WhatsApp Call", "WhatsApp Message", "Meeting"]
+STAGE_OPTIONS = [{"value": k, "label": v} for k, v in JOURNEY_LABEL.items()] + [{"value": "lost", "label": "Lost / Not Interested"}]
+
+
+async def _sv_property_snapshots(ids: List[str]) -> List[dict]:
+    out = []
+    for pid in ids or []:
+        oid = _oid_or_none(pid)
+        if not oid:
+            continue
+        p = await db.properties.find_one({"_id": oid}, {"title": 1, "address": 1, "city": 1, "bedrooms": 1, "price": 1, "listing_type": 1, "property_type": 1, "images": {"$slice": 1}, "unit_number": 1, "property_code": 1})
+        src = "inventory"
+        if not p:
+            p = await db.listings.find_one({"_id": oid}, {"title": 1, "location": 1, "city": 1, "configuration": 1, "price": 1, "purpose": 1, "property_type": 1, "images": {"$slice": 1}, "unit_number": 1})
+            src = "listing"
+        if not p:
+            continue
+        cfg = (f"{p.get('bedrooms')} BHK" if p.get("bedrooms") else (p.get("configuration") or ""))
+        out.append({"property_id": pid, "source": src, "title": p.get("title", ""), "location": p.get("address") or p.get("location") or "", "city": p.get("city", ""), "config": cfg, "price": p.get("price"),
+                    "purpose": p.get("listing_type") or p.get("purpose") or "", "type": p.get("property_type", ""), "unit": p.get("unit_number") or "", "thumbnail": (p.get("images") or [None])[0] if isinstance(p.get("images"), list) else None})
+    return out
+
+
+async def _fu_prepare_site_visit(p, lead: dict, user: dict) -> Optional[dict]:
+    """Stage 'site_visit' requires a visit: either an existing scheduled visit id or a new visit payload with ≥1 property."""
+    if p.stage != "site_visit":
+        return None
+    if p.site_visit_id:
+        sv = await db.site_visits.find_one({"_id": _oid_or_none(p.site_visit_id), "lead_id": p.lead_id})
+        if not sv:
+            raise HTTPException(400, "Linked site visit not found")
+        return None
+    sv = p.site_visit or {}
+    if not sv:
+        existing = await db.site_visits.find_one({"lead_id": p.lead_id, "status": "scheduled"})
+        if existing:
+            p.site_visit_id = str(existing["_id"])
+            return None
+        raise HTTPException(400, "Site Visit details are required when the stage is Site Visit")
+    if not sv.get("visit_date"):
+        raise HTTPException(400, "Site visit date is required")
+    props = await _sv_property_snapshots(sv.get("property_ids") or [])
+    if not props:
+        raise HTTPException(400, "Select at least one property to be shown during the site visit")
+    fe_id = sv.get("field_executive_id") or ""
+    fe_name = ""
+    if fe_id:
+        fe = await db.users.find_one({"_id": _oid_or_none(fe_id)}, {"name": 1})
+        if not fe:
+            raise HTTPException(400, "Field executive not found")
+        fe_name = fe.get("name", "")
+    addr = sv.get("meeting_location") or "; ".join(x["title"] for x in props)
+    from urllib.parse import quote_plus
+    return {"lead_id": p.lead_id, "visit_date": sv["visit_date"], "visit_time": sv.get("visit_time") or "", "property_address": "; ".join(x["title"] for x in props), "google_maps_url": f"https://www.google.com/maps/search/?api=1&query={quote_plus(addr)}",
+            "notes": sv.get("notes") or "", "status": sv.get("status") or "scheduled", "field_executive_id": fe_id, "field_executive_name": fe_name, "property_ids": [x["property_id"] for x in props], "properties": props,
+            "meeting_location": sv.get("meeting_location") or "", "feedback": [], "history": [_hist(user, "scheduled", f"{sv['visit_date']} {sv.get('visit_time') or ''}".strip())],
+            "created_at": now_iso(), "created_by": user["id"], "created_by_name": user.get("name", ""), "lead_name": lead.get("name", "")}
+
+
+@api.get("/followup-options")
+async def followup_options(user: dict = Depends(get_current_user)):
+    fes = await db.users.find({"role": {"$in": ["sales_executive", "team_leader", "manager", "senior_manager"]}, "active": {"$ne": False}}, {"name": 1, "role": 1}).to_list(500)
+    return {"stages": STAGE_OPTIONS, "contact_methods": FU_CONTACT_METHODS, "outcomes": [{"value": k, "label": v} for k, v in FU_OUTCOMES.items()], "qualifying": sorted(QUALIFYING_OUTCOMES),
+            "field_executives": [{"id": str(u["_id"]), "name": u.get("name", ""), "role": u.get("role", "")} for u in fes], "sv_statuses": ["scheduled", "completed", "cancelled", "no_show"],
+            "can_create_property": await _has_perm(user, "properties", "create")}
+
+
+@api.get("/property-search")
+async def properties_search(q: Optional[str] = None, config: Optional[str] = None, purpose: Optional[str] = None, limit: int = 20, user: dict = Depends(get_current_user)):
+    """Searchable selector for site visits: name/project, location, property id, unit, configuration, sale/rent."""
+    rx = {"$regex": re.escape(q.strip()), "$options": "i"} if q and q.strip() else None
+    out = []
+    pq: dict = {"status": {"$nin": ["sold", "rented", "archived"]}}
+    if rx:
+        ors = [{"title": rx}, {"address": rx}, {"city": rx}, {"property_code": rx}, {"unit_number": rx}, {"description": rx}]
+        if _oid_or_none(q.strip()):
+            ors.append({"_id": ObjectId(q.strip())})
+        pq["$or"] = ors
+    if purpose:
+        pq["listing_type"] = purpose
+    if config:
+        m = re.match(r"(\d+)", config)
+        if m:
+            pq["bedrooms"] = int(m.group(1))
+    for p in await db.properties.find(pq, {"title": 1, "address": 1, "city": 1, "bedrooms": 1, "price": 1, "listing_type": 1, "property_type": 1, "images": {"$slice": 1}, "unit_number": 1, "property_code": 1}).limit(limit).to_list(limit):
+        out.append({"id": str(p["_id"]), "source": "inventory", "title": p.get("title"), "location": f"{p.get('address') or ''}{', ' + p['city'] if p.get('city') else ''}", "config": f"{p.get('bedrooms')} BHK" if p.get("bedrooms") else (p.get("property_type") or ""),
+                    "price": p.get("price"), "purpose": p.get("listing_type"), "unit": p.get("unit_number") or "", "code": p.get("property_code") or "", "thumbnail": (p.get("images") or [None])[0]})
+    lq: dict = {"status": {"$nin": ["archived"]}}
+    if rx:
+        lq["$or"] = [{"title": rx}, {"location": rx}, {"city": rx}, {"project_name": rx}, {"configuration": rx}, {"unit_number": rx}]
+    if purpose:
+        lq["purpose"] = purpose
+    if config:
+        lq["configuration"] = {"$regex": re.escape(config.split()[0]), "$options": "i"}
+    for p in await db.listings.find(lq, {"title": 1, "location": 1, "city": 1, "configuration": 1, "price": 1, "purpose": 1, "property_type": 1, "images": {"$slice": 1}, "unit_number": 1, "project_name": 1}).limit(limit).to_list(limit):
+        img = (p.get("images") or [None])[0]
+        out.append({"id": str(p["_id"]), "source": "listing", "title": p.get("title"), "location": f"{p.get('location') or ''}{', ' + p['city'] if p.get('city') else ''}", "config": p.get("configuration") or (p.get("property_type") or ""),
+                    "price": p.get("price"), "purpose": p.get("purpose"), "unit": p.get("unit_number") or "", "code": p.get("project_name") or "", "thumbnail": img.get("url") if isinstance(img, dict) else img})
+    return {"items": out[:limit]}
+
+
+class SiteVisitUpdateIn(BaseModel):
+    visit_date: Optional[str] = None
+    visit_time: Optional[str] = None
+    status: Optional[Literal["scheduled", "completed", "cancelled", "no_show"]] = None
+    field_executive_id: Optional[str] = None
+    property_ids: Optional[List[str]] = None
+    meeting_location: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class SiteVisitFeedbackIn(BaseModel):
+    property_id: str
+    remarks: Optional[str] = ""
+    customer_feedback: Optional[str] = ""
+    rating: Optional[int] = None
+
+
+class SiteVisitBookIn(BaseModel):
+    property_id: str
+    note: Optional[str] = ""
+
+
+async def _sv_load(sid: str, user: dict) -> dict:
+    sv = await db.site_visits.find_one({"_id": _oid_or_none(sid)}) if _oid_or_none(sid) else None
+    if not sv:
+        raise HTTPException(404, "Site visit not found")
+    await _get_lead_or_403(sv["lead_id"], user)
+    return sv
+
+
+@api.put("/site-visits/{sid}")
+async def update_site_visit(sid: str, p: SiteVisitUpdateIn, user: dict = Depends(get_current_user)):
+    """Edit the SAME visit (no duplicates): reschedule, change executive/properties/location/status. Every change is recorded."""
+    sv = await _sv_load(sid, user)
+    upd: dict = {}
+    changes = []
+    for k in ("visit_date", "visit_time", "status", "meeting_location", "notes"):
+        v = getattr(p, k)
+        if v is not None and v != sv.get(k):
+            upd[k] = v
+            changes.append(f"{k.replace('_', ' ')}: {sv.get(k) or '—'} → {v or '—'}")
+    if p.field_executive_id is not None and p.field_executive_id != sv.get("field_executive_id"):
+        fe = await db.users.find_one({"_id": _oid_or_none(p.field_executive_id)}, {"name": 1}) if p.field_executive_id else None
+        upd.update({"field_executive_id": p.field_executive_id, "field_executive_name": (fe or {}).get("name", "")})
+        changes.append(f"field executive → {(fe or {}).get('name', '—')}")
+    if p.property_ids is not None and p.property_ids != sv.get("property_ids"):
+        props = await _sv_property_snapshots(p.property_ids)
+        if not props:
+            raise HTTPException(400, "Select at least one property")
+        upd.update({"property_ids": [x["property_id"] for x in props], "properties": props, "property_address": "; ".join(x["title"] for x in props)})
+        changes.append(f"properties → {', '.join(x['title'] for x in props)}")
+    if not upd:
+        return doc_to_out(sv)
+    action = "rescheduled" if ("visit_date" in upd or "visit_time" in upd) else ("status" if "status" in upd else "updated")
+    upd["updated_at"] = now_iso()
+    await db.site_visits.update_one({"_id": sv["_id"]}, {"$set": upd, "$push": {"history": _hist(user, action, "; ".join(changes))}})
+    await _log_timeline(sv["lead_id"], "site_visit", f"Site visit {action}", "; ".join(changes), user=user)
+    return doc_to_out(await db.site_visits.find_one({"_id": sv["_id"]}))
+
+
+@api.post("/site-visits/{sid}/feedback")
+async def site_visit_feedback(sid: str, p: SiteVisitFeedbackIn, user: dict = Depends(get_current_user)):
+    sv = await _sv_load(sid, user)
+    prop = next((x for x in sv.get("properties") or [] if x["property_id"] == p.property_id), None)
+    if not prop:
+        raise HTTPException(400, "That property was not part of this visit")
+    fb = [x for x in sv.get("feedback") or [] if x["property_id"] != p.property_id]
+    fb.append({"property_id": p.property_id, "title": prop["title"], "remarks": p.remarks or "", "customer_feedback": p.customer_feedback or "", "rating": p.rating, "by": user["id"], "by_name": user.get("name", ""), "at": now_iso()})
+    await db.site_visits.update_one({"_id": sv["_id"]}, {"$set": {"feedback": fb, "updated_at": now_iso()}, "$push": {"history": _hist(user, "feedback", f"{prop['title']}: {p.customer_feedback or p.remarks or ''}"[:200])}})
+    await _log_timeline(sv["lead_id"], "site_visit", f"Visit feedback · {prop['title']}", (p.customer_feedback or p.remarks or "")[:200], user=user)
+    return {"ok": True, "feedback": fb}
+
+
+@api.post("/site-visits/{sid}/book")
+async def site_visit_book(sid: str, p: SiteVisitBookIn, user: dict = Depends(get_current_user)):
+    """Customer booked one of the shown properties → lead moves to Booked (never automatic on visit completion)."""
+    sv = await _sv_load(sid, user)
+    lead = await _get_lead_or_403(sv["lead_id"], user)
+    prop = next((x for x in sv.get("properties") or [] if x["property_id"] == p.property_id), None)
+    if not prop:
+        snaps = await _sv_property_snapshots([p.property_id])
+        if not snaps:
+            raise HTTPException(400, "Property not found")
+        prop = snaps[0]
+    cur = lead.get("stage", "new")
+    if cur in JOURNEY_STAGES and JOURNEY_STAGES.index(cur) >= JOURNEY_STAGES.index("booking"):
+        raise HTTPException(400, f"Lead is already at '{JOURNEY_LABEL.get(cur, cur)}'")
+    await db.leads.update_one({"_id": lead["_id"]}, {"$set": {"stage": "booking", "booked_property": {**prop, "booked_at": now_iso(), "site_visit_id": sid}, "updated_at": now_iso()},
+                                                     "$push": {"journey_history": {"from": cur, "to": "booking", "note": f"Booked: {prop['title']}. {p.note or ''}".strip(), "at": now_iso(), "by": user["id"], "by_name": user.get("name", "")}}})
+    await db.site_visits.update_one({"_id": sv["_id"]}, {"$set": {"booked_property_id": p.property_id, "updated_at": now_iso()}, "$push": {"history": _hist(user, "booked", prop["title"])}})
+    await _log_timeline(sv["lead_id"], "status", f"Journey: {JOURNEY_LABEL.get(cur, cur)} → Booked", f"Property: {prop['title']} {prop.get('unit') or ''}".strip(), user=user)
+    return {"ok": True, "stage": "booking", "booked_property": prop}
+
+
+@api.get("/leads/{lid}/activity")
+async def lead_activity(lid: str, kind: Optional[str] = None, user: dict = Depends(get_current_user)):
+    """Chronological history: follow-ups, stage changes, transfers, site visits (latest first)."""
+    lead = await _get_lead_or_403(lid, user, include_deleted=True)
+    items: List[dict] = []
+    for f in await db.follow_ups.find({"lead_id": lid, "deleted_at": {"$exists": False}}).to_list(2000):
+        items.append({"kind": "followup", "id": str(f["_id"]), "at": f.get("contact_at") or f.get("created_at"), "by_name": f.get("created_by_name") or f.get("assigned_to_name"), "contact_method": f.get("contact_method") or f.get("type"), "outcome": f.get("outcome"),
+                      "outcome_label": FU_OUTCOMES.get(f.get("outcome") or "", f.get("outcome") or ""), "notes": f.get("conversation"), "next_action": f.get("next_action"), "stage": f.get("stage"), "previous_stage": f.get("previous_stage"), "new_stage": f.get("new_stage"),
+                      "next_follow_up": f"{f.get('next_follow_up_date') or ''} {f.get('next_follow_up_time') or ''}".strip(), "scheduled": f"{f.get('follow_up_date') or ''} {f.get('follow_up_time') or ''}".strip(), "status": f.get("status"), "assigned_to_name": f.get("assigned_to_name"), "qualifying": f.get("qualifying", False)})
+    for h in lead.get("journey_history") or []:
+        items.append({"kind": "stage", "at": h.get("at"), "by_name": h.get("by_name"), "previous_stage": h.get("from"), "new_stage": h.get("to"), "note": h.get("note")})
+    for r in lead.get("reassignment_history") or []:
+        items.append({"kind": "transfer", "at": r.get("at"), "by_name": r.get("by_name") or r.get("assigned_by_name") or ("System" if r.get("type") == "auto_transfer" else ""), "from_name": r.get("from_name"), "to_name": r.get("to_name"), "reason": r.get("reason") or r.get("note"), "auto": r.get("type") == "auto_transfer"})
+    for sv in await db.site_visits.find({"lead_id": lid}).to_list(500):
+        items.append({"kind": "site_visit", "id": str(sv["_id"]), "at": sv.get("updated_at") or sv.get("created_at"), "by_name": sv.get("created_by_name"), "visit_date": sv.get("visit_date"), "visit_time": sv.get("visit_time"), "status": sv.get("status"), "field_executive_name": sv.get("field_executive_name"),
+                      "properties": sv.get("properties") or ([{"title": sv.get("property_address")}] if sv.get("property_address") else []), "meeting_location": sv.get("meeting_location"), "notes": sv.get("notes"), "feedback": sv.get("feedback") or [], "history": sv.get("history") or [], "booked_property_id": sv.get("booked_property_id")})
+    if kind:
+        items = [i for i in items if i["kind"] == kind]
+    items.sort(key=lambda x: x.get("at") or "", reverse=True)
+    for i in items:
+        for k in ("previous_stage", "new_stage", "stage"):
+            if i.get(k):
+                i[k + "_label"] = JOURNEY_LABEL.get(i[k], "Lost / Not Interested" if i[k] == "lost" else i[k])
+    return {"items": items, "counts": {k: sum(1 for i in items if i["kind"] == k) for k in ("followup", "stage", "transfer", "site_visit")}}
+
+
+# ---------- automatic lead transfer (qualifying-contact timer) ----------
+AUTO_TRANSFER_DEFAULT = {"enabled": False, "minutes": 30, "target": "manager"}
+_auto_transfer_last_run = {"at": 0.0}
+
+
+class AutoTransferSettingsIn(BaseModel):
+    enabled: bool
+    minutes: Literal[15, 30, 60]
+    target: Literal["manager", "unassign"] = "manager"
+
+
+async def _auto_transfer_settings() -> dict:
+    doc = await db.settings.find_one({"_id": "lead_auto_transfer"}) or {}
+    return {**AUTO_TRANSFER_DEFAULT, **{k: doc[k] for k in AUTO_TRANSFER_DEFAULT if k in doc}}
+
+
+@api.get("/settings/lead-auto-transfer")
+async def auto_transfer_get(user: dict = Depends(require_role("super_admin", "admin"))):
+    s = await _auto_transfer_settings()
+    s["last_run_at"] = ((await db.settings.find_one({"_id": "lead_auto_transfer"})) or {}).get("last_run_at")
+    s["transfers_today"] = await db.lead_transfer_log.count_documents({"date_ist": _ist_now().date().isoformat()})
+    return s
+
+
+@api.put("/settings/lead-auto-transfer")
+async def auto_transfer_put(p: AutoTransferSettingsIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    cur = await db.settings.find_one({"_id": "lead_auto_transfer"}) or {}
+    upd = {**p.model_dump(), "updated_at": now_iso(), "updated_by": user.get("name", "")}
+    if p.enabled and not cur.get("enabled"):
+        upd["enabled_at"] = now_iso()          # only leads assigned after this moment are subject to the timer
+    await db.settings.update_one({"_id": "lead_auto_transfer"}, {"$set": upd}, upsert=True)
+    return await _auto_transfer_settings()
+
+
+async def _auto_transfer_sweep(force: bool = False) -> dict:
+    import time as _t
+    if not force and _t.time() - _auto_transfer_last_run["at"] < 55:
+        return {"skipped": True}
+    _auto_transfer_last_run["at"] = _t.time()
+    cfg = await _auto_transfer_settings()
+    if not cfg["enabled"]:
+        return {"enabled": False, "transferred": 0}
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=int(cfg["minutes"]))).isoformat()
+    enabled_at = ((await db.settings.find_one({"_id": "lead_auto_transfer"})) or {}).get("enabled_at") or now_iso()
+    q = {"deleted_at": {"$exists": False}, "assigned_to": {"$nin": [None, ""]}, "stage": {"$nin": ["booking", "sale_agreement", "loan_documentation", "loan_sanction", "loan_disbursement", "key_handover", "lost", "converted"]}}
+    moved = 0
+    async for lead in db.leads.find(q):
+        start = lead.get("assigned_at") or lead.get("created_at") or ""
+        if not start or start > cutoff or start < enabled_at:
+            continue
+        lq = lead.get("last_qualifying_contact_at") or ""
+        if lq and lq >= start:
+            continue
+        if (lead.get("auto_transfer_checked_for") or "") == f"{lead.get('assigned_to')}@{start}":
+            continue
+        owner = await db.users.find_one({"_id": _oid_or_none(lead["assigned_to"])}, {"name": 1, "reporting_manager_id": 1, "role": 1}) if _oid_or_none(lead["assigned_to"]) else None
+        if not owner or owner.get("role") in ("super_admin", "admin"):
+            await db.leads.update_one({"_id": lead["_id"]}, {"$set": {"auto_transfer_checked_for": f"{lead.get('assigned_to')}@{start}"}})
+            continue
+        mgr = await db.users.find_one({"_id": _oid_or_none(owner.get("reporting_manager_id") or "")}, {"name": 1}) if cfg["target"] == "manager" and owner.get("reporting_manager_id") else None
+        to_id, to_name = (str(mgr["_id"]), mgr.get("name", "")) if mgr else (None, "Unassigned (Admin pool)")
+        reason = f"No qualifying contact within {cfg['minutes']} minutes of assignment"
+        entry = {"type": "auto_transfer", "from": lead.get("assigned_to"), "from_name": lead.get("assigned_to_name") or owner.get("name", ""), "to": to_id, "to_name": to_name, "reason": reason, "at": now_iso(), "by": None, "by_name": "System (auto-transfer)"}
+        await db.leads.update_one({"_id": lead["_id"]}, {"$set": {"assigned_to": to_id, "assigned_to_name": to_name if to_id else "", "assigned_by": None, "assignment_type": "auto_transfer", "assigned_at": now_iso(), "auto_transfer_checked_for": None, "updated_at": now_iso()},
+                                                         "$push": {"reassignment_history": entry}})
+        await _log_timeline(str(lead["_id"]), "assigned", f"Auto-transferred: {entry['from_name']} → {to_name}", reason)
+        await db.lead_transfer_log.insert_one({**entry, "lead_id": str(lead["_id"]), "lead_name": lead.get("name", ""), "minutes": cfg["minutes"], "date_ist": _ist_now().date().isoformat()})
+        moved += 1
+    await db.settings.update_one({"_id": "lead_auto_transfer"}, {"$set": {"last_run_at": now_iso()}}, upsert=True)
+    return {"enabled": True, "transferred": moved, "minutes": cfg["minutes"]}
+
+
+@api.post("/leads/auto-transfer/run")
+async def auto_transfer_run(user: dict = Depends(require_role("super_admin", "admin"))):
+    return await _auto_transfer_sweep(force=True)
+
+
+@api.get("/leads/auto-transfer/log")
+async def auto_transfer_log(limit: int = 100, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager"))):
+    q = {} if user["role"] in ("super_admin", "admin") else {"$or": [{"to": user["id"]}, {"from": {"$in": list(await _subtree_ids(user["id"]))}}]}
+    docs = await db.lead_transfer_log.find(q).sort("at", -1).limit(max(1, min(limit, 500))).to_list(500)
+    return {"items": [doc_to_out(d) for d in docs]}
+
+
+@api.post("/cron/lead-auto-transfer")
+async def cron_lead_auto_transfer(request: Request):
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    import hmac
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:] if auth.startswith("Bearer ") else ""
+    if not token or not hmac.compare_digest(token, os.environ["WEBHOOK_CRON_SECRET"]):
+        raise HTTPException(401, "Unauthorized")
+    run_id = request.headers.get("X-Webhook-Id") or ""
+    if run_id:
+        dup = await db.cron_runs.find_one({"run_id": run_id})
+        if dup:
+            return {"ok": True, "duplicate": True}
+        await db.cron_runs.insert_one({"run_id": run_id, "job": "lead-auto-transfer", "at": now_iso()})
+    asyncio.create_task(_auto_transfer_sweep(force=True))
+    return {"ok": True, "queued": True}
 
 
 # ---------- Router registration (must be last, after all endpoints) ----------

@@ -4,8 +4,9 @@ import { api } from "@/lib/api";
 import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { MapPin, CheckCircle2, Trash2, CalendarClock, ExternalLink, Home } from "lucide-react";
+import { Trash2, ExternalLink, Home } from "lucide-react";
 import { toast } from "sonner";
+import { SiteVisitCard } from "@/components/sitevisits/SiteVisitCard";
 import { ExportImportBar } from "@/components/ExportImportBar";
 
 const SCOPES = ["scheduled", "completed", "cancelled", "all"];
@@ -29,7 +30,6 @@ export default function AdminSiteVisits() {
   };
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [scope]);
 
-  const doComplete = async (v) => { await api.patch(`/site-visits/${v.id}/complete`); toast.success("Marked completed"); load(); };
   const doDelete = async (v) => { if (!(await confirmDelete("Site Visits", "Delete visit?"))) return; await api.delete(`/site-visits/${v.id}`); load(); };
 
   return (
@@ -54,38 +54,10 @@ export default function AdminSiteVisits() {
             const lead = leadsById[v.lead_id];
             const status = v.status || "scheduled";
             return (
-              <div key={v.id} className={`rounded-xl border border-border bg-card p-4 ${status === "completed" ? "opacity-80" : ""}`} data-testid={`sv-card-${v.id}`}>
-                <div className="flex justify-between items-start gap-2">
-                  <div className="min-w-0">
-                    <div className="font-medium truncate">{v.property_address}</div>
-                    <div className="text-[11px] text-muted-foreground mt-1 flex items-center gap-2">
-                      <CalendarClock size={10} />{v.visit_date} {v.visit_time || ""}
-                    </div>
-                    {lead && (
-                      <Link to={`/admin/leads/${v.lead_id}`} className="text-xs text-brand hover:underline mt-2 inline-flex items-center gap-0.5">
-                        {lead.lead_code || lead.name} <ExternalLink size={10} />
-                      </Link>
-                    )}
-                    {v.notes && <p className="text-xs mt-2 line-clamp-2 text-muted-foreground">{v.notes}</p>}
-                  </div>
-                  <span className={`text-[10px] uppercase tracking-widest px-2 py-0.5 rounded border shrink-0 ${
-                    status === "completed" ? "bg-emerald-100 text-emerald-800 border-emerald-200" :
-                    status === "cancelled" ? "bg-red-100 text-red-700 border-red-200" :
-                    "bg-brand-50 text-brand border-brand/30"
-                  }`}>{status}</span>
-                </div>
-                <div className="flex items-center justify-between mt-3">
-                  {v.google_maps_url ? (
-                    <a href={v.google_maps_url} target="_blank" rel="noreferrer" className="text-xs text-brand hover:underline inline-flex items-center gap-1" data-testid={`sv-maps-${v.id}`}>
-                      <MapPin size={11} />Open in Maps
-                    </a>
-                  ) : <span />}
-                  <div className="flex gap-0.5">
-                    {status !== "completed" && <Button variant="ghost" size="sm" onClick={() => doComplete(v)} data-testid={`sv-complete-${v.id}`}><CheckCircle2 size={14} className="text-emerald-600" /></Button>}
-                    <Button data-perm="delete" variant="ghost" size="sm" onClick={() => doDelete(v)}><Trash2 size={13} className="text-destructive" /></Button>
-                  </div>
-                </div>
-              </div>
+              <SiteVisitCard key={v.id} v={v} leadStage={lead?.stage} onChanged={load}>
+                {lead && <Link to={`/admin/leads/${v.lead_id}`} className="text-xs text-brand hover:underline inline-flex items-center gap-0.5 ml-2">{lead.lead_code || lead.name} <ExternalLink size={10} /></Link>}
+                <Button data-perm="delete" variant="ghost" size="sm" onClick={() => doDelete(v)}><Trash2 size={13} className="text-destructive" /></Button>
+              </SiteVisitCard>
             );
           })}
         </div>

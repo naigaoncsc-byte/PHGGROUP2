@@ -18,7 +18,7 @@ export const STAGE_COLOR = {
 };
 export const EMPTY_FU = {
   lead_id: "", stage: "follow_up", assigned_to: "", assigned_to_name: "", follow_up_date: "", follow_up_time: "", priority: "Medium", type: "Phone Call",
-  conversation: "", next_action: "", next_follow_up_date: "", next_follow_up_time: "", status: "pending", phone: "",
+  conversation: "", next_action: "", next_follow_up_date: "", next_follow_up_time: "", status: "pending", phone: "", contact_method: "", outcome: "", contact_at: "", site_visit_id: "",
 };
 export const fmtD = (iso) => (iso ? iso.slice(0, 10).split("-").reverse().join("-") : "—");
 export const fmtT = (hhmm) => { if (!hhmm) return ""; const [h, m] = hhmm.split(":").map(Number); return `${String(h % 12 || 12).padStart(2, "0")}:${String(m).padStart(2, "0")} ${h >= 12 ? "PM" : "AM"}`; };
