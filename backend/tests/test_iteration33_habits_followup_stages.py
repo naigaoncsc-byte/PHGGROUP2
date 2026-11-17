@@ -131,7 +131,7 @@ class TestHabits:
 class TestFollowupStages:
     def test_options(self, S):
         d = S["tc"].get(f"{API}/followup-options", timeout=30).json()
-        assert len(d["stages"]) == 12 and any(s["value"] == "lost" for s in d["stages"])
+        assert len(d["stages"]) == 11 and sum(s["value"] == "lost" for s in d["stages"]) == 1  # iteration34: single Lost stage
         assert len(d["contact_methods"]) == 4 and d["outcomes"] and "field_executives" in d and "can_create_property" in d
         ST["fe"] = d["field_executives"][0]["id"] if d["field_executives"] else ""
 

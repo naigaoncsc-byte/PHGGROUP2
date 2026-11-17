@@ -239,3 +239,19 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 - P2: Move voice agent (and later other blocks) out of server.py into modules — needs user approval (server.py ≈ 10.2k lines).
 - P2: Location Tracking date filter → shadcn calendar; chat preview first-name ambiguity.
 - P2: OpenAI Whisper/TTS option for noisy sites / consistent voice (user chose browser defaults).
+
+
+## 2026-06 — Global Delete Restriction & Role Permissions (DONE, iteration_31/32)
+- One central `delete_policy_middleware` (server.py end): every DELETE / delete-like POST (/trash/empty, /purge) under /api → allowed only for super_admin/admin (DELETE_ROLES hard rule) AND matrix delete=true; export (GET */export*, *.xlsx) and /leads/bulk-assign checked against matrix export/assign. Blocked + successful deletes logged to `deletion_log` (user, role, module, record snapshot/summary, IP, via app|voice_agent, IST date/time). GET /permissions/deletion-log(+/{id}), GET /permissions/me.
+- ACTIONS = view, create, edit, delete, assign, export; `_effective_matrix` layers stored matrix over defaults; Admin may edit matrix except super_admin/admin rows; delete never grantable to other roles (400). Page /admin/permissions "Role & Permission Management" + Deletion audit log dialog.
+- Frontend: lib/confirmDelete.js + components/perms/DeleteConfirmHost.jsx (single confirmation dialog, module + record name); all delete buttons tagged data-perm="delete" and hidden via `.no-delete` on admin-root for non-admins; Voice delete_lead blocked for non-admins.
+
+## 2026-06 — Habit Tracker + 15 permissions (DONE, iteration_33/34)
+- Collections `habits` (personal | company assigned_to[]), `habit_logs` (per habit/user/date, value/done, streaks). Endpoints /habits, /habits/{id}, /habits/{id}/log, /habits/history, /habits/logs/{id}, /habits/report (daily|weekly|monthly), /habits/report/export.xlsx, /habits/permissions (role matrix, _id "habits" in permissions), /habits/permissions/user/{uid} (override in users.habit_permissions_override), /habits/me-permissions. Delete perms hard-locked to admins. Voice module "habits" (list/log/create/report).
+- UI: /admin/habits (Today / History / Reports + Excel), Permissions page section "Habit Tracker permissions", Users page flame icon → per-employee override dialog.
+
+## 2026-06 — Follow-up stages, Site-visit property selection, Lead history, Auto-transfer (DONE, iteration_33/34)
+- FollowUpIn + contact_method, outcome, contact_at, site_visit payload, site_visit_id; stage list = JOURNEY_LABEL incl. lost ("Lost / Not Interested"). Saving updates lead stage + journey_history (prev/new/by/at), never ownership; qualifying outcomes (answered, interested, not_interested, callback_requested, meeting_done, replied) set lead.last_qualifying_contact_at. Stage site_visit requires visit (≥1 property) → linked site_visits doc with property snapshots, field executive, meeting location, history[], feedback[].
+- Endpoints: GET /followup-options, GET /property-search (properties + listings), PUT /site-visits/{sid} (in-place), POST /site-visits/{sid}/feedback, POST /site-visits/{sid}/book (→ Booked, never automatic), GET /leads/{lid}/activity (followup|stage|transfer|site_visit, filters).
+- Auto-transfer: settings _id lead_auto_transfer {enabled, minutes 15|30|60, target manager|unassign, enabled_at}; sweep (throttled on GET /leads, POST /leads/auto-transfer/run, cron POST /cron/lead-auto-transfer with WEBHOOK_CRON_SECRET; .emergent/crons.yml */15) moves leads assigned after enabled_at with no qualifying contact within window to users.reports_to (not admin) or Admin pool; no cascade; lead_transfer_log + reassignment_history type auto_transfer. Settings card in System Settings.
+- UI: FollowUpFormDialog (stage/contact/outcome/contact_at + Site Visit section + PropertyPicker), LeadDetail History tab (LeadActivity), SiteVisitCard (status, reschedule, feedback, book) in LeadDetail + Site Visits page.

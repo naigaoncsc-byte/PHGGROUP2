@@ -1,0 +1,36 @@
+{
+  "summary": "Retested the 4 fixes from iteration 33. All 4 are verified at both the API and the UI level. New suite test_iteration34_retest_autotransfer_fu_edit.py: 9/9 pass. iteration33 suite: 16/16 pass, after updating its stage-count assertion from 12 to 11. (1) Auto-transfer: a TEST_ lead owned by tc_a with assigned_at 20 min ago moved to 'TEST Manager A' (users.reports_to), with assignment_type auto_transfer (run1 transferred=1). After back-dating assigned_at to 40 min, run2 gave transferred=0, so there is no cascade, and the history has only one auto_transfer entry. (2) /followup-options returns 11 unique stages with a single 'lost' labelled 'Lost / Not Interested'. The UI fu-stage dropdown shows exactly one fu-stage-lost. (3) Feedback with rating '' → 200, null → 200, 5 → 200, 'abc' → 422. In the UI, sv-fb-save without a rating shows the toast 'Feedback saved'. (4) PUT /follow-ups/{fid} with outcome changed to answered sets lead.last_qualifying_contact_at. Changing the stage to site_visit with no visit and no payload → 400 'Site Visit details are required', and the lead and follow-up stay unchanged. With a payload → 200 and a new site_visits doc with follow_up_id == fid, and the follow-up's site_visit_id is linked. Editing a second follow-up to site_visit without a payload links the existing scheduled visit, and no duplicate is created. Regression: creating a contacted follow-up works, the activity endpoint works, and a manager deleting a lead → 403.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "_auto_transfer_sweep (server.py ~11076-11078)", "issue": "The mgr lookup uses projection {'name': 1}, so mgr.get('role') is always None. The guard 'if mgr role in (super_admin, admin): mgr=None' is dead code. If a user's reports_to is an admin, the lead goes to that admin instead of the Admin pool. Fix: projection {'name':1,'role':1}."},
+      {"endpoint": "PUT /api/follow-ups/{fid}", "issue": "upd = p.model_dump() always writes site_visit_id. An API client that edits a site_visit follow-up without sending site_visit_id clears the link (''). The UI always sends it (FollowUpFormDialog line 69), so this only affects API callers. Consider keeping d['site_visit_id'] when p.site_visit_id is empty."},
+      {"endpoint": "SiteVisitFeedbackIn.rating", "issue": "No range check: rating 99 or -1 is accepted. Add ge=1, le=5."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Follow-ups page (after login)", "issues": ["Two stacked modals ('Important notice' and 'Daily reminder') appear on every page load after login and block the page until dismissed. This is expected behaviour but noisy.", "Follow-ups of an older TEST_Stage Lead (LD-1068, not created by this run) still appear in tc_a's list"]},
+      {"screen": "FollowUpFormDialog", "issues": ["fu-contact-at still uses the native datetime-local picker, while Next follow-up date uses the shadcn DatePicker. This is inconsistent (carried over from iteration 33)."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration34_retest_autotransfer_fu_edit.py", "/app/backend/tests/test_iteration33_habits_followup_stages.py", "/app/test_reports/pytest/iteration34.xml"],
+  "action_items": [
+    "Optional: add 'role' to the mgr projection in _auto_transfer_sweep so the admin-target guard works",
+    "Optional: keep the existing site_visit_id on follow-up edits when the payload omits it",
+    "Optional: validate site-visit rating range 1-5"
+  ],
+  "critical_code_review_comments": [
+    "server.py is now about 11.1k lines. Move Follow-up, Site Visit and Auto-transfer into separate routers.",
+    "The auto-transfer sweep still scans every assigned lead in Python. Add an assigned_at range filter (enabled_at <= assigned_at <= cutoff) and an assignment_type != auto_transfer filter to the Mongo query."
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration34_retest_autotransfer_fu_edit.py", "/app/backend/tests/iter34_ui_seed.py", "/app/backend/tests/test_iteration33_habits_followup_stages.py (stage count 12→11)"],
+  "success_rate": {"backend": "100% (25/25 across the iter33 and iter34 suites)", "frontend": "100% (single Lost option; feedback saved without rating)"},
+  "seed_data_creation": "None kept. All TEST_ leads created by the pytest fixtures and the UI seed (LD-1101) were deleted and purged by id. Their follow-ups and site visits are gone too. Auto-transfer was reset to enabled:false, minutes:30, target:manager. New lead_transfer_log rows from the auto-transfer tests remain. A pre-existing lead, TEST_Stage Lead LD-1068 (id 6afb5ac00d7bf49615f57b4a, created 2026-11-16), was left untouched.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run: cd /app/backend && pytest tests/test_iteration34_retest_autotransfer_fu_edit.py tests/test_iteration33_habits_followup_stages.py -n 0. UI login is at /admin/login and needs geolocation granted. After login, dismiss the 'Got it' and 'Continue to CRM' modals before clicking anything. Lead detail is /admin/leads/{id}, and the Site Visits tab has sv-fb-{svid}-{pid} buttons. iter34_ui_seed.py creates a lead plus a site visit for tc_a and prints the ids; purge them afterwards.",
+  "rca of the issue": "All iteration 33 defects are fixed. The sweep now uses owner.reports_to and skips leads where assignment_type == 'auto_transfer'. STAGE_OPTIONS rewrites the JOURNEY_LABEL 'lost' label instead of appending a second entry. A field_validator coerces ''/None to None for rating. update_followup now calls _fu_prepare_site_visit when the stage changes to site_visit and passes outcome to _fu_sync_lead."
+}

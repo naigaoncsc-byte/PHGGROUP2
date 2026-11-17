@@ -5389,6 +5389,7 @@ async def update_followup(fid: str, p: FollowUpIn, user: dict = Depends(get_curr
             await _log_timeline(d["lead_id"], "site_visit", f"Site visit scheduled: {sv_doc['property_address']}", f"{sv_doc['visit_date']} {sv_doc.get('visit_time') or ''}", user=user)
     upd = p.model_dump()
     upd.pop("site_visit", None)
+    upd["site_visit_id"] = p.site_visit_id or d.get("site_visit_id") or ""
     upd["lead_id"] = d["lead_id"]
     if p.stage != d.get("stage") and lead:
         upd["previous_stage"], upd["new_stage"] = lead.get("stage"), p.stage
@@ -10908,7 +10909,12 @@ class SiteVisitFeedbackIn(BaseModel):
     @field_validator("rating", mode="before")
     @classmethod
     def _empty_rating(cls, v):
-        return None if v in ("", None) else int(v)
+        if v in ("", None):
+            return None
+        v = int(v)
+        if not 1 <= v <= 5:
+            raise ValueError("rating must be between 1 and 5")
+        return v
 
 
 class SiteVisitBookIn(BaseModel):
@@ -11073,7 +11079,7 @@ async def _auto_transfer_sweep(force: bool = False) -> dict:
         if not owner or owner.get("role") in ("super_admin", "admin") or lead.get("assignment_type") == "auto_transfer":
             await db.leads.update_one({"_id": lead["_id"]}, {"$set": {"auto_transfer_checked_for": f"{lead.get('assigned_to')}@{start}"}})
             continue
-        mgr = await db.users.find_one({"_id": _oid_or_none(owner.get("reports_to") or "")}, {"name": 1}) if cfg["target"] == "manager" and owner.get("reports_to") else None
+        mgr = await db.users.find_one({"_id": _oid_or_none(owner.get("reports_to") or "")}, {"name": 1, "role": 1}) if cfg["target"] == "manager" and owner.get("reports_to") else None
         if mgr and mgr.get("role") in ("super_admin", "admin"):
             mgr = None
         to_id, to_name = (str(mgr["_id"]), mgr.get("name", "")) if mgr else (None, "Unassigned (Admin pool)")
