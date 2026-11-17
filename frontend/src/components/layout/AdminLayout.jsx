@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
-import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, MessageSquare, MapPinned, PhoneCall, Mic, Flame, Bot, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home, Database, Target } from "lucide-react";
+import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, MessageSquare, MapPinned, PhoneCall, Mic, Flame, Bot, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home, Database, Target, Megaphone } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import NoticePopup from "@/components/NoticePopup";
@@ -54,6 +54,7 @@ export default function AdminLayout() {
   const nav = (() => {
     let items = [...baseNav];
     if (["super_admin", "admin", "senior_manager", "manager", "team_leader"].includes(user?.role)) {
+      items.splice(items.length - 1, 0, { to: "/admin/ads", label: "Meta Ads Agent", icon: Megaphone });
       items.splice(items.length - 1, 0, { to: "/admin/locations", label: "Location Tracking", icon: MapPinned });
       items.splice(items.length - 1, 0, { to: "/admin/comm-reports", label: "Call Reports", icon: PhoneCall });
     }

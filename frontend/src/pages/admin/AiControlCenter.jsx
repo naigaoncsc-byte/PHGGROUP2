@@ -9,7 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Bot, Activity, ShieldCheck, Sparkles, RefreshCw, AlertTriangle, CheckCircle2, Clock, Copy } from "lucide-react";
 
-const LINK = { chat: "/admin", voice: "/admin/voice-permissions", lead: "/admin/leads", followup: "/admin/follow-ups", site_visit: "/admin/site-visits", property_search: "/admin/properties", performance: "/admin/reports", mis: "/admin/reports", tasks_habits: "/admin/habits" };
+const LINK = { chat: "/admin", voice: "/admin/voice-permissions", lead: "/admin/leads", followup: "/admin/follow-ups", site_visit: "/admin/site-visits", property_search: "/admin/properties", performance: "/admin/reports", mis: "/admin/reports", tasks_habits: "/admin/habits", ads: "/admin/ads" };
 const fmt = (iso) => (iso ? new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
 const TABS = [["agents", "Agents", Bot], ["insights", "AI Insights", Sparkles], ["settings", "Automation & Settings", ShieldCheck], ["activity", "Activity History", Activity], ["health", "Integration Health", AlertTriangle]];
 

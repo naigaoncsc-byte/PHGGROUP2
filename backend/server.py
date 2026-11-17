@@ -21,6 +21,7 @@ from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Respons
 from fastapi.responses import StreamingResponse, JSONResponse
 import io
 import json
+import base64
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr, BeforeValidator, ConfigDict, field_validator
@@ -1048,7 +1049,10 @@ async def webhook_verify(provider: str, request: Request):
     mode = request.query_params.get("hub.mode")
     token = request.query_params.get("hub.verify_token")
     challenge = request.query_params.get("hub.challenge")
-    if mode == "subscribe" and challenge and (not WEBHOOK_TOKEN or token == WEBHOOK_TOKEN):
+    expected = (os.environ.get("META_VERIFY_TOKEN") or "").strip() or WEBHOOK_TOKEN
+    if provider == "meta-leads" and not (os.environ.get("META_VERIFY_TOKEN") or "").strip():
+        raise HTTPException(503, "META_VERIFY_TOKEN is not configured")
+    if mode == "subscribe" and challenge and (not expected or token == expected):
         return int(challenge) if challenge.isdigit() else challenge
     raise HTTPException(403, "Verification failed")
 
@@ -11156,6 +11160,7 @@ AI_AGENTS = [
     ("site_visit", "Site Visit Agent", "Visit scheduling with property selection", "site_visits"), ("property_search", "Property Search Agent", "Searches the existing property database", "properties"),
     ("performance", "Staff Performance Agent", "Data-backed performance summaries", "reports"), ("mis", "Office MIS Reporting Agent", "Daily / weekly / monthly narrative reports", "reports"),
     ("tasks_habits", "Task & Habit Assistant", "Tasks, habits and goals by voice", "tasks"), ("automation", "Automation Engine", "n8n webhook bridge (Stage 2)", None),
+    ("ads", "Instagram & Facebook Advertising Agent", "AI ad copy (EN/HI/MR), creatives, housing-compliant campaigns, lead-form leads", None),
 ]
 AI_AGENT_STAGE = {"calling": "Stage 4 — needs Retell key", "whatsapp": "Stage 3 — needs Meta Cloud API", "automation": "Stage 2 — needs n8n URL"}
 AI_DEFAULT_SETTINGS = {"agents": {k: (k not in AI_AGENT_STAGE) for k, *_ in AI_AGENTS}, "model": "gpt-6-sol", "monthly_spend_limit_usd": 50.0, "daily_request_limit": 500, "retention_days": 90,
@@ -11272,6 +11277,7 @@ async def ai_health(user: dict = Depends(require_role("super_admin", "admin"))):
         {"key": "retell", "name": "Retell AI calling", "configured": bool(env.get("RETELL_API_KEY")), "status": "pending", "note": AI_AGENT_STAGE["calling"]},
         {"key": "google_maps", "name": "Google Maps Platform", "configured": bool(env.get("GOOGLE_MAPS_API_KEY")), "status": "pending", "note": "Stage 5"},
         {"key": "n8n", "name": "n8n automation", "configured": bool(env.get("N8N_WEBHOOK_URL")), "status": "pending", "note": AI_AGENT_STAGE["automation"]},
+        {"key": "meta_ads", "name": "Meta Marketing API (Instagram & Facebook Ads)", "configured": bool(env.get("META_SYSTEM_USER_TOKEN")), "status": "ok" if ((await db.settings.find_one({"_id": "meta_ads"}) or {}).get("token") or {}).get("is_valid") else ("configured" if env.get("META_SYSTEM_USER_TOKEN") else "pending"), "note": "Module 16 — test mode until the Super Admin enables live publishing"},
         {"key": "cron", "name": "Platform cron (lead auto-transfer)", "configured": bool(env.get("WEBHOOK_CRON_SECRET")), "status": "ok" if await db.cron_runs.find_one({}) else "untested"},
         {"key": "mongodb", "name": "MongoDB", "configured": True, "status": "ok"}],
         "errors": [doc_to_out(e) for e in errors], "usage": await _ai_usage_today(), "auto_transfer": await _auto_transfer_settings(), "date_ist": day}
@@ -11430,6 +11436,1170 @@ async def ai_reports_list(kind: Optional[str] = None, limit: int = 30, user: dic
         q["kind"] = kind
     docs = await db.ai_reports.find(q).sort("at", -1).limit(max(1, min(limit, 100))).to_list(100)
     return {"items": [doc_to_out(d) for d in docs]}
+
+
+
+
+# ==========================================================================
+# MODULE 16 — INSTAGRAM & FACEBOOK AI ADVERTISING AGENT
+# Meta connection (System User token, server-side), AI ad copy (EN/HI/MR), creative workspace,
+# housing-compliant campaign builder, review → approval → publish workflow (version-bound approval),
+# verified leadgen webhooks → CRM leads, provider-reported performance, separate permissions, audit.
+# ==========================================================================
+import hashlib as _hashlib
+import hmac as _hmac
+
+ADS_ACTIONS = ["draft", "review", "publish_post", "activate_campaign", "change_budget", "view_performance", "manage_connection"]
+ADS_ACTION_LABEL = {"draft": "Create / edit advertising drafts", "review": "Review and approve", "publish_post": "Publish organic posts", "activate_campaign": "Activate / pause paid campaigns",
+                    "change_budget": "Change budgets", "view_performance": "View spending and performance", "manage_connection": "Manage Meta connections"}
+ADS_DEFAULTS = {r: {a: True for a in ADS_ACTIONS} for r in ("super_admin", "admin")}
+ADS_DEFAULTS.update({r: {a: (a in ("draft", "review", "view_performance")) for a in ADS_ACTIONS} for r in ("senior_manager", "manager")})
+ADS_DEFAULTS["team_leader"] = {a: (a in ("draft", "view_performance")) for a in ADS_ACTIONS}
+ADS_DEFAULTS.update({r: {a: False for a in ADS_ACTIONS} for r in ("sales_executive", "telecaller", "reception", "hr", "accountant", "legal", "document_executive", "customer")})
+
+META_API_VERSION = "v27.0"
+META_GRAPH_URL = "https://graph.facebook.com"
+META_REQUIRED_SCOPES = {"pages_show_list": "List Pages", "pages_read_engagement": "Read Page", "pages_manage_posts": "Publish Page posts", "pages_manage_ads": "Page ads / lead forms", "instagram_basic": "Instagram account",
+                        "instagram_content_publish": "Publish Instagram posts", "ads_management": "Create / manage ads", "ads_read": "Read ad insights", "leads_retrieval": "Retrieve lead-form leads", "business_management": "Business assets"}
+META_REVIEW_NOTES = ["Business Verification completed in Meta Business Settings", "App Review / Advanced Access granted for every permission above", "Page connected to the professional Instagram account",
+                     "System User assigned to the Page and Ad Account (tasks: CREATE_CONTENT, MANAGE / ADVERTISE)", "Leads Access Manager grants the CRM System User access to lead-form leads", "Webhook 'leadgen' subscription active on the Page"]
+ADS_OBJECTIVES = [("OUTCOME_LEADS", "Leads (lead form / WhatsApp)"), ("OUTCOME_TRAFFIC", "Website traffic"), ("OUTCOME_ENGAGEMENT", "Engagement (messages / post)"), ("OUTCOME_AWARENESS", "Awareness / reach")]
+ADS_PLACEMENTS = [("facebook_feed", "Facebook Feed"), ("facebook_stories", "Facebook Stories"), ("facebook_reels", "Facebook Reels"), ("facebook_marketplace", "Facebook Marketplace"), ("instagram_feed", "Instagram Feed"), ("instagram_stories", "Instagram Stories"), ("instagram_reels", "Instagram Reels"), ("instagram_explore", "Instagram Explore")]
+ADS_CTAS = ["LEARN_MORE", "SIGN_UP", "CONTACT_US", "WHATSAPP_MESSAGE", "GET_QUOTE", "BOOK_NOW", "APPLY_NOW"]
+ADS_LANGS = {"en": "English", "hi": "Hindi", "mr": "Marathi"}
+ADS_STATUSES = ["draft", "internal_review", "approved", "submitted", "in_review", "active", "rejected", "paused", "completed", "failed"]
+ADS_MATERIAL_FIELDS = ("copy", "assets", "selected_asset_ids", "audience", "destination", "budget", "schedule", "objective", "placements", "kind", "language", "property_id")
+ADS_RISKY_WORDS = ["guaranteed", "guarantee", "assured return", "% return", "roi", "discount", "cashback", "free gift", "lowest price", "best price in", "no risk", "double your"]
+ADS_IMG_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+ADS_VIDEO_TYPES = {"video/mp4": ".mp4", "video/quicktime": ".mov"}
+ADS_MAX_IMG = 8 * 1024 * 1024
+ADS_MAX_VIDEO = 60 * 1024 * 1024
+ADS_IMAGE_COST_USD = 0.04
+_ads_write_window: dict = {}
+
+
+def _ads_matrix(stored: Optional[dict]) -> dict:
+    out = {}
+    for r in ROLES:
+        base = dict(ADS_DEFAULTS.get(r, {a: False for a in ADS_ACTIONS}))
+        base.update({k: bool(v) for k, v in ((stored or {}).get(r) or {}).items() if k in ADS_ACTIONS})
+        out[r] = base
+    return out
+
+
+async def _ads_perms(user: dict) -> dict:
+    doc = await db.permissions.find_one({"_id": "ads"})
+    perms = dict(_ads_matrix((doc or {}).get("roles")).get(user["role"], {}))
+    u = await db.users.find_one({"_id": ObjectId(user["id"])}, {"ads_permissions_override": 1}) or {}
+    for k, v in (u.get("ads_permissions_override") or {}).items():
+        if k in ADS_ACTIONS:
+            perms[k] = bool(v)
+    return perms
+
+
+async def _ads_require(user: dict, *actions: str) -> dict:
+    perms = await _ads_perms(user)
+    if not any(perms.get(a) for a in actions):
+        await _ads_audit(user, "blocked", "permission", "", f"Missing permission: {' or '.join(ADS_ACTION_LABEL[a] for a in actions)}")
+        raise HTTPException(403, f"You need the '{ADS_ACTION_LABEL[actions[0]]}' advertising permission.")
+    return perms
+
+
+async def _ads_audit(user: Optional[dict], action: str, target_type: str, target_id: str, details: str = "", meta: Optional[dict] = None):
+    await db.ads_audit.insert_one({"user_id": (user or {}).get("id"), "user_name": (user or {}).get("name", "system"), "role": (user or {}).get("role", ""), "action": action, "target_type": target_type,
+                                   "target_id": str(target_id or ""), "details": details[:600], "meta": meta or {}, "at": now_iso(), "at_ist": _ist_now().strftime("%Y-%m-%d %H:%M:%S IST")})
+
+
+# ---------- Meta connection (token stays on the server) ----------
+def _meta_env() -> dict:
+    e = os.environ
+    return {"app_id": (e.get("META_APP_ID") or "").strip(), "app_secret": (e.get("META_APP_SECRET") or "").strip(), "token": (e.get("META_SYSTEM_USER_TOKEN") or "").strip(), "verify_token": (e.get("META_VERIFY_TOKEN") or "").strip()}
+
+
+async def _ads_conn() -> dict:
+    doc = await db.settings.find_one({"_id": "meta_ads"}) or {}
+    defaults = {"page_id": "", "page_name": "", "ig_user_id": "", "ig_username": "", "ad_account_id": "", "ad_account_name": "", "currency": "INR", "account_status": None, "test_mode": True, "live_publishing_enabled": False,
+                "token": {}, "page_tasks": [], "lead_rules": {"default_assignee_id": "", "auto_contact": False, "require_consent_for_auto_contact": True}, "last_checked_at": None, "last_error": None, "webhook_last_event_at": None}
+    return {**defaults, **{k: v for k, v in doc.items() if k in defaults}}
+
+
+def _meta_scopes(tok: dict) -> set:
+    s = set(tok.get("scopes") or [])
+    for g in tok.get("granular_scopes") or []:
+        if isinstance(g, dict) and g.get("scope"):
+            s.add(g["scope"])
+    return s
+
+
+def _ads_capabilities(conn: dict, env: dict) -> list:
+    tok = conn.get("token") or {}
+    scopes = _meta_scopes(tok)
+    valid = bool(tok.get("is_valid")) and bool(env["token"])
+    exp = tok.get("expires_at") or 0
+    expired = bool(exp) and exp < int(datetime.now(timezone.utc).timestamp())
+
+    def cap(key, name, needs: list, extra_ok=True, extra_reason=""):
+        missing = [s for s in needs if s not in scopes]
+        if not env["token"]:
+            return {"key": key, "name": name, "supported": False, "reason": "Meta System User token not configured"}
+        if not valid:
+            return {"key": key, "name": name, "supported": False, "reason": "Token invalid or not yet verified — run the connection check"}
+        if expired:
+            return {"key": key, "name": name, "supported": False, "reason": "Token expired — generate a new System User token"}
+        if missing:
+            return {"key": key, "name": name, "supported": False, "reason": f"Missing permission(s): {', '.join(missing)}"}
+        if not extra_ok:
+            return {"key": key, "name": name, "supported": False, "reason": extra_reason}
+        return {"key": key, "name": name, "supported": True, "reason": ""}
+    return [cap("page_post", "Facebook Page organic post", ["pages_manage_posts", "pages_read_engagement"], bool(conn.get("page_id")), "Facebook Page not selected"),
+            cap("ig_post", "Instagram organic post", ["instagram_basic", "instagram_content_publish"], bool(conn.get("ig_user_id")), "Instagram professional account not connected"),
+            cap("paid_ads", "Paid campaigns (housing category)", ["ads_management", "ads_read", "pages_manage_ads"], bool(conn.get("ad_account_id")), "Ad account not selected"),
+            cap("insights", "Ad performance insights", ["ads_read"], bool(conn.get("ad_account_id")), "Ad account not selected"),
+            cap("leads", "Lead-form lead retrieval", ["leads_retrieval", "pages_manage_ads"], bool(conn.get("page_id")), "Facebook Page not selected"),
+            {"key": "webhook", "name": "Leadgen webhook signature verification", "supported": bool(env["app_secret"]), "reason": "" if env["app_secret"] else "META_APP_SECRET not configured — signed webhooks cannot be verified"}]
+
+
+async def _meta_graph(method: str, path: str, *, params: Optional[dict] = None, data: Optional[dict] = None, user: Optional[dict] = None, token: Optional[str] = None, idem: str = "") -> dict:
+    env = _meta_env()
+    tok = token or env["token"]
+    if not tok:
+        raise HTTPException(503, "Meta is not connected: META_SYSTEM_USER_TOKEN is not configured.")
+    if method != "GET":
+        minute = _ist_now().strftime("%Y%m%d%H%M")
+        _ads_write_window.setdefault(minute, 0)
+        _ads_write_window[minute] += 1
+        for k in [k for k in _ads_write_window if k != minute]:
+            _ads_write_window.pop(k, None)
+        if _ads_write_window[minute] > 30:
+            raise HTTPException(429, "Too many Meta write requests this minute — please wait before retrying.")
+    url = f"{META_GRAPH_URL}/{META_API_VERSION}/{path.lstrip('/')}"
+    attempts = 2 if method == "GET" else 1
+    last = None
+    for i in range(attempts):
+        try:
+            async with httpx.AsyncClient(timeout=40) as c:
+                r = await c.request(method, url, params=params, data=data, headers={"Authorization": f"Bearer {tok}"})
+            try:
+                body = r.json()
+            except Exception:  # noqa: BLE001
+                body = {"raw": r.text[:300]}
+            if r.is_error or "error" in body:
+                e = body.get("error", {}) if isinstance(body, dict) else {}
+                code = e.get("code")
+                human = {190: "Access token invalid or expired — generate a new System User token", 10: "Permission denied by Meta — check App Review / asset assignment", 200: "Permission error — a required permission is missing",
+                         613: "Meta rate limit reached — wait and retry", 100: "Invalid parameter — Meta rejected the request"}.get(code, e.get("message", "Graph API error"))
+                await db.ads_integration_log.insert_one({"method": method, "path": path, "ok": False, "code": code, "subcode": e.get("error_subcode"), "message": str(e.get("message", ""))[:400], "human": human, "user_id": (user or {}).get("id"), "at": now_iso(), "idempotency_key": idem})
+                if code == 190:
+                    await db.settings.update_one({"_id": "meta_ads"}, {"$set": {"token.is_valid": False, "last_error": human}}, upsert=True)
+                if code == 613 and i + 1 < attempts:
+                    await asyncio.sleep(1.5 * (i + 1))
+                    continue
+                raise HTTPException(502, {"provider": "meta", "code": code, "message": human, "detail": str(e.get("message", ""))[:200]})
+            await db.ads_integration_log.insert_one({"method": method, "path": path, "ok": True, "user_id": (user or {}).get("id"), "at": now_iso(), "idempotency_key": idem})
+            return body
+        except httpx.HTTPError as ex:
+            last = ex
+            if i + 1 < attempts:
+                await asyncio.sleep(1.0)
+    await db.ads_integration_log.insert_one({"method": method, "path": path, "ok": False, "code": "network", "message": str(last)[:300], "user_id": (user or {}).get("id"), "at": now_iso()})
+    raise HTTPException(502, {"provider": "meta", "code": "network", "message": "Could not reach Meta Graph API"})
+
+
+class AdsConnIn(BaseModel):
+    page_id: Optional[str] = None
+    ig_user_id: Optional[str] = None
+    ad_account_id: Optional[str] = None
+    test_mode: Optional[bool] = None
+    live_publishing_enabled: Optional[bool] = None
+    lead_rules: Optional[dict] = None
+
+
+@api.get("/ads/connection")
+async def ads_connection_get(user: dict = Depends(get_current_user)):
+    perms = await _ads_perms(user)
+    if not any(perms.values()):
+        raise HTTPException(403, "No advertising permissions")
+    conn, env = await _ads_conn(), _meta_env()
+    tok = conn.get("token") or {}
+    scopes = _meta_scopes(tok)
+    exp = tok.get("expires_at") or 0
+    return {**conn, "config": {"app_id": bool(env["app_id"]), "app_secret": bool(env["app_secret"]), "system_user_token": bool(env["token"]), "verify_token": bool(env["verify_token"] or WEBHOOK_TOKEN), "api_version": META_API_VERSION},
+            "token_status": {"verified": bool(tok), "is_valid": bool(tok.get("is_valid")), "expires_at": exp or None, "never_expires": bool(tok) and not exp, "expired": bool(exp) and exp < int(datetime.now(timezone.utc).timestamp()),
+                             "data_access_expires_at": tok.get("data_access_expires_at"), "checked_at": conn.get("last_checked_at")},
+            "permissions": [{"scope": s, "label": l, "granted": s in scopes} for s, l in META_REQUIRED_SCOPES.items()], "review_requirements": META_REVIEW_NOTES, "capabilities": _ads_capabilities(conn, env),
+            "webhook_url": "/api/webhooks/meta", "my_permissions": perms, "live": bool(env["token"]) and not conn["test_mode"] and conn["live_publishing_enabled"]}
+
+
+@api.post("/ads/connection/check")
+async def ads_connection_check(user: dict = Depends(get_current_user)):
+    await _ads_require(user, "manage_connection")
+    env = _meta_env()
+    if not env["token"]:
+        raise HTTPException(503, "META_SYSTEM_USER_TOKEN is not configured. Add the Meta keys first.")
+    upd: dict = {"last_checked_at": now_iso(), "last_error": None}
+    try:
+        if env["app_id"] and env["app_secret"]:
+            dbg = await _meta_graph("GET", "debug_token", params={"input_token": env["token"], "access_token": f"{env['app_id']}|{env['app_secret']}", "fields": "app_id,is_valid,expires_at,data_access_expires_at,scopes,granular_scopes,type"}, user=user, token=f"{env['app_id']}|{env['app_secret']}")
+            d = dbg.get("data", {})
+            upd["token"] = {"is_valid": bool(d.get("is_valid")), "expires_at": d.get("expires_at"), "data_access_expires_at": d.get("data_access_expires_at"), "scopes": d.get("scopes") or [], "granular_scopes": d.get("granular_scopes") or [], "type": d.get("type")}
+        else:
+            perms = await _meta_graph("GET", "me/permissions", user=user)
+            upd["token"] = {"is_valid": True, "expires_at": 0, "scopes": [p["permission"] for p in perms.get("data", []) if p.get("status") == "granted"], "granular_scopes": [], "type": "unknown (add META_APP_ID + META_APP_SECRET for full token inspection)"}
+        conn = await _ads_conn()
+        try:
+            pages = await _meta_graph("GET", "me/accounts", params={"fields": "id,name,tasks,instagram_business_account{id,username}", "limit": 50}, user=user)
+            upd["available_pages"] = [{"id": p["id"], "name": p.get("name"), "tasks": p.get("tasks") or [], "ig": p.get("instagram_business_account")} for p in pages.get("data", [])]
+        except HTTPException as e:
+            upd["available_pages"] = []
+            upd["last_error"] = f"Pages: {e.detail.get('message') if isinstance(e.detail, dict) else e.detail}"
+        pid = conn.get("page_id")
+        if pid:
+            try:
+                pg = await _meta_graph("GET", pid, params={"fields": "id,name,instagram_business_account{id,username}"}, user=user)
+                upd.update({"page_name": pg.get("name", ""), "ig_user_id": (pg.get("instagram_business_account") or {}).get("id", conn.get("ig_user_id", "")), "ig_username": (pg.get("instagram_business_account") or {}).get("username", "")})
+            except HTTPException as e:
+                upd["last_error"] = f"Page: {e.detail.get('message') if isinstance(e.detail, dict) else e.detail}"
+        aid = conn.get("ad_account_id")
+        if aid:
+            try:
+                acc = await _meta_graph("GET", f"act_{aid}", params={"fields": "id,name,account_status,currency,timezone_name"}, user=user)
+                upd.update({"ad_account_name": acc.get("name", ""), "currency": acc.get("currency", "INR"), "account_status": acc.get("account_status"), "ad_account_timezone": acc.get("timezone_name")})
+            except HTTPException as e:
+                upd["last_error"] = f"Ad account: {e.detail.get('message') if isinstance(e.detail, dict) else e.detail}"
+    except HTTPException as e:
+        upd["last_error"] = e.detail.get("message") if isinstance(e.detail, dict) else str(e.detail)
+        upd["token"] = {"is_valid": False}
+    await db.settings.update_one({"_id": "meta_ads"}, {"$set": upd}, upsert=True)
+    await _ads_audit(user, "connection_check", "connection", "meta", upd.get("last_error") or "Token and assets verified")
+    return await ads_connection_get(user)
+
+
+@api.put("/ads/connection")
+async def ads_connection_put(p: AdsConnIn, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "manage_connection")
+    upd = {k: v for k, v in p.model_dump().items() if v is not None}
+    if ("live_publishing_enabled" in upd or ("test_mode" in upd and upd["test_mode"] is False)) and user["role"] != "super_admin":
+        raise HTTPException(403, "Only the Super Admin can switch off test mode or enable live publishing")
+    if upd.get("live_publishing_enabled"):
+        conn, env = await _ads_conn(), _meta_env()
+        caps = {c["key"]: c for c in _ads_capabilities(conn, env)}
+        if not (caps["page_post"]["supported"] or caps["paid_ads"]["supported"]):
+            raise HTTPException(400, "Live publishing cannot be enabled: run a successful connection check with a valid token and required permissions first.")
+    if "lead_rules" in upd:
+        cur = (await _ads_conn())["lead_rules"]
+        upd["lead_rules"] = {**cur, **{k: v for k, v in upd["lead_rules"].items() if k in cur}}
+    upd["updated_at"] = now_iso()
+    await db.settings.update_one({"_id": "meta_ads"}, {"$set": upd}, upsert=True)
+    await _ads_audit(user, "connection_update", "connection", "meta", json.dumps(upd, default=str)[:500])
+    return await ads_connection_get(user)
+
+
+# ---------- permissions management ----------
+class AdsPermsIn(BaseModel):
+    matrix: dict
+
+
+class AdsUserPermsIn(BaseModel):
+    override: dict
+
+
+@api.get("/ads/permissions")
+async def ads_permissions_get(user: dict = Depends(require_role("super_admin", "admin"))):
+    doc = await db.permissions.find_one({"_id": "ads"})
+    return {"actions": [{"key": a, "label": ADS_ACTION_LABEL[a]} for a in ADS_ACTIONS], "roles": ROLES, "matrix": _ads_matrix((doc or {}).get("roles")), "updated_at": (doc or {}).get("updated_at")}
+
+
+@api.put("/ads/permissions")
+async def ads_permissions_put(p: AdsPermsIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    current = _ads_matrix(((await db.permissions.find_one({"_id": "ads"})) or {}).get("roles"))
+    matrix = _ads_matrix({r: v for r, v in p.matrix.items() if r in ROLES})
+    if user["role"] != "super_admin":
+        for locked in ("super_admin", "admin"):
+            if matrix[locked] != current[locked]:
+                raise HTTPException(403, f"Only the Super Admin can change {locked.replace('_', ' ').title()} privileges")
+    await db.permission_history.insert_one({"admin_id": user["id"], "admin_name": user.get("name", ""), "section": "ads", "before": current, "after": matrix, "at": now_iso()})
+    await db.permissions.update_one({"_id": "ads"}, {"$set": {"roles": matrix, "updated_at": now_iso(), "updated_by": user["id"]}}, upsert=True)
+    return {"ok": True, "matrix": matrix}
+
+
+@api.get("/ads/permissions/user/{uid}")
+async def ads_user_perms_get(uid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    oid = _oid_or_none(uid)
+    u = await db.users.find_one({"_id": oid}) if oid else None
+    if not u:
+        raise HTTPException(404, "User not found")
+    return {"user": {"id": uid, "name": u.get("name"), "role": u.get("role")}, "actions": [{"key": a, "label": ADS_ACTION_LABEL[a]} for a in ADS_ACTIONS], "override": u.get("ads_permissions_override") or {}, "effective": await _ads_perms({"id": uid, "role": u.get("role", "")})}
+
+
+@api.put("/ads/permissions/user/{uid}")
+async def ads_user_perms_put(uid: str, p: AdsUserPermsIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    oid = _oid_or_none(uid)
+    u = await db.users.find_one({"_id": oid}) if oid else None
+    if not u:
+        raise HTTPException(404, "User not found")
+    if u.get("role") == "super_admin" and user["role"] != "super_admin":
+        raise HTTPException(403, "Only the Super Admin can change Super Admin privileges")
+    ov = {k: bool(v) for k, v in p.override.items() if k in ADS_ACTIONS}
+    await db.users.update_one({"_id": oid}, {"$set": {"ads_permissions_override": ov}})
+    await db.permission_history.insert_one({"admin_id": user["id"], "admin_name": user.get("name", ""), "section": "ads_user", "employee_id": uid, "employee_name": u.get("name", ""), "after": ov, "at": now_iso()})
+    return {"ok": True, "effective": await _ads_perms({"id": uid, "role": u.get("role", "")})}
+
+
+@api.get("/ads/me-permissions")
+async def ads_me_perms(user: dict = Depends(get_current_user)):
+    return {"permissions": await _ads_perms(user), "labels": ADS_ACTION_LABEL}
+
+
+# ---------- reference data & property facts ----------
+@api.get("/ads/meta-info")
+async def ads_meta_info(user: dict = Depends(get_current_user)):
+    conn = await _ads_conn()
+    return {"objectives": [{"key": k, "label": l} for k, l in ADS_OBJECTIVES], "placements": [{"key": k, "label": l} for k, l in ADS_PLACEMENTS], "ctas": ADS_CTAS, "languages": ADS_LANGS, "statuses": ADS_STATUSES,
+            "destinations": [{"key": "lead_form", "label": "Instant lead form"}, {"key": "whatsapp", "label": "WhatsApp"}, {"key": "website", "label": "Website"}], "currency": conn["currency"],
+            "housing_rules": ["Special Ad Category: HOUSING is always applied", "Age is fixed to 18–65+ and gender targeting is disabled", "Location targeting by city/region only (no pincode, no exclusion radius)",
+                              "No detailed targeting on religion, caste, family status, disability, nationality or other protected traits", "Lookalike / Special Ad Audiences only when Meta permits them for housing"]}
+
+
+def _ads_property_facts(src: str, d: dict) -> dict:
+    """Verified CRM facts only — the AI may use nothing beyond this."""
+    if src == "listing":
+        return {"source": "listing", "id": str(d["_id"]), "code": d.get("listing_code"), "title": d.get("title"), "property_type": d.get("property_type"), "purpose": d.get("purpose"), "project_name": d.get("project_name"), "builder_name": d.get("builder_name"),
+                "location": d.get("location"), "city": d.get("city"), "address": d.get("address"), "carpet_area_sqft": d.get("carpet_area"), "configuration": d.get("configuration"), "floor": d.get("floor"), "furnishing": d.get("furnishing"), "parking": d.get("parking"),
+                "possession_status": d.get("possession_status"), "price": d.get("price"), "maintenance_charges": d.get("maintenance_charges"), "rera_number": d.get("rera_number") or "", "amenities": d.get("amenities") or [], "description": (d.get("description") or "")[:600],
+                "photos": (d.get("photos") or [])[:10], "video_link": d.get("video_link") or "", "status": d.get("status"), "availability": "available" if d.get("status") == "published" else d.get("status")}
+    return {"source": "property", "id": str(d["_id"]), "code": d.get("property_code"), "title": d.get("title"), "property_type": d.get("property_type"), "purpose": d.get("listing_type"), "location": d.get("address"), "city": d.get("city"), "address": d.get("address"),
+            "carpet_area_sqft": d.get("area_sqft"), "configuration": f"{d.get('bedrooms')} BHK" if d.get("bedrooms") else "", "price": d.get("price"), "rera_number": "", "amenities": d.get("amenities") or [], "nearby": d.get("nearby") or [],
+            "description": (d.get("description") or "")[:600], "photos": (d.get("images") or [])[:10], "video_link": (d.get("videos") or [""])[0] if d.get("videos") else "", "status": d.get("status"), "availability": d.get("status")}
+
+
+async def _ads_load_property(src: str, pid: str) -> dict:
+    oid = _oid_or_none(pid)
+    if not oid:
+        raise HTTPException(404, "Property not found")
+    d = await (db.listings if src == "listing" else db.properties).find_one({"_id": oid})
+    if not d or d.get("deleted_at"):
+        raise HTTPException(404, "Property not found")
+    return _ads_property_facts(src, d)
+
+
+@api.get("/ads/properties")
+async def ads_properties(q: Optional[str] = None, limit: int = 30, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "draft", "review")
+    rx = {"$regex": re.escape(q), "$options": "i"} if q else None
+    lq: dict = {"status": {"$in": ["published", "draft", "unpublished"]}, "deleted_at": {"$exists": False}}
+    pq: dict = {"status": {"$in": ["available", "pending"]}, "deleted_at": {"$exists": False}}
+    if rx:
+        lq["$or"] = [{"title": rx}, {"project_name": rx}, {"location": rx}, {"city": rx}, {"listing_code": rx}]
+        pq["$or"] = [{"title": rx}, {"address": rx}, {"city": rx}, {"property_code": rx}]
+    ls = await db.listings.find(lq).sort("created_at", -1).limit(limit).to_list(limit)
+    ps = await db.properties.find(pq).sort("created_at", -1).limit(limit).to_list(limit)
+    return {"items": [_ads_property_facts("listing", d) for d in ls] + [_ads_property_facts("property", d) for d in ps]}
+
+
+# ---------- drafts / creative workspace ----------
+class AdDraftIn(BaseModel):
+    property_source: Literal["listing", "property"]
+    property_id: str
+    kind: Literal["organic_post", "paid_campaign"] = "paid_campaign"
+    name: Optional[str] = None
+
+
+class AdDraftPatch(BaseModel):
+    name: Optional[str] = None
+    kind: Optional[Literal["organic_post", "paid_campaign"]] = None
+    language: Optional[Literal["en", "hi", "mr"]] = None
+    ad_copy: Optional[dict] = None
+    selected_asset_ids: Optional[List[str]] = None
+    objective: Optional[str] = None
+    placements: Optional[List[str]] = None
+    destination: Optional[dict] = None
+    budget: Optional[dict] = None
+    schedule: Optional[dict] = None
+    audience: Optional[dict] = None
+    notes: Optional[str] = None
+
+
+def _ad_oid(aid: str) -> ObjectId:
+    o = _oid_or_none(aid)
+    if not o:
+        raise HTTPException(404, "Advertisement not found")
+    return o
+
+
+async def _ad_load(aid: str) -> dict:
+    d = await db.ad_campaigns.find_one({"_id": _ad_oid(aid)})
+    if not d:
+        raise HTTPException(404, "Advertisement not found")
+    return d
+
+
+def _ad_out(d: dict) -> dict:
+    o = doc_to_out(dict(d))
+    appr = o.get("approval") or {}
+    o["approval_valid"] = bool(appr) and appr.get("version") == o.get("version")
+    o["compliance_warnings"] = _ads_compliance(o)
+    return o
+
+
+def _ads_compliance(o: dict) -> list:
+    warns = []
+    text = json.dumps(o.get("copy") or {}, ensure_ascii=False).lower()
+    for w in ADS_RISKY_WORDS:
+        if w in text:
+            warns.append(f"Copy contains '{w}' — remove unverified claims, discounts or return promises.")
+    facts = o.get("property_snapshot") or {}
+    if "rera" in text and not facts.get("rera_number"):
+        warns.append("Copy mentions RERA but the CRM record has no RERA number.")
+    if o.get("kind") == "paid_campaign":
+        aud = o.get("audience") or {}
+        if aud.get("age_min") not in (None, 18) or aud.get("age_max") not in (None, 65) or aud.get("genders"):
+            warns.append("Housing ads cannot target by age or gender — reset to 18–65+, all genders.")
+        if aud.get("pincodes") or aud.get("excluded_locations"):
+            warns.append("Housing ads cannot target or exclude pincodes.")
+        b = o.get("budget") or {}
+        if not b.get("amount") or float(b.get("amount") or 0) <= 0:
+            warns.append("Budget is not set.")
+        if b.get("type") == "lifetime" and not (o.get("schedule") or {}).get("end"):
+            warns.append("Lifetime budget requires an end date.")
+        if not (o.get("destination") or {}).get("type"):
+            warns.append("Destination (lead form / WhatsApp / website) not set.")
+    if not o.get("selected_asset_ids"):
+        warns.append("No creative asset selected.")
+    for a in o.get("assets") or []:
+        if a.get("id") in (o.get("selected_asset_ids") or []) and a.get("is_ai_generated") and not a.get("labelled"):
+            warns.append(f"AI-generated visual '{a.get('label')}' must be labelled as illustrative, not the actual property.")
+    return warns
+
+
+def _ads_norm_audience(a: dict) -> dict:
+    cities = [str(c).strip() for c in (a.get("cities") or []) if str(c).strip()][:20]
+    return {"countries": ["IN"], "cities": cities, "regions": [str(r).strip() for r in (a.get("regions") or []) if str(r).strip()][:10], "age_min": 18, "age_max": 65, "genders": [], "pincodes": [], "excluded_locations": [],
+            "languages": [l for l in (a.get("languages") or []) if l in ("en", "hi", "mr")], "interests_note": "Detailed targeting is limited by Meta for housing ads; only non-protected interests such as 'real estate' are allowed.", "special_ad_categories": ["HOUSING"]}
+
+
+def _ads_norm_budget(b: dict, currency: str) -> dict:
+    t = b.get("type") if b.get("type") in ("daily", "lifetime") else "daily"
+    try:
+        amt = round(float(b.get("amount") or 0), 2)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Budget amount must be a number")
+    if amt < 0:
+        raise HTTPException(400, "Budget cannot be negative")
+    if amt and ((t == "daily" and amt < 100) if currency == "INR" else (t == "daily" and amt < 1)):
+        raise HTTPException(400, f"Minimum daily budget is {'₹100' if currency == 'INR' else '1'} in {currency}")
+    return {"type": t, "amount": amt, "currency": currency, "amount_minor": int(round(amt * 100))}
+
+
+def _ads_norm_schedule(s: dict) -> dict:
+    start, end = s.get("start") or "", s.get("end") or ""
+    for v in (start, end):
+        if v:
+            try:
+                datetime.fromisoformat(v)
+            except ValueError:
+                raise HTTPException(400, "Dates must be ISO (YYYY-MM-DDTHH:MM) in Asia/Kolkata")
+    if start and end and end <= start:
+        raise HTTPException(400, "End must be after start")
+    return {"start": start, "end": end, "timezone": "Asia/Kolkata"}
+
+
+@api.get("/ads/drafts")
+async def ads_drafts_list(status: Optional[str] = None, kind: Optional[str] = None, limit: int = 100, user: dict = Depends(get_current_user)):
+    perms = await _ads_perms(user)
+    if not any(perms.values()):
+        raise HTTPException(403, "No advertising permissions")
+    q: dict = {}
+    if status:
+        q["status"] = status
+    if kind:
+        q["kind"] = kind
+    if not (perms.get("review") or perms.get("view_performance") or perms.get("activate_campaign") or perms.get("publish_post")):
+        q["created_by"] = user["id"]
+    docs = await db.ad_campaigns.find(q).sort("updated_at", -1).limit(max(1, min(limit, 300))).to_list(300)
+    return {"items": [_ad_out(d) for d in docs], "counts": {s: await db.ad_campaigns.count_documents({**q, "status": s}) for s in ADS_STATUSES}}
+
+
+@api.post("/ads/drafts")
+async def ads_draft_create(p: AdDraftIn, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "draft")
+    facts = await _ads_load_property(p.property_source, p.property_id)
+    conn = await _ads_conn()
+    now = now_iso()
+    doc = {"name": p.name or f"{facts.get('title')} — {'post' if p.kind == 'organic_post' else 'campaign'} {_ist_now().strftime('%d %b')}", "kind": p.kind, "property_source": p.property_source, "property_id": p.property_id, "property_snapshot": facts,
+           "language": "en", "copy": {}, "assets": [], "selected_asset_ids": [], "objective": "OUTCOME_LEADS", "placements": ["facebook_feed", "instagram_feed"], "destination": {"type": "lead_form", "form_id": "", "whatsapp_number": "", "url": "", "lead_form_questions": []},
+           "budget": {"type": "daily", "amount": 0, "currency": conn["currency"], "amount_minor": 0}, "schedule": {"start": "", "end": "", "timezone": "Asia/Kolkata"}, "audience": _ads_norm_audience({"cities": [facts.get("city")] if facts.get("city") else []}),
+           "status": "draft", "version": 1, "approval": None, "meta": {}, "insights": None, "notes": "", "history": [{"at": now, "by": user.get("name", ""), "action": "created", "details": f"From {p.property_source} {facts.get('code') or facts.get('id')}"}],
+           "created_by": user["id"], "created_by_name": user.get("name", ""), "created_at": now, "updated_at": now}
+    res = await db.ad_campaigns.insert_one(doc)
+    await _ads_audit(user, "draft_create", "ad", res.inserted_id, doc["name"])
+    return _ad_out(await _ad_load(str(res.inserted_id)))
+
+
+@api.get("/ads/drafts/{aid}")
+async def ads_draft_get(aid: str, user: dict = Depends(get_current_user)):
+    perms = await _ads_perms(user)
+    d = await _ad_load(aid)
+    if not any(perms.values()) or (not (perms.get("review") or perms.get("view_performance") or perms.get("activate_campaign") or perms.get("publish_post")) and d.get("created_by") != user["id"]):
+        raise HTTPException(403, "Forbidden")
+    return _ad_out(d)
+
+
+async def _ad_apply_change(aid: str, user: dict, upd: dict, action: str, details: str = "", material: bool = True) -> dict:
+    d = await _ad_load(aid)
+    if d["status"] in ("submitted", "in_review", "active", "completed") and material and action != "budget_change":
+        raise HTTPException(409, f"This advertisement is {d['status'].replace('_', ' ')} at Meta. Pause it or create a new version before editing.")
+    sets = {**upd, "updated_at": now_iso()}
+    hist = {"at": now_iso(), "by": user.get("name", ""), "action": action, "details": details}
+    if material:
+        sets["version"] = int(d.get("version", 1)) + 1
+        if d.get("approval"):
+            hist["details"] = (details + " · previous approval invalidated").strip(" ·")
+            sets["approval"] = None
+        if d["status"] in ("approved", "rejected", "internal_review") and action != "budget_change":
+            sets["status"] = "draft"
+    await db.ad_campaigns.update_one({"_id": d["_id"]}, {"$set": sets, "$push": {"history": hist}})
+    await _ads_audit(user, action, "ad", aid, details)
+    return _ad_out(await _ad_load(aid))
+
+
+@api.put("/ads/drafts/{aid}")
+async def ads_draft_update(aid: str, p: AdDraftPatch, user: dict = Depends(get_current_user)):
+    perms = await _ads_require(user, "draft", "change_budget")
+    d = await _ad_load(aid)
+    body = {k: v for k, v in p.model_dump().items() if v is not None}
+    if "ad_copy" in body:
+        body["copy"] = {**(d.get("copy") or {}), **body.pop("ad_copy")}
+    if "budget" in body and body["budget"] != d.get("budget"):
+        if not perms.get("change_budget") and not (perms.get("draft") and d["status"] in ("draft", "internal_review", "rejected") and not d.get("meta", {}).get("campaign_id")):
+            raise HTTPException(403, "You need the 'Change budgets' permission to change the budget of this advertisement.")
+    elif not perms.get("draft"):
+        raise HTTPException(403, "You need the 'Create / edit advertising drafts' permission.")
+    conn = await _ads_conn()
+    if "budget" in body:
+        body["budget"] = _ads_norm_budget(body["budget"], conn["currency"])
+    if "schedule" in body:
+        body["schedule"] = _ads_norm_schedule(body["schedule"])
+    if "audience" in body:
+        body["audience"] = _ads_norm_audience(body["audience"])
+    if "objective" in body and body["objective"] not in dict(ADS_OBJECTIVES):
+        raise HTTPException(400, "Unsupported objective")
+    if "placements" in body:
+        body["placements"] = [x for x in body["placements"] if x in dict(ADS_PLACEMENTS)]
+        if not body["placements"]:
+            raise HTTPException(400, "Select at least one placement")
+    if "destination" in body:
+        dest = body["destination"]
+        if dest.get("type") not in ("lead_form", "whatsapp", "website"):
+            raise HTTPException(400, "Destination must be lead_form, whatsapp or website")
+        if dest["type"] == "website" and not re.match(r"^https?://", dest.get("url") or ""):
+            raise HTTPException(400, "Website destination needs a valid https:// URL")
+        if dest["type"] == "whatsapp":
+            dest["whatsapp_number"] = _normalize_mobile(dest.get("whatsapp_number") or "", True)
+        body["destination"] = {**d.get("destination", {}), **dest}
+    if "selected_asset_ids" in body:
+        ids = {a["id"] for a in d.get("assets") or [] if a.get("status", "ready") == "ready"}
+        body["selected_asset_ids"] = [x for x in body["selected_asset_ids"] if x in ids]
+    material = any(k in body for k in ADS_MATERIAL_FIELDS)
+    if d.get("meta", {}).get("campaign_id") and "budget" in body and set(body) - {"budget"} == set():
+        return await _ad_apply_change(aid, user, {"pending_budget": body["budget"]}, "budget_change", f"Budget change requested: {body['budget']['type']} {body['budget']['currency']} {body['budget']['amount']} (needs approval)", True)
+    return await _ad_apply_change(aid, user, body, "edited", ", ".join(body.keys()), material)
+
+
+@api.delete("/ads/drafts/{aid}")
+async def ads_draft_delete(aid: str, user: dict = Depends(get_current_user)):
+    if user["role"] not in DELETE_ROLES:
+        raise HTTPException(403, DELETE_DENIED_MSG)
+    d = await _ad_load(aid)
+    if d["status"] in ("submitted", "in_review", "active"):
+        raise HTTPException(409, "Pause / complete the advertisement at Meta before deleting it from the CRM")
+    await db.ad_campaigns.delete_one({"_id": d["_id"]})
+    await _ads_audit(user, "deleted", "ad", aid, d.get("name", ""))
+    return {"ok": True}
+
+
+# ---------- AI copy & creative ----------
+class AdCopyIn(BaseModel):
+    languages: List[Literal["en", "hi", "mr"]] = ["en", "hi", "mr"]
+    tone: Optional[str] = "professional, trustworthy"
+    focus: Optional[str] = ""
+
+
+@api.post("/ads/drafts/{aid}/generate-copy")
+async def ads_generate_copy(aid: str, p: AdCopyIn, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "draft")
+    d = await _ad_load(aid)
+    facts = await _ads_load_property(d["property_source"], d["property_id"])
+    site = await _get_site_content()
+    business = {"name": "Property Hub Group", "rera": COMPANY_INFO.get("rera", ""), "address": COMPANY_INFO.get("address", ""), "phone": site.get("contact_phone") or COMPANY_INFO.get("phone", ""), "whatsapp": site.get("whatsapp_number") or site.get("contact_phone") or ""}
+    system = ("You are the Instagram & Facebook Advertising Agent for Property Hub Group, a RERA-registered real-estate brokerage in Maharashtra, India. Write advertising content using ONLY the verified property facts and business details given. "
+              "HARD RULES: never invent amenities, discounts, offers, returns/ROI, appreciation promises, guaranteed outcomes, RERA numbers, possession dates, prices or any property claim not present in the facts. If a fact is missing, leave it out (do not guess). "
+              "Comply with Meta housing-ad policy: no language that suggests a preference or exclusion based on religion, caste, family status, disability, nationality or other protected traits. Mention the agency RERA number only if given. Prices in Indian format (₹ lakh / crore). "
+              "For each requested language produce natural, fluent copy in that language (Hindi in Devanagari, Marathi in Devanagari). "
+              "Return JSON: {languages: {<lang>: {headline (<=40 chars), primary_text (<=125 words), description (<=30 words), cta (one of " + ", ".join(ADS_CTAS) + "), facebook_caption, instagram_caption (with up to 8 relevant hashtags)}}, "
+              "image_brief: {concept, composition, text_overlay, mandatory_label: 'Illustrative image — not the actual property' when no real photo exists}, reel_script: {duration_sec, hook, voiceover_en, voiceover_hi, on_screen_text:[...]}, "
+              "storyboard: [{scene, visual, text, duration_sec}] (4-6 scenes), lead_form_questions: [{question, type}] (4-6, no sensitive personal questions), whatsapp_draft: {en, hi, mr}, compliance_notes: [..]}")
+    prompt = json.dumps({"languages": p.languages, "tone": p.tone, "focus": p.focus, "property": facts, "business": business, "destination": d.get("destination", {}).get("type"), "objective": d.get("objective")}, ensure_ascii=False, default=str)
+    out = await _ai_complete("ads", system, prompt, user, meta={"ad_id": aid, "languages": p.languages})
+    langs = out.get("languages") or {}
+    copy_ = {**(d.get("copy") or {}), "languages": {**((d.get("copy") or {}).get("languages") or {}), **{k: v for k, v in langs.items() if k in ADS_LANGS}}, "image_brief": out.get("image_brief"), "reel_script": out.get("reel_script"), "storyboard": out.get("storyboard") or [],
+             "lead_form_questions": out.get("lead_form_questions") or [], "whatsapp_draft": out.get("whatsapp_draft"), "compliance_notes": out.get("compliance_notes") or [], "generated_at": now_iso(), "generated_by": user.get("name", "")}
+    return await _ad_apply_change(aid, user, {"copy": copy_, "property_snapshot": facts, "destination": {**d.get("destination", {}), "lead_form_questions": d.get("destination", {}).get("lead_form_questions") or out.get("lead_form_questions") or []}},
+                                  "ai_copy", f"AI copy generated ({', '.join(p.languages)})", True)
+
+
+class AdImageIn(BaseModel):
+    prompt: Optional[str] = None
+    size: Literal["1024x1024", "1024x1536", "1536x1024"] = "1024x1024"
+
+
+ADS_IMAGE_MODEL = "gemini-2.5-flash-image"
+
+
+async def _ads_image_job(aid: str, asset_id: str, prompt: str, user: dict, base_url: str):
+    try:
+        chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"ads-img-{asset_id}", system_message="You generate photorealistic-quality marketing illustrations. Output an image only.").with_model("gemini", ADS_IMAGE_MODEL).with_params(modalities=["image", "text"])
+        _text, images = await asyncio.wait_for(chat.send_message_multimodal_response(UserMessage(text=prompt)), timeout=150)
+        if not images:
+            raise RuntimeError("Provider returned no image")
+        data = base64.b64decode(images[0]["data"])
+        ctype = images[0].get("mime_type") or "image/png"
+        ext = ".jpg" if "jpeg" in ctype else ".png"
+        result = await run_in_threadpool(_put_object, f"{_STORAGE_APP}/ads/{asset_id}{ext}", data, ctype)
+        await db.listing_media.insert_one({"token": asset_id, "storage_path": result["path"], "content_type": ctype, "size": len(data), "uploaded_by": user["id"], "created_at": now_iso(), "kind": "ad_ai_image"})
+        await db.ai_usage_log.insert_one({"agent": "ads", "user_id": user["id"], "user_name": user.get("name", ""), "model": ADS_IMAGE_MODEL, "tokens_est": 0, "cost_usd": ADS_IMAGE_COST_USD, "ok": True, "error": "", "meta": {"ad_id": aid, "kind": "image"}, "at": now_iso(), "date_ist": _ist_now().date().isoformat()})
+        await db.ad_campaigns.update_one({"_id": ObjectId(aid), "assets.id": asset_id}, {"$set": {"assets.$.status": "ready", "assets.$.url": f"{base_url}/api/listings/media/{asset_id}", "assets.$.size": len(data), "assets.$.content_type": ctype, "assets.$.completed_at": now_iso()}, "$push": {"history": {"at": now_iso(), "by": user.get("name", ""), "action": "ai_image_ready", "details": f"AI image generated (${ADS_IMAGE_COST_USD})"}}})
+    except Exception as e:  # noqa: BLE001
+        err = str(e)[:300]
+        await db.ai_usage_log.insert_one({"agent": "ads", "user_id": user["id"], "user_name": user.get("name", ""), "model": ADS_IMAGE_MODEL, "tokens_est": 0, "cost_usd": 0, "ok": False, "error": err, "meta": {"ad_id": aid, "kind": "image"}, "at": now_iso(), "date_ist": _ist_now().date().isoformat()})
+        await db.ad_campaigns.update_one({"_id": ObjectId(aid), "assets.id": asset_id}, {"$set": {"assets.$.status": "failed", "assets.$.error": err, "assets.$.cost_usd": 0}, "$push": {"history": {"at": now_iso(), "by": user.get("name", ""), "action": "ai_image_failed", "details": err}}})
+
+
+@api.post("/ads/drafts/{aid}/generate-image")
+async def ads_generate_image(aid: str, p: AdImageIn, request: Request, user: dict = Depends(get_current_user)):
+    """Starts an asynchronous AI image job; the asset appears with status 'generating' and flips to ready/failed."""
+    await _ads_require(user, "draft")
+    d = await _ad_load(aid)
+    if not os.environ.get("EMERGENT_LLM_KEY"):
+        raise HTTPException(503, "No image-generation provider is configured.")
+    await _ai_guard("ads", user)
+    if any(a.get("status") == "generating" for a in d.get("assets") or []):
+        raise HTTPException(409, "An AI image is already being generated for this advertisement")
+    brief = (d.get("copy") or {}).get("image_brief") or {}
+    facts = d.get("property_snapshot") or {}
+    prompt = p.prompt or f"Premium real-estate marketing illustration for a {facts.get('configuration') or ''} {facts.get('property_type') or 'property'} in {facts.get('location') or facts.get('city') or 'Maharashtra, India'}. {brief.get('concept') or ''} {brief.get('composition') or ''} Clean, aspirational, Indian urban context, no text, no logos, no readable signage, no people's faces."
+    asset_id = _uuid.uuid4().hex
+    asset = {"id": asset_id, "type": "ai_image", "url": "", "status": "generating", "label": "AI-generated illustrative image — not the actual property", "is_ai_generated": True, "is_actual_property_photo": False, "labelled": True,
+             "prompt": prompt[:900], "cost_usd": ADS_IMAGE_COST_USD, "provider": f"Google {ADS_IMAGE_MODEL} (Nano Banana)", "created_at": now_iso(), "created_by": user.get("name", "")}
+    out = await _ad_apply_change(aid, user, {"assets": [*(d.get("assets") or []), asset]}, "ai_image_requested", "AI image generation started", True)
+    asyncio.create_task(_ads_image_job(aid, asset_id, prompt[:900], user, _public_base_url(request)))
+    return out
+
+
+@api.post("/ads/drafts/{aid}/assets")
+async def ads_asset_upload(aid: str, request: Request, file: UploadFile = File(...), asset_type: str = Form("photo"), label: str = Form(""), is_actual_property_photo: bool = Form(True), user: dict = Depends(get_current_user)):
+    await _ads_require(user, "draft")
+    d = await _ad_load(aid)
+    ctype = (file.content_type or "").lower()
+    if asset_type not in ("photo", "logo", "video"):
+        raise HTTPException(400, "asset_type must be photo, logo or video")
+    types = ADS_VIDEO_TYPES if asset_type == "video" else ADS_IMG_TYPES
+    if ctype not in types:
+        raise HTTPException(400, "Only JPG/PNG/WEBP images or MP4/MOV videos are allowed")
+    data = await file.read()
+    if len(data) > (ADS_MAX_VIDEO if asset_type == "video" else ADS_MAX_IMG):
+        raise HTTPException(400, "File too large (images ≤ 8 MB, videos ≤ 60 MB)")
+    token = _uuid.uuid4().hex
+    result = await run_in_threadpool(_put_object, f"{_STORAGE_APP}/ads/{token}{types[ctype]}", data, ctype)
+    await db.listing_media.insert_one({"token": token, "storage_path": result["path"], "content_type": ctype, "size": len(data), "uploaded_by": user["id"], "created_at": now_iso(), "kind": f"ad_{asset_type}"})
+    asset = {"id": token, "type": asset_type, "url": f"{_public_base_url(request)}/api/listings/media/{token}", "label": label or file.filename or asset_type, "is_ai_generated": False, "is_actual_property_photo": bool(is_actual_property_photo) and asset_type == "photo",
+             "labelled": True, "size": len(data), "content_type": ctype, "created_at": now_iso(), "created_by": user.get("name", "")}
+    return await _ad_apply_change(aid, user, {"assets": [*(d.get("assets") or []), asset]}, "asset_upload", f"{asset_type} uploaded: {asset['label']}", True)
+
+
+@api.post("/ads/drafts/{aid}/assets/from-property")
+async def ads_asset_from_property(aid: str, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "draft")
+    d = await _ad_load(aid)
+    have = {a.get("source_url") for a in d.get("assets") or []}
+    new = [{"id": _uuid.uuid4().hex, "type": "photo", "url": u, "source_url": u, "label": f"Property photo {i + 1} (CRM record)", "is_ai_generated": False, "is_actual_property_photo": True, "labelled": True, "created_at": now_iso(), "created_by": user.get("name", "")}
+           for i, u in enumerate((d.get("property_snapshot") or {}).get("photos") or []) if u and u not in have]
+    if not new:
+        raise HTTPException(400, "No new property photos to import")
+    return await _ad_apply_change(aid, user, {"assets": [*(d.get("assets") or []), *new]}, "asset_import", f"{len(new)} CRM property photo(s) imported", True)
+
+
+@api.delete("/ads/drafts/{aid}/assets/{asset_id}")
+async def ads_asset_remove(aid: str, asset_id: str, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "draft")
+    d = await _ad_load(aid)
+    assets = [a for a in d.get("assets") or [] if a.get("id") != asset_id]
+    if len(assets) == len(d.get("assets") or []):
+        raise HTTPException(404, "Asset not found")
+    return await _ad_apply_change(aid, user, {"assets": assets, "selected_asset_ids": [x for x in d.get("selected_asset_ids") or [] if x != asset_id]}, "asset_remove", asset_id, True)
+
+
+# ---------- review & publish workflow ----------
+class AdReviewIn(BaseModel):
+    comment: Optional[str] = ""
+
+
+def _ad_review_packet(d: dict, conn: dict) -> dict:
+    """Exactly what the approver sees — approval is bound to this version."""
+    lang = d.get("language") or "en"
+    cp = ((d.get("copy") or {}).get("languages") or {}).get(lang) or {}
+    assets = [a for a in d.get("assets") or [] if a.get("id") in (d.get("selected_asset_ids") or [])]
+    b = d.get("budget") or {}
+    sch = d.get("schedule") or {}
+    days = None
+    if sch.get("start") and sch.get("end"):
+        try:
+            days = max(1, (datetime.fromisoformat(sch["end"]) - datetime.fromisoformat(sch["start"])).days or 1)
+        except ValueError:
+            days = None
+    est_total = (b.get("amount", 0) * days) if (b.get("type") == "daily" and days) else b.get("amount", 0) if b.get("type") == "lifetime" else None
+    return {"version": d.get("version"), "kind": d.get("kind"), "name": d.get("name"), "language": lang, "copy": cp, "all_languages": list(((d.get("copy") or {}).get("languages") or {}).keys()), "assets": assets, "property": d.get("property_snapshot"),
+            "identity": {"page_id": conn.get("page_id"), "page_name": conn.get("page_name"), "instagram": conn.get("ig_username") or conn.get("ig_user_id"), "ad_account_id": conn.get("ad_account_id"), "ad_account_name": conn.get("ad_account_name"), "currency": conn.get("currency")},
+            "audience": d.get("audience"), "placements": d.get("placements"), "objective": d.get("objective"), "destination": d.get("destination"), "budget": b, "pending_budget": d.get("pending_budget"), "schedule": sch, "duration_days": days,
+            "estimated_max_spend": est_total, "spending_note": "Daily budgets may be exceeded by up to 25% on individual days; Meta charges actual delivery up to the budget cap." if d.get("kind") == "paid_campaign" else "Organic post — no ad spend.",
+            "mode": "LIVE" if (not conn.get("test_mode") and conn.get("live_publishing_enabled")) else "TEST (no publishing)", "compliance_warnings": _ads_compliance(doc_to_out(dict(d)))}
+
+
+@api.get("/ads/drafts/{aid}/review-packet")
+async def ads_review_packet(aid: str, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "draft", "review", "publish_post", "activate_campaign")
+    return _ad_review_packet(await _ad_load(aid), await _ads_conn())
+
+
+@api.post("/ads/drafts/{aid}/submit-review")
+async def ads_submit_review(aid: str, p: AdReviewIn, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "draft")
+    d = await _ad_load(aid)
+    if d["status"] not in ("draft", "rejected", "paused"):
+        raise HTTPException(409, f"Cannot submit for review from status '{d['status']}'")
+    warns = _ads_compliance(doc_to_out(dict(d)))
+    hard = [w for w in warns if "Budget is not set" in w or "No creative asset" in w or "Destination" in w or "Lifetime budget" in w] if d["kind"] == "paid_campaign" else [w for w in warns if "No creative asset" in w]
+    lang = d.get("language") or "en"
+    if not (((d.get("copy") or {}).get("languages") or {}).get(lang) or {}).get("primary_text"):
+        hard.append(f"No {ADS_LANGS[lang]} copy — generate or write the copy first.")
+    if hard:
+        raise HTTPException(400, {"message": "Fix before review", "issues": hard})
+    await db.ad_campaigns.update_one({"_id": d["_id"]}, {"$set": {"status": "internal_review", "updated_at": now_iso()}, "$push": {"history": {"at": now_iso(), "by": user.get("name", ""), "action": "submitted_for_review", "details": p.comment or ""}}})
+    await _ads_audit(user, "submit_review", "ad", aid, f"v{d.get('version')}")
+    return _ad_out(await _ad_load(aid))
+
+
+@api.post("/ads/drafts/{aid}/approve")
+async def ads_approve(aid: str, p: AdReviewIn, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "review")
+    d = await _ad_load(aid)
+    if d["status"] not in ("internal_review", "paused", "active") and not d.get("pending_budget"):
+        raise HTTPException(409, "Only advertisements in internal review (or with a pending budget change) can be approved")
+    if d.get("pending_budget") and not (await _ads_perms(user)).get("change_budget"):
+        raise HTTPException(403, "Approving a budget change needs the 'Change budgets' permission")
+    conn = await _ads_conn()
+    packet = _ad_review_packet(d, conn)
+    approval = {"version": d.get("version"), "by": user["id"], "by_name": user.get("name", ""), "at": now_iso(), "comment": p.comment or "", "packet_hash": _hashlib.sha256(json.dumps(packet, sort_keys=True, default=str).encode()).hexdigest()[:16], "mode": packet["mode"]}
+    sets = {"approval": approval, "updated_at": now_iso()}
+    if d["status"] == "internal_review":
+        sets["status"] = "approved"
+    await db.ad_campaigns.update_one({"_id": d["_id"]}, {"$set": sets, "$push": {"history": {"at": now_iso(), "by": user.get("name", ""), "action": "approved", "details": f"v{d.get('version')} · {p.comment or ''}"}}})
+    await _ads_audit(user, "approve", "ad", aid, f"v{d.get('version')} hash {approval['packet_hash']}")
+    return _ad_out(await _ad_load(aid))
+
+
+@api.post("/ads/drafts/{aid}/reject")
+async def ads_reject(aid: str, p: AdReviewIn, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "review")
+    d = await _ad_load(aid)
+    if d["status"] not in ("internal_review", "approved"):
+        raise HTTPException(409, "Only advertisements awaiting or holding internal approval can be rejected")
+    await db.ad_campaigns.update_one({"_id": d["_id"]}, {"$set": {"status": "draft", "approval": None, "review_feedback": p.comment or "", "updated_at": now_iso()}, "$push": {"history": {"at": now_iso(), "by": user.get("name", ""), "action": "rejected_internal", "details": p.comment or ""}}})
+    await _ads_audit(user, "reject_internal", "ad", aid, p.comment or "")
+    return _ad_out(await _ad_load(aid))
+
+
+def _ads_publish_payloads(d: dict, conn: dict) -> dict:
+    lang = d.get("language") or "en"
+    cp = ((d.get("copy") or {}).get("languages") or {}).get(lang) or {}
+    assets = [a for a in d.get("assets") or [] if a.get("id") in (d.get("selected_asset_ids") or [])]
+    img = next((a for a in assets if a["type"] in ("photo", "ai_image", "logo")), None)
+    dest = d.get("destination") or {}
+    link = dest.get("url") if dest.get("type") == "website" else (f"https://wa.me/91{dest.get('whatsapp_number')}" if dest.get("type") == "whatsapp" else (os.environ.get("FRONTEND_URL") or "https://propertyhubgroup.in"))
+    if d["kind"] == "organic_post":
+        return {"page_photo": {"path": f"{conn.get('page_id')}/photos", "data": {"url": (img or {}).get("url"), "caption": cp.get("facebook_caption") or cp.get("primary_text", ""), "published": "true"}},
+                "ig_media": {"path": f"{conn.get('ig_user_id')}/media", "data": {"image_url": (img or {}).get("url"), "caption": cp.get("instagram_caption") or cp.get("primary_text", "")}}}
+    b = d.get("pending_budget") or d.get("budget") or {}
+    sch = d.get("schedule") or {}
+    aud = d.get("audience") or {}
+    targeting = {"geo_locations": {"countries": ["IN"], **({"cities": [{"name": c, "country": "IN"} for c in aud.get("cities") or []]} if aud.get("cities") else {})}, "age_min": 18, "age_max": 65}
+    pos = {"facebook_positions": [p.replace("facebook_", "") for p in d.get("placements") or [] if p.startswith("facebook_")], "instagram_positions": [p.replace("instagram_", "") for p in d.get("placements") or [] if p.startswith("instagram_")]}
+    targeting["publisher_platforms"] = [x for x in ("facebook", "instagram") if pos[f"{x}_positions"]]
+    targeting.update({k: v for k, v in pos.items() if v})
+    adset = {"name": f"{d['name']} — ad set", "billing_event": "IMPRESSIONS", "optimization_goal": "LEAD_GENERATION" if d.get("objective") == "OUTCOME_LEADS" else "LINK_CLICKS", "targeting": json.dumps(targeting), "status": "PAUSED", "promoted_object": json.dumps({"page_id": conn.get("page_id")})}
+    if b.get("type") == "daily":
+        adset["daily_budget"] = str(b.get("amount_minor", 0))
+    else:
+        adset["lifetime_budget"] = str(b.get("amount_minor", 0))
+    if sch.get("start"):
+        adset["start_time"] = datetime.fromisoformat(sch["start"]).replace(tzinfo=IST).isoformat()
+    if sch.get("end"):
+        adset["end_time"] = datetime.fromisoformat(sch["end"]).replace(tzinfo=IST).isoformat()
+    if dest.get("type") == "whatsapp":
+        adset["destination_type"] = "WHATSAPP"
+    elif dest.get("type") == "website":
+        adset["destination_type"] = "WEBSITE"
+    else:
+        adset["destination_type"] = "ON_AD"
+    story = {"page_id": conn.get("page_id"), "link_data": {"link": link, "message": cp.get("primary_text", ""), "name": cp.get("headline", ""), "description": cp.get("description", ""), "call_to_action": {"type": cp.get("cta") or "LEARN_MORE", "value": ({"lead_gen_form_id": dest.get("form_id")} if dest.get("type") == "lead_form" and dest.get("form_id") else {"link": link})}}}
+    if img:
+        story["link_data"]["picture"] = img.get("url")
+    if conn.get("ig_user_id"):
+        story["instagram_actor_id"] = conn["ig_user_id"]
+    return {"campaign": {"path": f"act_{conn.get('ad_account_id')}/campaigns", "data": {"name": d["name"], "objective": d.get("objective") or "OUTCOME_LEADS", "special_ad_categories": json.dumps(["HOUSING"]), "special_ad_category_country": json.dumps(["IN"]), "status": "PAUSED"}},
+            "adset": {"path": f"act_{conn.get('ad_account_id')}/adsets", "data": adset}, "creative": {"path": f"act_{conn.get('ad_account_id')}/adcreatives", "data": {"name": f"{d['name']} — creative", "object_story_spec": json.dumps(story)}},
+            "ad": {"path": f"act_{conn.get('ad_account_id')}/ads", "data": {"name": f"{d['name']} — ad", "status": "PAUSED"}}}
+
+
+class AdPublishIn(BaseModel):
+    confirm: bool = False
+    idempotency_key: str
+
+
+@api.post("/ads/drafts/{aid}/publish")
+async def ads_publish(aid: str, p: AdPublishIn, user: dict = Depends(get_current_user)):
+    d = await _ad_load(aid)
+    perms = await _ads_require(user, "publish_post" if d["kind"] == "organic_post" else "activate_campaign")
+    if d["kind"] == "organic_post" and not perms.get("publish_post"):
+        raise HTTPException(403, "You need the 'Publish organic posts' permission")
+    if d["kind"] == "paid_campaign" and not perms.get("activate_campaign"):
+        raise HTTPException(403, "You need the 'Activate / pause paid campaigns' permission")
+    if not p.confirm:
+        raise HTTPException(400, "Explicit confirmation is required to publish")
+    appr = d.get("approval") or {}
+    if not appr or appr.get("version") != d.get("version"):
+        raise HTTPException(409, "No valid approval for the current version. Changes after approval require a new review and approval.")
+    if d["status"] not in ("approved", "paused", "active") or (d["status"] in ("paused", "active") and not d.get("pending_budget")):
+        raise HTTPException(409, f"Cannot publish from status '{d['status']}'")
+    prior = await db.ads_idempotency.find_one({"key": p.idempotency_key})
+    if prior:
+        return {**_ad_out(await _ad_load(aid)), "idempotent_replay": True, "result": prior.get("result")}
+    conn, env = await _ads_conn(), _meta_env()
+    payloads = _ads_publish_payloads(d, conn)
+    live = bool(env["token"]) and not conn["test_mode"] and conn["live_publishing_enabled"]
+    if not live:
+        result = {"mode": "test", "published": False, "message": "Test mode — nothing was sent to Meta. This is the exact request that would be sent once live publishing is enabled by the Super Admin.", "would_send": {k: {"path": v["path"], "data": {kk: (vv if kk != "targeting" and kk != "object_story_spec" else json.loads(vv)) for kk, vv in v["data"].items()}} for k, v in payloads.items()}}
+        await db.ads_idempotency.insert_one({"key": p.idempotency_key, "ad_id": aid, "result": {"mode": "test"}, "at": now_iso()})
+        await db.ad_campaigns.update_one({"_id": d["_id"]}, {"$set": {"last_dry_run": {"at": now_iso(), "by": user.get("name", ""), "version": d.get("version")}, "updated_at": now_iso()}, "$push": {"history": {"at": now_iso(), "by": user.get("name", ""), "action": "dry_run", "details": "Test mode — publish simulated, nothing sent to Meta"}}})
+        await _ads_audit(user, "publish_dry_run", "ad", aid, f"v{d.get('version')}")
+        return {**_ad_out(await _ad_load(aid)), "result": result}
+    caps = {c["key"]: c for c in _ads_capabilities(conn, env)}
+    need = "page_post" if d["kind"] == "organic_post" else "paid_ads"
+    if not caps[need]["supported"]:
+        raise HTTPException(409, f"Meta capability unavailable: {caps[need]['reason']}")
+    await db.ads_idempotency.insert_one({"key": p.idempotency_key, "ad_id": aid, "result": {"pending": True}, "at": now_iso()})
+    try:
+        if d["kind"] == "organic_post":
+            res: dict = {"mode": "live", "published": True}
+            page_tok = env["token"]
+            pg = await _meta_graph("GET", conn["page_id"], params={"fields": "access_token"}, user=user)
+            page_tok = pg.get("access_token") or page_tok
+            post = await _meta_graph("POST", payloads["page_photo"]["path"], data=payloads["page_photo"]["data"], user=user, token=page_tok, idem=p.idempotency_key)
+            res["facebook_post_id"] = post.get("post_id") or post.get("id")
+            if conn.get("ig_user_id") and caps["ig_post"]["supported"] and any(x.startswith("instagram") for x in d.get("placements") or []):
+                cont = await _meta_graph("POST", payloads["ig_media"]["path"], data=payloads["ig_media"]["data"], user=user, idem=p.idempotency_key)
+                pub = await _meta_graph("POST", f"{conn['ig_user_id']}/media_publish", data={"creation_id": cont["id"]}, user=user, idem=p.idempotency_key)
+                res["instagram_media_id"] = pub.get("id")
+            sets = {"status": "active", "meta": {**d.get("meta", {}), **res, "published_at": now_iso()}, "updated_at": now_iso()}
+        else:
+            meta = dict(d.get("meta") or {})
+            if meta.get("campaign_id") and d.get("pending_budget"):
+                b = d["pending_budget"]
+                await _meta_graph("POST", meta["adset_id"], data={("daily_budget" if b["type"] == "daily" else "lifetime_budget"): str(b["amount_minor"])}, user=user, idem=p.idempotency_key)
+                res = {"mode": "live", "budget_applied": b}
+                sets = {"budget": b, "pending_budget": None, "meta": meta, "updated_at": now_iso()}
+            else:
+                camp = await _meta_graph("POST", payloads["campaign"]["path"], data=payloads["campaign"]["data"], user=user, idem=p.idempotency_key)
+                meta["campaign_id"] = camp["id"]
+                adset = await _meta_graph("POST", payloads["adset"]["path"], data={**payloads["adset"]["data"], "campaign_id": camp["id"]}, user=user, idem=p.idempotency_key)
+                meta["adset_id"] = adset["id"]
+                cr = await _meta_graph("POST", payloads["creative"]["path"], data=payloads["creative"]["data"], user=user, idem=p.idempotency_key)
+                meta["creative_id"] = cr["id"]
+                ad = await _meta_graph("POST", payloads["ad"]["path"], data={**payloads["ad"]["data"], "adset_id": adset["id"], "creative": json.dumps({"creative_id": cr["id"]})}, user=user, idem=p.idempotency_key)
+                meta["ad_id"] = ad["id"]
+                await _meta_graph("POST", camp["id"], data={"status": "ACTIVE"}, user=user, idem=p.idempotency_key)
+                await _meta_graph("POST", adset["id"], data={"status": "ACTIVE"}, user=user, idem=p.idempotency_key)
+                await _meta_graph("POST", ad["id"], data={"status": "ACTIVE"}, user=user, idem=p.idempotency_key)
+                res = {"mode": "live", **meta}
+                sets = {"status": "in_review", "meta": {**meta, "submitted_at": now_iso()}, "updated_at": now_iso()}
+        await db.ad_campaigns.update_one({"_id": d["_id"]}, {"$set": sets, "$push": {"history": {"at": now_iso(), "by": user.get("name", ""), "action": "published", "details": json.dumps(res, default=str)[:300]}}})
+        await db.ads_idempotency.update_one({"key": p.idempotency_key}, {"$set": {"result": res}})
+        await _ads_audit(user, "publish", "ad", aid, json.dumps(res, default=str)[:400])
+        return {**_ad_out(await _ad_load(aid)), "result": res}
+    except HTTPException as e:
+        msg = e.detail.get("message") if isinstance(e.detail, dict) else str(e.detail)
+        await db.ad_campaigns.update_one({"_id": d["_id"]}, {"$set": {"status": "failed", "last_error": msg, "updated_at": now_iso()}, "$push": {"history": {"at": now_iso(), "by": user.get("name", ""), "action": "publish_failed", "details": msg}}})
+        await db.ads_idempotency.delete_one({"key": p.idempotency_key})
+        await _ads_audit(user, "publish_failed", "ad", aid, msg)
+        raise
+
+
+class AdStateIn(BaseModel):
+    action: Literal["pause", "resume", "complete"]
+    idempotency_key: str
+
+
+@api.post("/ads/drafts/{aid}/state")
+async def ads_state(aid: str, p: AdStateIn, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "activate_campaign")
+    d = await _ad_load(aid)
+    if d["kind"] != "paid_campaign" or not d.get("meta", {}).get("campaign_id"):
+        raise HTTPException(409, "Only live paid campaigns can be paused or resumed")
+    if await db.ads_idempotency.find_one({"key": p.idempotency_key}):
+        return {**_ad_out(d), "idempotent_replay": True}
+    target = {"pause": ("PAUSED", "paused"), "resume": ("ACTIVE", "active"), "complete": ("PAUSED", "completed")}[p.action]
+    if p.action == "resume" and not _ad_out(d)["approval_valid"]:
+        raise HTTPException(409, "Resume requires a valid approval for the current version")
+    await _meta_graph("POST", d["meta"]["campaign_id"], data={"status": target[0]}, user=user, idem=p.idempotency_key)
+    await db.ads_idempotency.insert_one({"key": p.idempotency_key, "ad_id": aid, "result": {"action": p.action}, "at": now_iso()})
+    await db.ad_campaigns.update_one({"_id": d["_id"]}, {"$set": {"status": target[1], "updated_at": now_iso()}, "$push": {"history": {"at": now_iso(), "by": user.get("name", ""), "action": p.action, "details": ""}}})
+    await _ads_audit(user, p.action, "ad", aid, "")
+    return _ad_out(await _ad_load(aid))
+
+
+# ---------- performance (provider-reported) + CRM-linked outcomes ----------
+def _ads_parse_insights(row: dict) -> dict:
+    leads = 0
+    for a in row.get("actions") or []:
+        if a.get("action_type") in ("lead", "onsite_conversion.lead_grouped", "leadgen_grouped", "onsite_web_lead"):
+            leads += int(float(a.get("value") or 0))
+    spend = float(row.get("spend") or 0)
+    return {"spend": spend, "impressions": int(row.get("impressions") or 0), "reach": int(row.get("reach") or 0), "clicks": int(row.get("clicks") or 0), "leads": leads, "cost_per_lead": round(spend / leads, 2) if leads else None, "date_start": row.get("date_start"), "date_stop": row.get("date_stop")}
+
+
+@api.post("/ads/drafts/{aid}/sync")
+async def ads_sync(aid: str, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "view_performance", "activate_campaign")
+    d = await _ad_load(aid)
+    conn, env = await _ads_conn(), _meta_env()
+    meta = d.get("meta") or {}
+    if not meta.get("campaign_id") and not meta.get("facebook_post_id"):
+        raise HTTPException(409, "Not published to Meta yet — no provider data to sync")
+    if not env["token"]:
+        raise HTTPException(503, "Meta token not configured")
+    sets: dict = {"synced_at": now_iso()}
+    if meta.get("campaign_id"):
+        st = await _meta_graph("GET", meta["campaign_id"], params={"fields": "status,effective_status,issues_info"}, user=user)
+        ad = await _meta_graph("GET", meta["ad_id"], params={"fields": "effective_status,ad_review_feedback,issues_info"}, user=user) if meta.get("ad_id") else {}
+        eff = (ad.get("effective_status") or st.get("effective_status") or "").upper()
+        mapped = {"ACTIVE": "active", "PAUSED": "paused", "CAMPAIGN_PAUSED": "paused", "ADSET_PAUSED": "paused", "PENDING_REVIEW": "in_review", "IN_PROCESS": "in_review", "DISAPPROVED": "rejected", "WITH_ISSUES": "rejected", "ARCHIVED": "completed", "DELETED": "completed", "COMPLETED": "completed"}.get(eff)
+        if mapped:
+            sets["status"] = mapped
+        sets["meta"] = {**meta, "effective_status": eff, "review_feedback": ad.get("ad_review_feedback"), "issues": ad.get("issues_info") or st.get("issues_info")}
+        sch = d.get("schedule") or {}
+        since = (sch.get("start") or d.get("created_at") or now_iso())[:10]
+        until = _ist_now().date().isoformat()
+        ins = await _meta_graph("GET", f"{meta['campaign_id']}/insights", params={"fields": "spend,impressions,reach,clicks,actions,date_start,date_stop", "time_range": json.dumps({"since": since, "until": until})}, user=user)
+        rows = ins.get("data") or []
+        sets["insights"] = {**(_ads_parse_insights(rows[0]) if rows else {"spend": 0, "impressions": 0, "reach": 0, "clicks": 0, "leads": 0, "cost_per_lead": None}), "currency": conn["currency"], "range": {"since": since, "until": until}, "synced_at": now_iso(), "source": "meta_insights"}
+    else:
+        sets["insights"] = {**(d.get("insights") or {}), "note": "Organic post — ad insights not applicable", "synced_at": now_iso(), "source": "meta"}
+    await db.ad_campaigns.update_one({"_id": d["_id"]}, {"$set": sets})
+    await _ads_audit(user, "sync", "ad", aid, sets.get("status", ""))
+    return _ad_out(await _ad_load(aid))
+
+
+@api.get("/ads/performance")
+async def ads_performance(user: dict = Depends(get_current_user)):
+    await _ads_require(user, "view_performance")
+    conn = await _ads_conn()
+    docs = await db.ad_campaigns.find({"kind": "paid_campaign"}).sort("updated_at", -1).limit(200).to_list(200)
+    out = []
+    tot = {"spend": 0.0, "impressions": 0, "reach": 0, "clicks": 0, "leads_meta": 0, "leads_crm": 0, "site_visits": 0, "bookings": 0}
+    booked = {"booking", "booked", "sale_agreement", "loan_documentation", "loan_sanction", "loan_disbursement", "key_handover"}
+    for d in docs:
+        lead_ids = [l["_id"] for l in await db.leads.find({"meta_ad.campaign_ref": str(d["_id"]), "deleted_at": {"$exists": False}}, {"_id": 1, "stage": 1}).to_list(2000)]
+        leads = await db.leads.find({"_id": {"$in": lead_ids}}, {"stage": 1}).to_list(2000)
+        sv = await db.site_visits.count_documents({"lead_id": {"$in": [str(x) for x in lead_ids]}}) if lead_ids else 0
+        bk = sum(1 for l in leads if l.get("stage") in booked)
+        ins = d.get("insights") or {}
+        row = {"id": str(d["_id"]), "name": d.get("name"), "status": d.get("status"), "property": (d.get("property_snapshot") or {}).get("title"), "budget": d.get("budget"), "meta_reported": ins if ins.get("source") else None, "crm_linked": {"leads": len(lead_ids), "site_visits": sv, "bookings": bk},
+               "synced_at": ins.get("synced_at"), "issues": (d.get("meta") or {}).get("issues"), "review_feedback": (d.get("meta") or {}).get("review_feedback"), "last_error": d.get("last_error")}
+        out.append(row)
+        for k in ("spend", "impressions", "reach", "clicks"):
+            tot[k] += ins.get(k) or 0
+        tot["leads_meta"] += ins.get("leads") or 0
+        tot["leads_crm"] += len(lead_ids)
+        tot["site_visits"] += sv
+        tot["bookings"] += bk
+    tot["spend"] = round(tot["spend"], 2)
+    tot["cost_per_lead_meta"] = round(tot["spend"] / tot["leads_meta"], 2) if tot["leads_meta"] else None
+    return {"items": out, "totals": tot, "currency": conn["currency"], "test_mode": conn["test_mode"], "generated_at_ist": _ist_now().strftime("%Y-%m-%d %H:%M IST"), "note": "Meta-reported figures come from Meta Insights at the last sync; CRM-linked figures are counted from leads attributed to each campaign in this CRM."}
+
+
+class AdRecommendIn(BaseModel):
+    ad_id: Optional[str] = None
+
+
+@api.post("/ads/recommendations")
+async def ads_recommendations(p: AdRecommendIn, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "view_performance")
+    perf = await ads_performance(user)
+    items = [i for i in perf["items"] if not p.ad_id or i["id"] == p.ad_id]
+    if not items:
+        raise HTTPException(404, "No campaigns to analyse")
+    system = ("You are the Advertising Agent of a real-estate CRM. Using ONLY the campaign metrics provided (Meta-reported spend/impressions/reach/clicks/leads and CRM-linked leads/site visits/bookings), recommend concrete actions per campaign: copy changes, budget changes (with amount), pause/continue. "
+              "If a campaign has no Meta-reported data say so and do not estimate. Never promise results. Every recommendation is a suggestion that requires human approval. JSON: {recommendations: [{campaign_id, campaign, action: 'change_copy'|'change_budget'|'pause'|'continue', reason, proposed_change}], summary}")
+    out = await _ai_complete("ads", system, json.dumps({"campaigns": items, "totals": perf["totals"], "currency": perf["currency"]}, default=str), user, meta={"kind": "recommendations"})
+    return {**out, "requires_approval": True, "generated_at_ist": perf["generated_at_ist"]}
+
+
+# ---------- Meta leadgen → CRM leads ----------
+async def _meta_lead_ingest(value: dict, platform: str = "facebook", details: Optional[dict] = None, signature_ok: bool = False) -> dict:
+    """Idempotent: one CRM action per leadgen_id. Dedupe by phone using CRM rules; respect campaign assignment."""
+    leadgen_id = str(value.get("leadgen_id") or value.get("id") or "")
+    if not leadgen_id:
+        return {"ok": False, "reason": "no leadgen_id"}
+    if await db.meta_lead_events.find_one({"leadgen_id": leadgen_id}):
+        return {"ok": True, "duplicate_event": True, "leadgen_id": leadgen_id}
+    await db.meta_lead_events.insert_one({"leadgen_id": leadgen_id, "page_id": value.get("page_id"), "form_id": value.get("form_id"), "ad_id": value.get("ad_id"), "adgroup_id": value.get("adgroup_id"), "created_time": value.get("created_time"), "platform": platform, "signature_ok": signature_ok, "received_at": now_iso(), "status": "received"})
+    env = _meta_env()
+    if details is None and env["token"]:
+        try:
+            details = await _meta_graph("GET", leadgen_id, params={"fields": "id,created_time,ad_id,adset_id,campaign_id,form_id,field_data,custom_disclaimer_responses,platform"})
+        except HTTPException as e:
+            msg = e.detail.get("message") if isinstance(e.detail, dict) else str(e.detail)
+            await db.meta_lead_events.update_one({"leadgen_id": leadgen_id}, {"$set": {"status": "retrieval_failed", "error": msg}})
+            return {"ok": False, "leadgen_id": leadgen_id, "reason": msg}
+    if details is None:
+        await db.meta_lead_events.update_one({"leadgen_id": leadgen_id}, {"$set": {"status": "pending_retrieval", "error": "Meta token not configured — lead details not retrieved"}})
+        return {"ok": False, "leadgen_id": leadgen_id, "reason": "token not configured"}
+    flat = {}
+    for f in details.get("field_data") or []:
+        vals = f.get("values") or []
+        flat[(f.get("name") or "").lower()] = vals[0] if vals else ""
+    name = flat.get("full_name") or flat.get("full name") or flat.get("name") or f"{flat.get('first_name', '')} {flat.get('last_name', '')}".strip() or "Meta Lead"
+    phone_raw = flat.get("phone_number") or flat.get("phone") or flat.get("mobile") or flat.get("whatsapp_number") or ""
+    email = flat.get("email") or None
+    try:
+        phone = _normalize_mobile(phone_raw, True)
+    except ValueError:
+        phone = ""
+    ad_id = str(details.get("ad_id") or value.get("ad_id") or "")
+    camp = await db.ad_campaigns.find_one({"$or": [{"meta.ad_id": ad_id}, {"meta.campaign_id": str(details.get("campaign_id") or "")}]}) if ad_id or details.get("campaign_id") else None
+    conn = await _ads_conn()
+    consent = {"disclaimer_responses": details.get("custom_disclaimer_responses") or [], "consent_given": any((r.get("is_checked") in (True, "1", 1)) for r in (details.get("custom_disclaimer_responses") or []) if isinstance(r, dict))}
+    meta_ad = {"leadgen_id": leadgen_id, "ad_id": ad_id, "adset_id": str(details.get("adset_id") or value.get("adgroup_id") or ""), "campaign_id": str(details.get("campaign_id") or ""), "form_id": str(details.get("form_id") or value.get("form_id") or ""), "page_id": str(value.get("page_id") or ""),
+               "platform": details.get("platform") or platform, "campaign_ref": str(camp["_id"]) if camp else "", "campaign_name": (camp or {}).get("name", ""), "property_id": (camp or {}).get("property_id", ""), "property_title": ((camp or {}).get("property_snapshot") or {}).get("title", ""), "consent": consent, "answers": flat, "received_at": now_iso()}
+    inquiry = " · ".join(f"{k}: {v}" for k, v in flat.items() if k not in ("full_name", "phone_number", "email", "first_name", "last_name") and v)[:800]
+    existing = await db.leads.find_one({"phone": phone, "deleted_at": {"$exists": False}}) if phone else None
+    sys_user = {"id": "system", "name": "Meta Ads Agent"}
+    if existing:
+        await db.leads.update_one({"_id": existing["_id"]}, {"$push": {"meta_ad_history": meta_ad}, "$set": {"updated_at": now_iso(), "last_meta_inquiry_at": now_iso()}})
+        await _log_timeline(str(existing["_id"]), "comm", f"New {platform.title()} ad enquiry (existing lead)", f"Campaign: {meta_ad['campaign_name'] or ad_id or '—'} · {inquiry or 'no extra answers'}", sys_user)
+        await db.meta_lead_events.update_one({"leadgen_id": leadgen_id}, {"$set": {"status": "attached_existing", "lead_id": str(existing["_id"])}})
+        asyncio.create_task(_lead_ai_auto(str(existing["_id"])))
+        return {"ok": True, "leadgen_id": leadgen_id, "lead_id": str(existing["_id"]), "attached_existing": True}
+    assignee = (camp or {}).get("lead_assignee_id") or (conn.get("lead_rules") or {}).get("default_assignee_id") or ""
+    doc = {"name": str(name).strip()[:120], "email": email, "phone": phone, "source": "instagram" if (details.get("platform") or platform) == "instagram" else "facebook", "property_id": (camp or {}).get("property_id") or None, "interest": meta_ad["property_title"] or (camp or {}).get("name", "") or "Meta ad lead",
+           "stage": "new", "temperature": "warm", "notes": f"[Meta {platform} lead form] {inquiry}".strip(), "city": flat.get("city", ""), "meta_ad": meta_ad, "external_id": leadgen_id, "created_at": now_iso(), "created_by": "system", "created_by_name": "Meta Ads Agent", "reassignment_history": [], "lead_code": await _next_lead_code()}
+    if not phone:
+        doc["notes"] += f" · phone (unverified): {phone_raw}"
+    if assignee:
+        try:
+            doc.update(await _assignment_fields({"id": assignee, "name": "Meta Ads Agent"}, assignee))
+        except Exception as e:  # noqa: BLE001
+            logging.warning("meta lead assignment skipped: %s", e)
+    res = await db.leads.insert_one(doc)
+    lid = str(res.inserted_id)
+    await _log_timeline(lid, "created", f"Lead created from {platform.title()} ad ({doc['lead_code']})", f"Campaign: {meta_ad['campaign_name'] or ad_id or '—'} · Form {meta_ad['form_id'] or '—'} · Consent: {'yes' if consent['consent_given'] else 'not supplied'}", sys_user)
+    await db.meta_lead_events.update_one({"leadgen_id": leadgen_id}, {"$set": {"status": "lead_created", "lead_id": lid}})
+    await db.settings.update_one({"_id": "meta_ads"}, {"$set": {"webhook_last_event_at": now_iso()}}, upsert=True)
+    asyncio.create_task(_lead_ai_auto(lid))
+    return {"ok": True, "leadgen_id": leadgen_id, "lead_id": lid, "created": True, "auto_contact": bool((conn.get("lead_rules") or {}).get("auto_contact")) and (consent["consent_given"] or not (conn.get("lead_rules") or {}).get("require_consent_for_auto_contact", True))}
+
+
+def _meta_signature_ok(raw: bytes, header: str) -> Optional[bool]:
+    secret = _meta_env()["app_secret"]
+    if not secret:
+        return None
+    expected = "sha256=" + _hmac.new(secret.encode(), raw, _hashlib.sha256).hexdigest()
+    return _hmac.compare_digest(header or "", expected)
+
+
+@api.post("/webhooks/meta-leads")
+async def webhook_meta_leads(request: Request):
+    raw = await request.body()
+    sig = _meta_signature_ok(raw, request.headers.get("x-hub-signature-256", ""))
+    if sig is None:
+        await db.ads_integration_log.insert_one({"method": "WEBHOOK", "path": "/webhooks/meta-leads", "ok": False, "code": "not_configured", "message": "META_APP_SECRET missing — unsigned event rejected", "at": now_iso()})
+        raise HTTPException(503, "Meta webhook is not configured (META_APP_SECRET required for signature verification)")
+    if sig is False:
+        await db.ads_integration_log.insert_one({"method": "WEBHOOK", "path": "/webhooks/meta-leads", "ok": False, "code": "bad_signature", "message": "X-Hub-Signature-256 mismatch", "at": now_iso()})
+        raise HTTPException(403, "Invalid webhook signature")
+    try:
+        body = json.loads(raw or b"{}")
+    except json.JSONDecodeError:
+        raise HTTPException(400, "Malformed JSON")
+    results = []
+    for entry in (body.get("entry") or []) if isinstance(body, dict) else []:
+        for change in entry.get("changes") or []:
+            if change.get("field") != "leadgen":
+                continue
+            results.append(await _meta_lead_ingest(change.get("value") or {}, "facebook", signature_ok=bool(sig)))
+    return {"ok": True, "processed": len(results), "results": results}
+
+
+class AdsWebhookTestIn(BaseModel):
+    leadgen_id: str
+    ad_id: Optional[str] = ""
+    form_id: Optional[str] = "test_form"
+    field_data: dict
+    platform: Literal["facebook", "instagram"] = "facebook"
+    consent_checked: bool = True
+
+
+@api.post("/ads/webhook-test")
+async def ads_webhook_test(p: AdsWebhookTestIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    """Simulates a verified Meta leadgen event end-to-end (test mode only) without calling Meta."""
+    conn = await _ads_conn()
+    if not conn["test_mode"]:
+        raise HTTPException(409, "Webhook simulation is only available in test mode")
+    details = {"id": p.leadgen_id, "created_time": now_iso(), "ad_id": p.ad_id, "form_id": p.form_id, "platform": p.platform, "field_data": [{"name": k, "values": [v]} for k, v in p.field_data.items()], "custom_disclaimer_responses": [{"checkbox_key": "consent", "is_checked": "1" if p.consent_checked else "0"}]}
+    out = await _meta_lead_ingest({"leadgen_id": p.leadgen_id, "ad_id": p.ad_id, "form_id": p.form_id, "page_id": conn.get("page_id") or "test_page"}, p.platform, details=details, signature_ok=True)
+    await _ads_audit(user, "webhook_test", "lead", out.get("lead_id", ""), json.dumps(out, default=str)[:300])
+    return out
+
+
+@api.get("/ads/leads")
+async def ads_leads(limit: int = 200, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "view_performance", "draft", "review")
+    q = _and_q({"$or": [{"meta_ad": {"$exists": True}}, {"source": {"$in": ["facebook", "instagram", "meta"]}}], "deleted_at": {"$exists": False}}, await _lead_scope(user))
+    docs = await db.leads.find(q, {"name": 1, "phone": 1, "email": 1, "source": 1, "stage": 1, "assigned_to_name": 1, "created_at": 1, "meta_ad": 1, "lead_code": 1, "interest": 1, "ai_priority": 1}).sort("created_at", -1).limit(max(1, min(limit, 500))).to_list(500)
+    events = await db.meta_lead_events.find({}).sort("received_at", -1).limit(50).to_list(50) if user["role"] in ("super_admin", "admin") else []
+    return {"items": [doc_to_out(d) for d in docs], "events": [doc_to_out(e) for e in events]}
+
+
+@api.get("/ads/audit")
+async def ads_audit_list(limit: int = 200, user: dict = Depends(get_current_user)):
+    await _ads_require(user, "review", "manage_connection", "view_performance")
+    docs = await db.ads_audit.find({}).sort("at", -1).limit(max(1, min(limit, 500))).to_list(500)
+    ilog = await db.ads_integration_log.find({}).sort("at", -1).limit(50).to_list(50)
+    return {"items": [doc_to_out(d) for d in docs], "integration_log": [doc_to_out(d) for d in ilog]}
+
+
+@api.get("/ads/setup-guide")
+async def ads_setup_guide(user: dict = Depends(get_current_user)):
+    await _ads_require(user, "manage_connection")
+    return {"steps": [
+        "1. Meta for Developers → create an app (Business type) linked to the Business Manager that owns the Page, Instagram account and Ad Account. Add products: Marketing API, Webhooks, Facebook Login for Business.",
+        "2. Business Settings → System Users → create 'PropertyHub CRM' → assign the Page (tasks: Create content, Manage ads) and the Ad Account (Manage campaigns). Generate a token with: " + ", ".join(META_REQUIRED_SCOPES),
+        "3. Add the keys in this CRM (Secrets): META_APP_ID, META_APP_SECRET, META_SYSTEM_USER_TOKEN, META_VERIFY_TOKEN. The token never leaves the backend.",
+        "4. Meta Ads Agent → Connection → enter Page ID, Instagram account ID and Ad Account ID (numbers only) → Run connection check. All required permissions must show as granted.",
+        "5. Webhooks product → Page → subscribe to 'leadgen' with callback <your-domain>/api/webhooks/meta-leads and the META_VERIFY_TOKEN. Signatures are verified with META_APP_SECRET.",
+        "6. Complete Business Verification and App Review (Advanced Access) for the permissions; grant the System User lead access in Leads Access Manager.",
+        "7. Run the acceptance tests in test mode (drafts, approvals, simulated webhook). Only then may the Super Admin switch off test mode and enable live publishing."],
+        "env_keys": ["META_APP_ID", "META_APP_SECRET", "META_SYSTEM_USER_TOKEN", "META_VERIFY_TOKEN"], "webhook_url": "/api/webhooks/meta-leads", "api_version": META_API_VERSION}
+
 
 
 # ---------- Router registration (must be last, after all endpoints) ----------
