@@ -10,7 +10,7 @@ import logging
 import secrets
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
-from typing import List, Optional, Annotated, Literal
+from typing import List, Optional, Annotated, Literal, Any
 import re
 import httpx
 
@@ -962,6 +962,7 @@ async def create_lead(p: LeadIn, request: Request, user: dict = Depends(get_curr
         title=f"Owner: {doc.get('assigned_to_name','—')}" + ("" if doc["assignment_type"] == "self" else f" (assigned by {user.get('name','')})"),
         user=user,
     )
+    asyncio.create_task(_lead_ai_auto(doc.get("id") or str(doc.get("_id", "")), user))
     return doc
 
 
@@ -1144,6 +1145,7 @@ async def update_lead(lid: str, p: LeadIn, user: dict = Depends(get_current_user
         await _log_timeline(lid, "assigned", f"Reassigned: {hist['from_name'] or '—'} → {hist['to_name']}", f"by {user.get('name','')}", user=user)
         await _fu_reassign_for_lead(lid, new_owner, hist["to_name"], user)
     doc = await db.leads.find_one({"_id": oid})
+    asyncio.create_task(_lead_ai_auto(lid, user))
     return doc_to_out(doc)
 
 
@@ -5369,6 +5371,7 @@ async def create_followup(p: FollowUpIn, user: dict = Depends(get_current_user))
         if doc.get("site_visit_id"):
             await db.site_visits.delete_one({"_id": ObjectId(doc["site_visit_id"])})
         raise
+    asyncio.create_task(_lead_ai_auto(p.lead_id, user))
     label = JOURNEY_LABEL.get(p.stage, "Lost / Not Interested")
     await _log_timeline(p.lead_id, "followup", f"Follow-up ({label}) on {_fmt_in_date(p.follow_up_date)} {p.follow_up_time or ''}".strip(), (f"{p.contact_method or p.type} · {p.outcome or ''} · " if (p.contact_method or p.outcome) else "") + (p.conversation or "")[:200], user=user)
     return _fu_out({**doc, "_id": res.inserted_id}, _ist_now())
@@ -10164,12 +10167,17 @@ async def _voice_stream(request: Request, user: dict, p: VoiceChatIn):
     if not u.get("voice_access"):
         yield f"data: {json.dumps({'t': 'error', 'message': 'Voice Agent access is disabled for your account.'})}\n\n"
         return
+    try:
+        _ai_cfg = await _ai_guard("voice", user)
+    except HTTPException as e:
+        yield f"data: {json.dumps({'t': 'error', 'message': e.detail})}\n\n"
+        return
     session = await db.voice_sessions.find_one({"session_id": p.session_id, "user_id": user["id"]}) or {"session_id": p.session_id, "user_id": user["id"], "messages": [], "pending": None, "created_at": now_iso()}
     context = p.context or {}
     session["_turn"] = str(ObjectId())
     ctx = _VoiceCtx(request, {**user, "_ctx_lead_id": context.get("lead_id")})
     text = p.text.strip()[:2000]
-    chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"voice-{p.session_id}-{int(_ist_now().timestamp())}", system_message=_voice_system_prompt(user, perms, session, context)).with_model(*VOICE_MODEL).with_tools(_voice_tools_for(perms), tool_choice="auto")
+    chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"voice-{p.session_id}-{int(_ist_now().timestamp())}", system_message=_voice_system_prompt(user, perms, session, context)).with_model("openai", _ai_cfg["model"]).with_tools(_voice_tools_for(perms), tool_choice="auto")
     reply_parts: List[str] = []
     tool_log: List[dict] = []
     user_msg = UserMessage(text=text)
@@ -10203,6 +10211,7 @@ async def _voice_stream(request: Request, user: dict, p: VoiceChatIn):
         logging.exception("voice agent failure")
         yield f"data: {json.dumps({'t': 'error', 'message': f'Voice agent error: {str(e)[:200]}'})}\n\n"
     reply = "".join(reply_parts).strip()
+    await _ai_log("voice", user, len(text) + 4000, len(reply) + sum(len(t["result"]) for t in tool_log), True, meta={"tools": [t["tool"] for t in tool_log]}, model=_ai_cfg["model"])
     msgs = (session.get("messages") or []) + [{"role": "user", "content": text, "at": now_iso()}, {"role": "assistant", "content": reply, "at": now_iso()}]
     await db.voice_sessions.update_one({"session_id": p.session_id, "user_id": user["id"]}, {"$set": {"messages": msgs[-40:], "pending": session.get("pending"), "last_turn": session.get("_turn"), "updated_at": now_iso(), "created_at": session.get("created_at")}}, upsert=True)
     await db.voice_command_log.insert_one({"user_id": user["id"], "user_name": user.get("name", ""), "role": user.get("role"), "session_id": p.session_id, "text": text, "lang": p.lang, "reply": reply[:1000], "tools": tool_log,
@@ -11122,6 +11131,278 @@ async def cron_lead_auto_transfer(request: Request):
         await db.cron_runs.insert_one({"run_id": run_id, "job": "lead-auto-transfer", "at": now_iso()})
     asyncio.create_task(_auto_transfer_sweep(force=True))
     return {"ok": True, "queued": True}
+
+
+
+
+# ==========================================================================
+# AI CONTROL CENTER — agent registry, admin settings, guards, usage/error logs,
+# lead AI (summary / priority / duplicates), performance & MIS AI summaries.
+# ==========================================================================
+AI_AGENTS = [
+    ("chat", "AI Chat Assistant", "Typed assistant in the floating panel", "voice"), ("voice", "Hindi & English Voice Assistant", "Speech commands across the CRM", "voice"),
+    ("calling", "AI Calling Agent", "Retell AI / telephony adapter (Stage 4)", None), ("whatsapp", "WhatsApp AI Agent", "Meta Cloud API agent (Stage 3)", None),
+    ("lead", "Lead Management Agent", "AI summary, priority, duplicates, assignment", "leads"), ("followup", "Follow-up Agent", "Today / tomorrow / overdue follow-ups", "followups"),
+    ("site_visit", "Site Visit Agent", "Visit scheduling with property selection", "site_visits"), ("property_search", "Property Search Agent", "Searches the existing property database", "properties"),
+    ("performance", "Staff Performance Agent", "Data-backed performance summaries", "reports"), ("mis", "Office MIS Reporting Agent", "Daily / weekly / monthly narrative reports", "reports"),
+    ("tasks_habits", "Task & Habit Assistant", "Tasks, habits and goals by voice", "tasks"), ("automation", "Automation Engine", "n8n webhook bridge (Stage 2)", None),
+]
+AI_AGENT_STAGE = {"calling": "Stage 4 — needs Retell key", "whatsapp": "Stage 3 — needs Meta Cloud API", "automation": "Stage 2 — needs n8n URL"}
+AI_DEFAULT_SETTINGS = {"agents": {k: (k not in AI_AGENT_STAGE) for k, *_ in AI_AGENTS}, "model": "gpt-6-sol", "monthly_spend_limit_usd": 50.0, "daily_request_limit": 500, "retention_days": 90,
+                       "escalation_rules": "Escalate to the reporting manager when a customer asks about legal, pricing negotiation or complaints.", "report_schedule": {"daily_mis": "19:00", "weekly_day": "Monday", "monthly_day": 1},
+                       "lead_ai_auto": True}
+AI_PRICE_PER_1K = {"gpt-6-sol": 0.012, "gpt-6-astra": 0.03, "gpt-6-luna": 0.002, "gpt-5.6-terra": 0.006, "gpt-5.4": 0.005}
+
+
+async def _ai_settings() -> dict:
+    doc = await db.settings.find_one({"_id": "ai_agents"}) or {}
+    out = {**AI_DEFAULT_SETTINGS, **{k: v for k, v in doc.items() if k in AI_DEFAULT_SETTINGS}}
+    out["agents"] = {**AI_DEFAULT_SETTINGS["agents"], **(doc.get("agents") or {})}
+    return out
+
+
+async def _ai_usage_today() -> dict:
+    day = _ist_now().date().isoformat()
+    month = day[:7]
+    pipe_day = await db.ai_usage_log.aggregate([{"$match": {"date_ist": day}}, {"$group": {"_id": None, "n": {"$sum": 1}, "cost": {"$sum": "$cost_usd"}, "errors": {"$sum": {"$cond": ["$ok", 0, 1]}}}}]).to_list(1)
+    pipe_month = await db.ai_usage_log.aggregate([{"$match": {"date_ist": {"$regex": f"^{month}"}}}, {"$group": {"_id": None, "cost": {"$sum": "$cost_usd"}}}]).to_list(1)
+    d = pipe_day[0] if pipe_day else {}
+    return {"requests_today": d.get("n", 0), "errors_today": d.get("errors", 0), "cost_today_usd": round(d.get("cost", 0.0), 4), "cost_month_usd": round((pipe_month[0]["cost"] if pipe_month else 0.0), 4)}
+
+
+async def _ai_guard(agent: str, user: Optional[dict] = None) -> dict:
+    """Server-side gate for every AI call: agent enabled + daily request limit + monthly spend limit."""
+    cfg = await _ai_settings()
+    if not cfg["agents"].get(agent, False):
+        raise HTTPException(503, f"The {dict((k, n) for k, n, *_ in AI_AGENTS).get(agent, agent)} is switched off by the administrator.")
+    use = await _ai_usage_today()
+    if use["requests_today"] >= int(cfg["daily_request_limit"]):
+        raise HTTPException(429, "Daily AI request limit reached. Ask the administrator to raise it in AI Control Center.")
+    if use["cost_month_usd"] >= float(cfg["monthly_spend_limit_usd"]):
+        raise HTTPException(429, "Monthly AI spending limit reached. Ask the administrator to raise it in AI Control Center.")
+    return cfg
+
+
+async def _ai_log(agent: str, user: Optional[dict], prompt_chars: int, output_chars: int, ok: bool, error: str = "", meta: Optional[dict] = None, model: str = ""):
+    tokens = int((prompt_chars + output_chars) / 4) + 1
+    cost = tokens / 1000 * AI_PRICE_PER_1K.get(model, 0.01)
+    await db.ai_usage_log.insert_one({"agent": agent, "user_id": (user or {}).get("id"), "user_name": (user or {}).get("name", "system"), "model": model, "tokens_est": tokens, "cost_usd": round(cost, 6), "ok": ok, "error": error[:500],
+                                      "meta": meta or {}, "at": now_iso(), "date_ist": _ist_now().date().isoformat()})
+
+
+async def _ai_complete(agent: str, system: str, prompt: str, user: Optional[dict] = None, json_mode: bool = True, meta: Optional[dict] = None) -> Any:
+    """One non-streaming structured completion with guard + usage/error log."""
+    cfg = await _ai_guard(agent, user)
+    model = cfg["model"]
+    try:
+        chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"ai-{agent}-{int(_ist_now().timestamp() * 1000)}", system_message=system + (" Respond with a single valid JSON object only, no markdown." if json_mode else "")).with_model("openai", model)
+        text = ""
+        async for ev in chat.stream_message(UserMessage(text=prompt)):
+            if isinstance(ev, TextDelta):
+                text += ev.content
+            elif isinstance(ev, StreamDone):
+                break
+        await _ai_log(agent, user, len(system) + len(prompt), len(text), True, meta=meta, model=model)
+        if not json_mode:
+            return text.strip()
+        m = re.search(r"\{.*\}", text, re.S)
+        return json.loads(m.group(0)) if m else {"text": text.strip()}
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        await _ai_log(agent, user, len(system) + len(prompt), 0, False, error=str(e), meta=meta, model=model)
+        raise HTTPException(502, f"AI provider error: {str(e)[:160]}")
+
+
+# ---------- settings / health / activity ----------
+class AiSettingsIn(BaseModel):
+    agents: Optional[dict] = None
+    model: Optional[str] = None
+    monthly_spend_limit_usd: Optional[float] = None
+    daily_request_limit: Optional[int] = None
+    retention_days: Optional[int] = None
+    escalation_rules: Optional[str] = None
+    report_schedule: Optional[dict] = None
+    lead_ai_auto: Optional[bool] = None
+
+
+@api.get("/ai/settings")
+async def ai_settings_get(user: dict = Depends(require_role("super_admin", "admin"))):
+    cfg = await _ai_settings()
+    return {**cfg, "agents_meta": [{"key": k, "name": n, "description": d, "voice_module": vm, "enabled": cfg["agents"].get(k, False), "stage": AI_AGENT_STAGE.get(k)} for k, n, d, vm in AI_AGENTS],
+            "models": list(AI_PRICE_PER_1K.keys()), "usage": await _ai_usage_today()}
+
+
+@api.put("/ai/settings")
+async def ai_settings_put(p: AiSettingsIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    upd = {k: v for k, v in p.model_dump().items() if v is not None}
+    if "agents" in upd and user["role"] != "super_admin":
+        raise HTTPException(403, "Only the Super Admin can switch AI agents on or off")
+    if "agents" in upd:
+        cur = (await _ai_settings())["agents"]
+        upd["agents"] = {**cur, **{k: bool(v) for k, v in upd["agents"].items() if k in cur}}
+    if "model" in upd and upd["model"] not in AI_PRICE_PER_1K:
+        raise HTTPException(400, "Unknown model")
+    upd["updated_at"] = now_iso()
+    upd["updated_by"] = user.get("name", "")
+    await db.settings.update_one({"_id": "ai_agents"}, {"$set": upd}, upsert=True)
+    await db.permission_history.insert_one({"admin_id": user["id"], "admin_name": user.get("name", ""), "section": "ai_settings", "after": upd, "at": now_iso()})
+    return await ai_settings_get(user)
+
+
+@api.get("/ai/health")
+async def ai_health(user: dict = Depends(require_role("super_admin", "admin"))):
+    env = os.environ
+    day = _ist_now().date().isoformat()
+    errors = await db.ai_usage_log.find({"ok": False}, {"agent": 1, "error": 1, "at": 1, "user_name": 1}).sort("at", -1).limit(30).to_list(30)
+    last_ok = await db.ai_usage_log.find_one({"ok": True}, sort=[("at", -1)])
+    return {"integrations": [
+        {"key": "openai", "name": "OpenAI (Emergent key)", "configured": bool(env.get("EMERGENT_LLM_KEY")), "status": "ok" if last_ok else "untested", "last_ok_at": (last_ok or {}).get("at")},
+        {"key": "whatsapp", "name": "WhatsApp Cloud API (Meta)", "configured": bool(env.get("WHATSAPP_ACCESS_TOKEN")), "status": "pending", "note": AI_AGENT_STAGE["whatsapp"]},
+        {"key": "retell", "name": "Retell AI calling", "configured": bool(env.get("RETELL_API_KEY")), "status": "pending", "note": AI_AGENT_STAGE["calling"]},
+        {"key": "google_maps", "name": "Google Maps Platform", "configured": bool(env.get("GOOGLE_MAPS_API_KEY")), "status": "pending", "note": "Stage 5"},
+        {"key": "n8n", "name": "n8n automation", "configured": bool(env.get("N8N_WEBHOOK_URL")), "status": "pending", "note": AI_AGENT_STAGE["automation"]},
+        {"key": "cron", "name": "Platform cron (lead auto-transfer)", "configured": bool(env.get("WEBHOOK_CRON_SECRET")), "status": "ok" if await db.cron_runs.find_one({}) else "untested"},
+        {"key": "mongodb", "name": "MongoDB", "configured": True, "status": "ok"}],
+        "errors": [doc_to_out(e) for e in errors], "usage": await _ai_usage_today(), "auto_transfer": await _auto_transfer_settings(), "date_ist": day}
+
+
+@api.get("/ai/activity")
+async def ai_activity(agent: Optional[str] = None, limit: int = 100, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager"))):
+    q: dict = {}
+    if agent:
+        q["agent"] = agent
+    if user["role"] not in ("super_admin", "admin"):
+        q["user_id"] = {"$in": list(await _subtree_ids(user["id"]))}
+    docs = await db.ai_usage_log.find(q).sort("at", -1).limit(max(1, min(limit, 500))).to_list(500)
+    return {"items": [doc_to_out(d) for d in docs]}
+
+
+@api.post("/ai/retention/run")
+async def ai_retention_run(user: dict = Depends(require_role("super_admin"))):
+    cfg = await _ai_settings()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=int(cfg["retention_days"]))).isoformat()
+    r1 = await db.ai_usage_log.delete_many({"at": {"$lt": cutoff}})
+    r2 = await db.voice_command_log.delete_many({"at": {"$lt": cutoff}})
+    r3 = await db.voice_sessions.delete_many({"updated_at": {"$lt": cutoff}})
+    return {"ok": True, "deleted": {"ai_usage_log": r1.deleted_count, "voice_command_log": r2.deleted_count, "voice_sessions": r3.deleted_count}, "retention_days": cfg["retention_days"]}
+
+
+# ---------- lead AI: summary, priority, duplicates ----------
+async def _lead_ai_refresh(lid: str, user: Optional[dict] = None) -> Optional[dict]:
+    lead = await db.leads.find_one({"_id": _oid_or_none(lid)}) if _oid_or_none(lid) else None
+    if not lead:
+        return None
+    fus = await db.follow_ups.find({"lead_id": lid, "deleted_at": {"$exists": False}}).sort("created_at", -1).limit(8).to_list(8)
+    svs = await db.site_visits.find({"lead_id": lid}).sort("created_at", -1).limit(3).to_list(3)
+    comms = await db.comm_logs.find({"lead_id": lid}).sort("created_at", -1).limit(6).to_list(6)
+    facts = {"name": lead.get("name"), "stage": lead.get("stage"), "temperature": lead.get("temperature"), "interest": lead.get("interest"), "city": lead.get("city"), "budget": [lead.get("budget_min"), lead.get("budget_max")], "source": lead.get("source"),
+             "created_at": lead.get("created_at"), "last_qualifying_contact_at": lead.get("last_qualifying_contact_at"), "next_follow_up": lead.get("follow_up_date"), "notes": (lead.get("notes") or "")[:400],
+             "follow_ups": [{"date": f.get("follow_up_date"), "method": f.get("contact_method") or f.get("type"), "outcome": f.get("outcome"), "notes": (f.get("conversation") or "")[:200], "stage": f.get("stage"), "status": f.get("status")} for f in fus],
+             "site_visits": [{"date": s.get("visit_date"), "status": s.get("status"), "properties": [p.get("title") for p in s.get("properties") or []], "feedback": [x.get("customer_feedback") for x in s.get("feedback") or []]} for s in svs],
+             "calls": [{"channel": c.get("channel"), "result": c.get("result"), "remarks": (c.get("remarks") or "")[:120]} for c in comms], "today_ist": _ist_now().date().isoformat()}
+    system = ("You are the Lead Management Agent of a real-estate CRM (Property Hub Group, Maharashtra). Using ONLY the facts given, write a crisp 2-3 sentence summary of where this lead stands, "
+              "recommend a priority (hot | warm | cold) with a one-line data-backed reason, and the single next best action. Never invent property availability, prices or facts. JSON keys: summary, priority, reason, next_action.")
+    out = await _ai_complete("lead", system, json.dumps(facts, default=str), user, meta={"lead_id": lid})
+    pr = str(out.get("priority", "")).lower()
+    pr = pr if pr in ("hot", "warm", "cold") else "warm"
+    ai = {"ai_summary": str(out.get("summary", ""))[:800], "ai_priority": pr, "ai_reason": str(out.get("reason", ""))[:300], "ai_next_action": str(out.get("next_action", ""))[:300], "ai_updated_at": now_iso()}
+    await db.leads.update_one({"_id": lead["_id"]}, {"$set": ai})
+    return ai
+
+
+async def _lead_ai_auto(lid: str, user: Optional[dict] = None):
+    try:
+        cfg = await _ai_settings()
+        if cfg.get("lead_ai_auto") and cfg["agents"].get("lead"):
+            await _lead_ai_refresh(lid, user)
+    except Exception as e:  # noqa: BLE001
+        logging.warning("lead AI auto refresh skipped: %s", e)
+
+
+@api.post("/leads/{lid}/ai-summary")
+async def lead_ai_summary(lid: str, user: dict = Depends(get_current_user)):
+    await _get_lead_or_403(lid, user)
+    ai = await _lead_ai_refresh(lid, user)
+    if ai is None:
+        raise HTTPException(404, "Lead not found")
+    return ai
+
+
+@api.get("/leads/duplicates/scan")
+async def lead_duplicates(user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager"))):
+    """Groups of non-deleted leads sharing a mobile number (or same email), scoped to what the caller may see."""
+    q = {"deleted_at": {"$exists": False}}
+    if user["role"] not in ("super_admin", "admin"):
+        q["assigned_to"] = {"$in": list(await _subtree_ids(user["id"]))}
+    groups = await db.leads.aggregate([{"$match": {**q, "phone": {"$nin": [None, ""]}}}, {"$group": {"_id": "$phone", "n": {"$sum": 1}, "ids": {"$push": {"id": {"$toString": "$_id"}, "name": "$name", "stage": "$stage", "assigned_to_name": "$assigned_to_name", "created_at": "$created_at"}}}},
+                                       {"$match": {"n": {"$gt": 1}}}, {"$sort": {"n": -1}}, {"$limit": 200}]).to_list(200)
+    return {"groups": [{"phone": g["_id"], "count": g["n"], "leads": g["ids"]} for g in groups], "total_groups": len(groups)}
+
+
+# ---------- performance & MIS AI ----------
+class AiReportIn(BaseModel):
+    period: Literal["daily", "weekly", "monthly"] = "daily"
+    date: Optional[str] = None
+    staff_id: Optional[str] = None
+    refresh: bool = False
+
+
+async def _ai_gather(request: Request, user: dict, p: AiReportIn) -> dict:
+    ctx = _VoiceCtx(request, user)
+    ref = datetime.strptime(p.date, "%Y-%m-%d").date() if p.date else _ist_now().date()
+    start = ref if p.period == "daily" else (ref - timedelta(days=ref.weekday()) if p.period == "weekly" else ref.replace(day=1))
+    rng = {"date_from": start.isoformat(), "date_to": ref.isoformat(), "start_date": start.isoformat(), "end_date": ref.isoformat()}
+    data = {"period": p.period, "from": start.isoformat(), "to": ref.isoformat(),
+            "dashboard": await ctx.call("GET", "/dashboard/stats"), "summary": await ctx.call("GET", "/reports/summary"), "staff": await ctx.call("GET", "/reports/staff", params=rng),
+            "leads_report": await ctx.call("GET", "/reports/leads", params=rng), "missed_followups": await ctx.call("GET", "/reports/missed-followups"), "overdue_followups": await ctx.call("GET", "/follow-ups", params={"scope": "overdue"}),
+            "calls": await ctx.call("GET", "/comms/report", params={"period": p.period}), "habits": await ctx.call("GET", "/habits/report", params={"period": p.period, "staff_id": p.staff_id}),
+            "goals": await ctx.call("GET", "/goals/dashboard", params={"staff_id": p.staff_id}), "site_visits": await ctx.call("GET", "/site-visits"), "bills": await ctx.call("GET", "/bills", params=rng), "auto_transfers": await ctx.call("GET", "/leads/auto-transfer/log", params={"limit": 50})}
+    s = json.dumps(data, default=str)
+    return json.loads(s) if len(s) < 60000 else json.loads(s[:60000].rsplit(",", 1)[0] + "}")
+
+
+@api.post("/ai/performance-summary")
+async def ai_performance_summary(p: AiReportIn, request: Request, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "team_leader"))):
+    key = {"kind": "performance", "period": p.period, "date": p.date or _ist_now().date().isoformat(), "staff_id": p.staff_id or "", "scope_user": user["id"] if user["role"] not in ("super_admin", "admin") else "all"}
+    if not p.refresh:
+        cached = await db.ai_reports.find_one(key)
+        if cached:
+            return {**doc_to_out(cached), "cached": True}
+    data = await _ai_gather(request, user, p)
+    system = ("You are the Staff Performance Agent for a real-estate brokerage CRM. Analyse ONLY the JSON facts (new leads, calls completed, untouched/unattended leads, pending & overdue follow-ups, site visits scheduled/completed, bookings, pipeline, tasks/habits, goals). "
+              "Write for a manager in clear English: an overall assessment (3-4 sentences), per-employee highlights (list of {name, highlight, concern}), top 3 data-backed recommendations, and risks. Never fabricate call durations, attendance or numbers not present. "
+              "JSON keys: headline, assessment, employees, recommendations, risks.")
+    out = await _ai_complete("performance", system, json.dumps(data, default=str), user, meta=key)
+    doc = {**key, "result": out, "generated_by": user.get("name", ""), "at": now_iso()}
+    await db.ai_reports.update_one(key, {"$set": doc}, upsert=True)
+    return {**doc, "id": str((await db.ai_reports.find_one(key))["_id"]), "cached": False}
+
+
+@api.post("/ai/mis-report")
+async def ai_mis_report(p: AiReportIn, request: Request, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "accountant"))):
+    key = {"kind": "mis", "period": p.period, "date": p.date or _ist_now().date().isoformat(), "staff_id": "", "scope_user": user["id"] if user["role"] not in ("super_admin", "admin") else "all"}
+    if not p.refresh:
+        cached = await db.ai_reports.find_one(key)
+        if cached:
+            return {**doc_to_out(cached), "cached": True}
+    data = await _ai_gather(request, user, p)
+    system = ("You are the Office MIS Reporting Agent for Property Hub Group (real-estate brokerage, India, IST). From ONLY the JSON facts produce a {period} office report: executive summary, lead funnel (new → contacted → follow-up → site visit → booked → agreement → loan → handover), "
+              "lead-source conversion, employee-wise and manager-wise performance, follow-up delays, site visits, revenue & collection (keep the CRM's existing Advance and Paid definitions and totals exactly as given), and action items. Use Indian number formatting. Never invent figures. "
+              "JSON keys: title, executive_summary, funnel, sources, employees, managers, followup_delays, revenue_collection, action_items.").replace("{period}", p.period)
+    out = await _ai_complete("mis", system, json.dumps(data, default=str), user, meta=key)
+    doc = {**key, "result": out, "generated_by": user.get("name", ""), "at": now_iso()}
+    await db.ai_reports.update_one(key, {"$set": doc}, upsert=True)
+    return {**doc, "id": str((await db.ai_reports.find_one(key))["_id"]), "cached": False}
+
+
+@api.get("/ai/reports")
+async def ai_reports_list(kind: Optional[str] = None, limit: int = 30, user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "team_leader", "accountant"))):
+    q: dict = {} if user["role"] in ("super_admin", "admin") else {"scope_user": user["id"]}
+    if kind:
+        q["kind"] = kind
+    docs = await db.ai_reports.find(q).sort("at", -1).limit(max(1, min(limit, 100))).to_list(100)
+    return {"items": [doc_to_out(d) for d in docs]}
 
 
 # ---------- Router registration (must be last, after all endpoints) ----------

@@ -18,6 +18,7 @@ import LeadJourney from "@/components/LeadJourney";
 import { FollowUpFormDialog } from "@/components/followups/FollowUpFormDialog";
 import { FollowUpHistoryDialog } from "@/components/followups/FollowUpHistoryDialog";
 import { LeadActivity } from "@/components/leads/LeadActivity";
+import { LeadAiCard } from "@/components/leads/LeadAiCard";
 import { SiteVisitCard } from "@/components/sitevisits/SiteVisitCard";
 import { FU_STATUS_META, STAGE_COLOR, fmtD, fmtT } from "@/components/followups/fuMeta";
 
@@ -265,7 +266,7 @@ export default function AdminLeadDetail() {
             <div className="space-y-3">{siteVisits.map((v) => <SiteVisitCard key={v.id} v={v} leadStage={lead.stage} onChanged={loadAll} />)}</div>}
         </TabsContent>
 
-        <TabsContent value="activity" className="mt-6"><LeadActivity leadId={id} refreshKey={`${followUps.length}-${siteVisits.length}-${lead.stage}-${commKey}`} /></TabsContent>
+        <TabsContent value="activity" className="mt-6"><LeadAiCard lead={lead} onRefreshed={loadAll} /><LeadActivity leadId={id} refreshKey={`${followUps.length}-${siteVisits.length}-${lead.stage}-${commKey}`} /></TabsContent>
 
         <TabsContent value="comms" className="mt-6">
           <div className="mb-6" data-testid="lead-comm-history"><div className="text-[10px] uppercase tracking-[0.24em] text-brand mb-2">Calls, WhatsApp &amp; SMS activity</div><CommHistory leadId={lead.id} refreshKey={commKey} /></div>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
-import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, MessageSquare, MapPinned, PhoneCall, Mic, Flame, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home, Database, Target } from "lucide-react";
+import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, MessageSquare, MapPinned, PhoneCall, Mic, Flame, Bot, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home, Database, Target } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import NoticePopup from "@/components/NoticePopup";
@@ -60,6 +60,7 @@ export default function AdminLayout() {
     // Users management: Super Admin + Admin
     if (user?.role === "super_admin" || user?.role === "admin") {
       items.splice(items.length - 1, 0, { to: "/admin/users", label: "Users", icon: ShieldCheck });
+      items.splice(items.length - 1, 0, { to: "/admin/ai", label: "AI Control Center", icon: Bot });
       items.splice(items.length - 1, 0, { to: "/admin/voice-permissions", label: "Voice Agent Access", icon: Mic });
       items.splice(items.length - 1, 0, { to: "/admin/permissions", label: "Role & Permissions", icon: KeyRound });
     }

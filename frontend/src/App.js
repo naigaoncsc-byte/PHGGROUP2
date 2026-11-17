@@ -35,6 +35,7 @@ import LocationTracking from "@/pages/admin/LocationTracking";
 import CommReports from "@/pages/admin/CommReports";
 import VoicePermissions from "@/pages/admin/VoicePermissions";
 import Habits from "@/pages/admin/Habits";
+import AiControlCenter from "@/pages/admin/AiControlCenter";
 import AdminMeetings from "@/pages/admin/Meetings";
 import AdminNotes from "@/pages/admin/Notes";
 import AdminLeadDetail from "@/pages/admin/LeadDetail";
@@ -91,6 +92,7 @@ export default function App() {
               <Route path="comm-reports" element={<CommReports />} />
               <Route path="voice-permissions" element={<VoicePermissions />} />
               <Route path="habits" element={<Habits />} />
+              <Route path="ai" element={<AiControlCenter />} />
               <Route path="todos" element={<Navigate to="/admin/tasks" replace />} />
               <Route path="meetings" element={<AdminMeetings />} />
               <Route path="notes" element={<AdminNotes />} />
