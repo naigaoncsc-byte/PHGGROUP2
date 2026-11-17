@@ -5380,8 +5380,19 @@ async def update_followup(fid: str, p: FollowUpIn, user: dict = Depends(get_curr
     lead = await db.leads.find_one({"_id": _fu_oid(d["lead_id"])})
     if p.stage not in JOURNEY_LABEL:
         raise HTTPException(400, "Invalid stage")
+    if p.stage == "site_visit" and d.get("stage") != "site_visit" and lead:
+        sv_doc = await _fu_prepare_site_visit(p, lead, user)
+        if sv_doc:
+            sv_doc["follow_up_id"] = fid
+            svr = await db.site_visits.insert_one(sv_doc)
+            p.site_visit_id = str(svr.inserted_id)
+            await _log_timeline(d["lead_id"], "site_visit", f"Site visit scheduled: {sv_doc['property_address']}", f"{sv_doc['visit_date']} {sv_doc.get('visit_time') or ''}", user=user)
     upd = p.model_dump()
+    upd.pop("site_visit", None)
     upd["lead_id"] = d["lead_id"]
+    if p.stage != d.get("stage") and lead:
+        upd["previous_stage"], upd["new_stage"] = lead.get("stage"), p.stage
+    upd["qualifying"] = p.outcome in QUALIFYING_OUTCOMES
     hist = []
     if p.assigned_to and p.assigned_to != d.get("assigned_to"):
         aid, aname = await _fu_resolve_assignee(p.assigned_to, user)
@@ -5404,7 +5415,7 @@ async def update_followup(fid: str, p: FollowUpIn, user: dict = Depends(get_curr
     upd["updated_at"] = now_iso()
     await db.follow_ups.update_one({"_id": d["_id"]}, {"$set": upd, "$push": {"history": {"$each": hist}}})
     if lead:
-        await _fu_sync_lead(lead, p.stage, upd["assigned_to"], upd["assigned_to_name"], p.next_follow_up_date or "", user)
+        await _fu_sync_lead(lead, p.stage, upd["assigned_to"], upd["assigned_to_name"], p.next_follow_up_date or "", user, outcome=p.outcome or "")
         if hist:
             await _log_timeline(d["lead_id"], "followup", "Follow-up updated: " + "; ".join(h["action"].replace("_", " ") for h in hist), user=user)
     return _fu_out(await db.follow_ups.find_one({"_id": d["_id"]}), _ist_now())
@@ -10778,7 +10789,7 @@ QUALIFYING_OUTCOMES = {"answered", "interested", "not_interested", "callback_req
 FU_OUTCOMES = {"answered": "Answered / Spoke", "not_answered": "Not answered", "busy": "Busy", "switched_off": "Switched off", "callback_requested": "Callback requested", "interested": "Interested",
                "not_interested": "Not interested", "meeting_done": "Meeting done", "message_sent": "Message sent (no reply yet)", "replied": "Customer replied"}
 FU_CONTACT_METHODS = ["Normal Call", "WhatsApp Call", "WhatsApp Message", "Meeting"]
-STAGE_OPTIONS = [{"value": k, "label": v} for k, v in JOURNEY_LABEL.items()] + [{"value": "lost", "label": "Lost / Not Interested"}]
+STAGE_OPTIONS = [{"value": k, "label": ("Lost / Not Interested" if k == "lost" else v)} for k, v in JOURNEY_LABEL.items()] + ([] if "lost" in JOURNEY_LABEL else [{"value": "lost", "label": "Lost / Not Interested"}])
 
 
 async def _sv_property_snapshots(ids: List[str]) -> List[dict]:
@@ -10893,6 +10904,11 @@ class SiteVisitFeedbackIn(BaseModel):
     remarks: Optional[str] = ""
     customer_feedback: Optional[str] = ""
     rating: Optional[int] = None
+
+    @field_validator("rating", mode="before")
+    @classmethod
+    def _empty_rating(cls, v):
+        return None if v in ("", None) else int(v)
 
 
 class SiteVisitBookIn(BaseModel):
@@ -11053,11 +11069,13 @@ async def _auto_transfer_sweep(force: bool = False) -> dict:
             continue
         if (lead.get("auto_transfer_checked_for") or "") == f"{lead.get('assigned_to')}@{start}":
             continue
-        owner = await db.users.find_one({"_id": _oid_or_none(lead["assigned_to"])}, {"name": 1, "reporting_manager_id": 1, "role": 1}) if _oid_or_none(lead["assigned_to"]) else None
-        if not owner or owner.get("role") in ("super_admin", "admin"):
+        owner = await db.users.find_one({"_id": _oid_or_none(lead["assigned_to"])}, {"name": 1, "reports_to": 1, "role": 1}) if _oid_or_none(lead["assigned_to"]) else None
+        if not owner or owner.get("role") in ("super_admin", "admin") or lead.get("assignment_type") == "auto_transfer":
             await db.leads.update_one({"_id": lead["_id"]}, {"$set": {"auto_transfer_checked_for": f"{lead.get('assigned_to')}@{start}"}})
             continue
-        mgr = await db.users.find_one({"_id": _oid_or_none(owner.get("reporting_manager_id") or "")}, {"name": 1}) if cfg["target"] == "manager" and owner.get("reporting_manager_id") else None
+        mgr = await db.users.find_one({"_id": _oid_or_none(owner.get("reports_to") or "")}, {"name": 1}) if cfg["target"] == "manager" and owner.get("reports_to") else None
+        if mgr and mgr.get("role") in ("super_admin", "admin"):
+            mgr = None
         to_id, to_name = (str(mgr["_id"]), mgr.get("name", "")) if mgr else (None, "Unassigned (Admin pool)")
         reason = f"No qualifying contact within {cfg['minutes']} minutes of assignment"
         entry = {"type": "auto_transfer", "from": lead.get("assigned_to"), "from_name": lead.get("assigned_to_name") or owner.get("name", ""), "to": to_id, "to_name": to_name, "reason": reason, "at": now_iso(), "by": None, "by_name": "System (auto-transfer)"}

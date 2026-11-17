@@ -1,0 +1,46 @@
+{
+  "summary": "Tested Habit Tracker RBAC (backend + UI), the Follow-up Stage form with Site Visit/PropertyPicker, Lead History (activity) tab, site-visit update/feedback/book, the Auto-transfer timer and cron, plus regression. Backend: 15 of 16 pytest cases pass. The one failure is critical: auto-transfer never moves a lead to the reporting manager and always sends it to the Admin pool. UI: all requested flows work, with 2 bugs: 'Lost' appears twice in the Lead Stage dropdown, and saving site-visit feedback without a rating returns 422. Habit permission matrix, per-employee override dialog, auto-transfer settings card, mobile 390px and the manager delete policy are all OK.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "_auto_transfer_sweep (POST /api/leads/auto-transfer/run, cron, GET /api/leads)", "issue": "With target='manager' the sweep reads owner.get('reporting_manager_id') from the users collection, but users store the hierarchy in 'reports_to' (reporting_manager_id only exists on lead docs). So mgr is always None and every transfer goes to 'Unassigned (Admin pool)'. Reproduced: test_tc_a has reports_to=6aee1ce6656f643b10f84f83 (Manager A), yet lead_transfer_log shows to_name 'Unassigned (Admin pool)'. Fix: query {'reports_to': 1} and use owner.get('reports_to') (line ~11056-11060).", "priority": "CRITICAL"}
+    ],
+    "minor": [
+      {"endpoint": "GET /api/followup-options", "issue": "JOURNEY_LABEL already contains 'lost': 'Lost', and STAGE_OPTIONS adds another {'value':'lost','label':'Lost / Not Interested'}. Result: 12 stages with 'lost' twice (the spec says 11). Fix: build STAGE_OPTIONS from JOURNEY_LABEL without 'lost', or override its label."},
+      {"endpoint": "POST /api/site-visits/{id}/feedback", "issue": "rating is Optional[int]. The UI sends rating:'' when no rating is picked, so the API returns 422 'Input should be a valid integer'. Either coerce ''→None in the backend (field_validator) or send null from the UI."},
+      {"endpoint": "PUT /api/follow-ups/{fid}", "issue": "update_followup calls _fu_sync_lead without outcome=p.outcome. Editing a follow-up to a qualifying outcome never sets last_qualifying_contact_at, so the auto-transfer timer is not reset. It also skips the Site Visit requirement when the stage is changed to site_visit on edit."},
+      {"endpoint": "_auto_transfer_sweep", "issue": "Design question: after a transfer to a manager, assigned_at is reset to now. If the manager makes no qualifying contact within the window, the lead cascades again to the manager's own reports_to (senior manager). Confirm this is intended."},
+      {"endpoint": "Auto-transfer testing note", "issue": "The suggested test procedure (set assigned_at 20 min ago right after enabling) cannot pass, because the sweep skips leads with assigned_at < enabled_at. The test back-dates settings.enabled_at to 60 min ago. This is expected behaviour, not a bug."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "FollowUpFormDialog stage select", "issue": "Two options, 'Lost' and 'Lost / Not Interested', share value 'lost'. This gives a duplicate React key and a duplicate data-testid fu-stage-lost (count=2).", "selector": "[data-testid='fu-stage-lost']", "priority": "MEDIUM"},
+      {"component": "SiteVisitCard feedback dialog", "issue": "Saving feedback without choosing a rating shows the error toast 'Input should be a valid integer...'. Initial fb.rating is ''. Use null.", "selector": "[data-testid='sv-fb-save']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "FollowUpFormDialog / SiteVisitCard edit", "issues": ["fu-contact-at uses the native datetime-local picker and sv-edit-date uses a native date input, while sv-date uses the shadcn DatePicker. This is inconsistent.", "HabitUserPermsDialog: when an override is set, the hint shows just 'role default' with no yes/no value (e.g. the Export row)."]},
+      {"screen": "Follow-ups list", "issue_note": "Follow-ups of soft-deleted (trashed) leads still appear in the Follow-ups list until the lead is purged.", "issues": ["Consider hiding follow-ups whose lead is in Trash"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration33_habits_followup_stages.py", "/app/test_reports/pytest/iteration33.xml"],
+  "action_items": [
+    "CRITICAL: _auto_transfer_sweep must use users.reports_to (not reporting_manager_id) to find the reporting manager",
+    "Remove the duplicate 'lost' entry from STAGE_OPTIONS (/followup-options)",
+    "Site-visit feedback: accept an empty rating (backend coercion and/or send null from SiteVisitCard)",
+    "update_followup: pass outcome to _fu_sync_lead so qualifying outcomes set on edit reset the auto-transfer timer"
+  ],
+  "critical_code_review_comments": [
+    "server.py is 11.1k lines. The Habit Tracker and Follow-up stages/auto-transfer blocks should move to separate routers/modules.",
+    "HabitLogIn.value has no ge=0 validation, so negative counts are accepted. HabitIn.target=0 is treated as a tick habit.",
+    "habits DELETE relies on the global delete_policy_middleware for the deletion_log entry. Verified that it works (module 'habits', status 'deleted').",
+    "Auto-transfer sweep loops over every assigned lead on each run (async for over db.leads.find(q)). Add an assigned_at range filter to the query (assigned_at between enabled_at and cutoff) so it doesn't scan the whole collection."
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration33_habits_followup_stages.py"],
+  "success_rate": {"backend": "94% (15/16; the auto-transfer manager-target test fails)", "frontend": "90% (all flows work; feedback-without-rating and duplicate Lost option are bugs)"},
+  "seed_data_creation": "None kept. My TEST_ leads (and their follow-ups and site visits) were purged by id, and the TEST_ habits were deleted. The tc_a habit override was reset to {}, the habit matrix was reverted, and auto-transfer was left OFF at 30 min. 3 lead_transfer_log rows from these tests remain (they reference purged TEST leads).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: cd /app/backend && pytest tests/test_iteration33_habits_followup_stages.py -n 0. TestAutoTransfer::test_flow asserts the lead goes to users.reports_to and fails until the fix lands. The test back-dates settings.lead_auto_transfer.enabled_at in Mongo. Login page is /admin/login (not /login). There is no GET /api/leads/{id}; use /api/leads/{id}/detail. Site Visits page defaults to the 'scheduled' scope; use sv-scope-completed/all for completed visits. Delete buttons with data-perm='delete' exist in the DOM but are hidden for non-admins; check visibility, not count. test_iteration21_followups.py is outdated (login without GPS → 428).",
+  "rca of the issue": "Auto-transfer: the user hierarchy field is 'reports_to' (HIER_FIELDS, _subtree_ids line 462). The sweep queries owner projection {'reporting_manager_id':1} and reads owner.get('reporting_manager_id'), which is always missing, so mgr=None → Admin pool. Duplicate Lost: JOURNEY_LABEL (line 5867) already includes 'lost', and STAGE_OPTIONS (line 10781) appends it again."
+}
