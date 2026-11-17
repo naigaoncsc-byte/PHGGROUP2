@@ -10119,6 +10119,8 @@ async def _voice_dispatch(ctx: _VoiceCtx, name: str, args: dict, session: dict) 
         return {"error": "Unknown action"}
     if not await _voice_allowed(ctx.user, spec["module"]):
         return {"error": f"Voice permission for '{VOICE_COMMAND_LABEL[spec['module']]}' is not enabled for you. Ask your administrator."}
+    if not (await _ai_settings())["agents"].get(_VOICE_MODULE_AGENT.get(spec["module"], "chat"), True):
+        return {"error": "That AI agent is switched off by the administrator in AI Control Center."}
     if name.startswith("delete_") and ctx.user.get("role") not in DELETE_ROLES:
         await db.deletion_log.insert_one({"user_id": ctx.user["id"], "user_name": ctx.user.get("name", ""), "role": ctx.user.get("role"), "module": spec["module"], "path": f"voice:{name}", "method": "VOICE", "record_id": args.get("lead_id"),
                                           "record_summary": args.get("lead_query") or "", "via": "voice_agent", "status": "blocked", "at": now_iso(), "date_ist": _ist_now().date().isoformat(), "time_ist": _ist_now().strftime("%H:%M:%S")})
@@ -10132,8 +10134,13 @@ async def _voice_dispatch(ctx: _VoiceCtx, name: str, args: dict, session: dict) 
     return await spec["fn"](ctx, args)
 
 
-def _voice_tools_for(perms: dict) -> list:
-    tools = [{"type": "function", "function": {"name": n, "description": s["desc"], "parameters": s["schema"]}} for n, s in VOICE_TOOLS.items() if perms.get(s["module"])]
+_VOICE_MODULE_AGENT = {"leads": "lead", "customers": "lead", "followups": "followup", "communications": "followup", "site_visits": "site_visit", "properties": "property_search", "deals": "lead", "payments": "mis", "attendance": "performance",
+                       "employees": "performance", "tasks": "tasks_habits", "habits": "tasks_habits", "goals": "tasks_habits", "reports": "mis", "documents": "lead", "notifications": "followup", "admin_settings": "chat"}
+
+
+def _voice_tools_for(perms: dict, agents: Optional[dict] = None) -> list:
+    agents = agents or {}
+    tools = [{"type": "function", "function": {"name": n, "description": s["desc"], "parameters": s["schema"]}} for n, s in VOICE_TOOLS.items() if perms.get(s["module"]) and agents.get(_VOICE_MODULE_AGENT.get(s["module"], "chat"), True)]
     tools.append({"type": "function", "function": {"name": "confirm_pending_action", "description": "Execute the pending action after the user says yes/haan/confirm/ok/kar do.", "parameters": {"type": "object", "properties": {}}}})
     tools.append({"type": "function", "function": {"name": "cancel_pending_action", "description": "Cancel the pending action when the user says no/nahi/cancel/rehne do.", "parameters": {"type": "object", "properties": {}}}})
     return tools
@@ -10177,7 +10184,7 @@ async def _voice_stream(request: Request, user: dict, p: VoiceChatIn):
     session["_turn"] = str(ObjectId())
     ctx = _VoiceCtx(request, {**user, "_ctx_lead_id": context.get("lead_id")})
     text = p.text.strip()[:2000]
-    chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"voice-{p.session_id}-{int(_ist_now().timestamp())}", system_message=_voice_system_prompt(user, perms, session, context)).with_model("openai", _ai_cfg["model"]).with_tools(_voice_tools_for(perms), tool_choice="auto")
+    chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"voice-{p.session_id}-{int(_ist_now().timestamp())}", system_message=_voice_system_prompt(user, perms, session, context)).with_model("openai", _ai_cfg["model"]).with_tools(_voice_tools_for(perms, _ai_cfg["agents"]), tool_choice="auto")
     reply_parts: List[str] = []
     tool_log: List[dict] = []
     user_msg = UserMessage(text=text)
@@ -10209,9 +10216,12 @@ async def _voice_stream(request: Request, user: dict, p: VoiceChatIn):
             user_msg = None
     except Exception as e:  # noqa: BLE001
         logging.exception("voice agent failure")
+        _voice_err = str(e)[:300]
         yield f"data: {json.dumps({'t': 'error', 'message': f'Voice agent error: {str(e)[:200]}'})}\n\n"
+    else:
+        _voice_err = ""
     reply = "".join(reply_parts).strip()
-    await _ai_log("voice", user, len(text) + 4000, len(reply) + sum(len(t["result"]) for t in tool_log), True, meta={"tools": [t["tool"] for t in tool_log]}, model=_ai_cfg["model"])
+    await _ai_log("voice", user, len(text) + 4000, len(reply) + sum(len(t["result"]) for t in tool_log), not _voice_err, error=_voice_err, meta={"tools": [t["tool"] for t in tool_log]}, model=_ai_cfg["model"])
     msgs = (session.get("messages") or []) + [{"role": "user", "content": text, "at": now_iso()}, {"role": "assistant", "content": reply, "at": now_iso()}]
     await db.voice_sessions.update_one({"session_id": p.session_id, "user_id": user["id"]}, {"$set": {"messages": msgs[-40:], "pending": session.get("pending"), "last_turn": session.get("_turn"), "updated_at": now_iso(), "created_at": session.get("created_at")}}, upsert=True)
     await db.voice_command_log.insert_one({"user_id": user["id"], "user_name": user.get("name", ""), "role": user.get("role"), "session_id": p.session_id, "text": text, "lang": p.lang, "reply": reply[:1000], "tools": tool_log,
@@ -11358,8 +11368,25 @@ async def _ai_gather(request: Request, user: dict, p: AiReportIn) -> dict:
             "leads_report": await ctx.call("GET", "/reports/leads", params=rng), "missed_followups": await ctx.call("GET", "/reports/missed-followups"), "overdue_followups": await ctx.call("GET", "/follow-ups", params={"scope": "overdue"}),
             "calls": await ctx.call("GET", "/comms/report", params={"period": p.period}), "habits": await ctx.call("GET", "/habits/report", params={"period": p.period, "staff_id": p.staff_id}),
             "goals": await ctx.call("GET", "/goals/dashboard", params={"staff_id": p.staff_id}), "site_visits": await ctx.call("GET", "/site-visits"), "bills": await ctx.call("GET", "/bills", params=rng), "auto_transfers": await ctx.call("GET", "/leads/auto-transfer/log", params={"limit": 50})}
+    def _trim(v, depth=0):
+        if isinstance(v, list):
+            return [_trim(x, depth + 1) for x in v[:40]]
+        if isinstance(v, dict):
+            return {k: _trim(x, depth + 1) for k, x in list(v.items())[:60] if k not in ("snapshot", "images", "history")}
+        if isinstance(v, str) and re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", v):
+            try:
+                return datetime.fromisoformat(v.replace("Z", "+00:00")).astimezone(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d %H:%M IST")
+            except ValueError:
+                return v
+        return v
+    data = _trim(data)
+    data["generated_at_ist"] = _ist_now().strftime("%Y-%m-%d %H:%M IST")
     s = json.dumps(data, default=str)
-    return json.loads(s) if len(s) < 60000 else json.loads(s[:60000].rsplit(",", 1)[0] + "}")
+    while len(s) > 60000:
+        biggest = max((k for k in data if isinstance(data[k], (list, dict))), key=lambda k: len(json.dumps(data[k], default=str)))
+        data[biggest] = {"truncated": True}
+        s = json.dumps(data, default=str)
+    return data
 
 
 @api.post("/ai/performance-summary")

@@ -1,0 +1,37 @@
+{
+  "summary": "Stage 1 AI Control Center: tested backend and frontend end to end. New suite test_iteration35_ai_control_center.py passes 20/20. It covers: settings GET (gpt-6-sol, 12 agents_meta, calling/whatsapp/automation disabled with a stage note); lead disabled → 503, then 200 with hot|warm|cold; detail includes ai_summary; daily_request_limit 1 → 429; bad model → 400; telecaller 403; a TEST_ 'admin' role user gets 403 when toggling agents but 200 when changing the spend limit; performance summary is cached on the second call and refresh gives cached:false; weekly and monthly MIS; /ai/reports; /ai/activity rows carry agent/model/tokens/cost/ok; health shows openai configured and the others pending; retention 200 for super admin and 403 for manager; auto lead AI fills ai_summary within ~15s of a telecaller creating a lead; duplicate scan returns 200 for admin, is scoped for manager A (B cannot see A's group), and gives telecaller 403; a voice chat adds an ai_usage_log row (agent voice, model gpt-6-sol); with voice disabled the stream sends a 'switched off' error event. UI as Super Admin: nav item present, 12 cards with status badges, followup toggle goes Disabled and back to Enabled, stage toggles are disabled. Insights: daily and weekly runs both render, refresh shows the toast. Settings: model select saves with a toast, spend limit saves on blur, lead-auto switch toggles. Activity tab lists 14 rows. Health: openai OK, whatsapp/retell/maps/n8n Not configured. Lead detail History tab: lead-ai-card shows, refresh is disabled while busy, then the toast 'AI summary refreshed' appears and the priority badge shows. Mobile 390px has no document overflow and the tab bar scrolls (overflow-x auto). Telecaller: no nav item; /admin/ai shows a 'Forbidden' toast. Regression: voice panel reply works, and the Leads, Follow-ups, Habits and Permissions pages load. iter34 suite plus iter31: 33/34 pass. The one failure is LLM non-determinism: the manager's voice delete was refused in text without a tool call, so the delete is still blocked. Settings were restored (limit 500, model gpt-6-sol, non-stage agents on, lead_ai_auto on) and the test data was purged.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "AI agents chat/followup/site_visit/property_search/tasks_habits", "issue": "These toggles have no server-side effect. _ai_guard is only called with 'voice', 'lead', 'performance' and 'mis'. The voice_module mapping in AI_AGENTS is never used to filter the voice tools (_voice_tools_for ignores the agent settings). Switching the 'Follow-up Agent' off in the UI still lets voice create and read follow-ups. The 'chat' toggle is also not checked by anything."},
+      {"endpoint": "_voice_stream", "issue": "_ai_log('voice', ..., ok=True) runs even when the try block caught an exception ('Voice agent error'). Voice failures are therefore logged as successful and never show in /ai/health errors."},
+      {"endpoint": "_ai_gather", "issue": "The payload is truncated with s[:60000].rsplit(',',1)[0] + '}'. This does not close nested arrays or objects, so json.loads will raise and give a 500 once the gathered data is over 60KB (likely as data grows, e.g. monthly with many site visits). Truncate per key or trim lists instead. It passes today."},
+      {"endpoint": "_ai_guard", "issue": "Checking the limit and then logging is not atomic. Concurrent requests (auto lead AI fires on every lead create/update/follow-up) can go past daily_request_limit. Also, auto lead AI uses up the shared daily quota (500) on every lead edit, which could starve the manual reports and voice."},
+      {"endpoint": "/ai/performance-summary (daily)", "issue": "The facts sent to the LLM mix UTC 'at' timestamps with an IST date. Around IST midnight the model said 'the report was generated before that day began'. A daily cache made just after midnight is also served stale all day unless refreshed."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "AiControlCenter (non-admin)", "issue": "A telecaller opening /admin/ai sees 'Loading…' forever plus 2 duplicate 'Forbidden' toasts. It should render an access-denied state, or the route should be role-guarded.", "selector": "[data-testid='ai-control-center']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "AI Control Center → Settings", "issues": ["Escalation rules, limit and retention inputs save on every blur, even with no change, which spams 'Saved' toasts", "Daily MIS time uses the browser's native time picker (input type=time)", "The Health and Activity tab fetches have no .catch, so failures give an unhandled rejection with no error UI"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration35_ai_control_center.py", "/app/backend/tests/iter35_ui_seed.py", "/app/test_reports/pytest/iter35.xml"],
+  "action_items": [
+    "Enforce the per-agent toggles (followup, site_visit, property_search, tasks_habits, chat) server-side, e.g. filter the voice tools by AI_AGENTS voice_module when the agent is disabled, or mark these cards as informational",
+    "Log voice failures with ok=False in _voice_stream",
+    "Replace the naive 60KB JSON string truncation in _ai_gather with safe list trimming",
+    "Show an access-denied state on /admin/ai for unauthorised roles and de-duplicate the Forbidden toast",
+    "Optional: only save settings inputs on blur when the value changed"
+  ],
+  "critical_code_review_comments": ["The agent toggles are mostly cosmetic apart from voice, lead, performance and mis", "voice ok=True logged even on exception", "Unsafe JSON truncation in _ai_gather", "Non-atomic limit guard", "server.py is 11.4k lines and should be split into routers"],
+  "updated_files": ["/app/backend/tests/test_iteration35_ai_control_center.py", "/app/backend/tests/iter35_ui_seed.py"],
+  "success_rate": {"backend": "100% (20/20)", "frontend": "100% of requested flows"},
+  "seed_data_creation": "TEST_ leads (soft-deleted after the run) and a TEST_AI Admin user test_admin_ai_*@propertyhubs.com (hard-deleted). The UI lead was created via iter35_ui_seed.py and purged.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: cd /app/backend && pytest tests/test_iteration35_ai_control_center.py -n 0 (~90s, real LLM calls). Its fixture restores the AI settings. UI: /admin/login with geolocation granted; dismiss notice-dismiss and agenda-close; the voice panel opens via voice-mic-btn (not voice-launch). iter31 test_manager_voice_delete_blocked is flaky because the LLM sometimes refuses without calling a tool."
+}

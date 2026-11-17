@@ -52,10 +52,14 @@ export default function AiControlCenter() {
   const [health, setHealth] = useState(null);
   const [activity, setActivity] = useState([]);
   const [dups, setDups] = useState(null);
-  const load = () => api.get("/ai/settings").then((r) => setS(r.data)).catch((e) => toast.error(formatApiError(e.response?.data?.detail)));
-  useEffect(() => { load(); api.get("/leads/duplicates/scan").then((r) => setDups(r.data.total_groups)).catch(() => {}); }, []);
-  useEffect(() => { if (tab === "health") api.get("/ai/health").then((r) => setHealth(r.data)); if (tab === "activity") api.get("/ai/activity").then((r) => setActivity(r.data.items)); }, [tab]);
+  const [forbidden, setForbidden] = useState(false);
+  const isAdmin = ["super_admin", "admin"].includes(user?.role);
+  const load = () => api.get("/ai/settings").then((r) => setS(r.data)).catch((e) => { if (e.response?.status === 403) setForbidden(true); else toast.error(formatApiError(e.response?.data?.detail)); });
+  useEffect(() => { if (!isAdmin) { setForbidden(true); return; } load(); api.get("/leads/duplicates/scan").then((r) => setDups(r.data.total_groups)).catch(() => {}); }, [isAdmin]);
+  useEffect(() => { const err = (e) => toast.error(formatApiError(e.response?.data?.detail)); if (tab === "health") api.get("/ai/health").then((r) => setHealth(r.data)).catch(err); if (tab === "activity") api.get("/ai/activity").then((r) => setActivity(r.data.items)).catch(err); }, [tab]);
   const save = async (patch, msg = "Saved") => { try { const { data } = await api.put("/ai/settings", patch); setS(data); toast.success(msg); } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); } };
+  const saveIf = (key, value, current) => { if (String(value) !== String(current)) save({ [key]: value }); };
+  if (forbidden) return <div className="rounded-xl border border-border bg-card p-10 text-center max-w-lg mx-auto" data-testid="ai-forbidden"><ShieldCheck className="mx-auto text-destructive mb-3" size={28} /><div className="font-display text-2xl">Admin only</div><p className="text-muted-foreground mt-2">The AI Control Center is available to Admin and Super Admin.</p></div>;
   if (!s) return <div className="text-sm text-muted-foreground">Loading…</div>;
   return (
     <div className="space-y-5" data-testid="ai-control-center">
@@ -89,16 +93,16 @@ export default function AiControlCenter() {
           <div className="rounded-xl border border-border bg-card p-4 space-y-3">
             <div className="font-display text-lg">Model & limits</div>
             <label className="text-xs block">OpenAI model<select value={s.model} onChange={(e) => save({ model: e.target.value }, "Model updated")} className="mt-1 h-9 w-full rounded-md border border-border bg-background px-2 text-sm" data-testid="ai-model">{s.models.map((m) => <option key={m} value={m}>{m}</option>)}</select></label>
-            <label className="text-xs block">Monthly spending limit (USD)<Input type="number" min={1} defaultValue={s.monthly_spend_limit_usd} onBlur={(e) => save({ monthly_spend_limit_usd: Number(e.target.value) })} data-testid="ai-spend-limit" /></label>
-            <label className="text-xs block">Daily request limit<Input type="number" min={1} defaultValue={s.daily_request_limit} onBlur={(e) => save({ daily_request_limit: Number(e.target.value) })} data-testid="ai-daily-limit" /></label>
-            <label className="text-xs block">Data retention (days) for AI/voice logs<Input type="number" min={7} defaultValue={s.retention_days} onBlur={(e) => save({ retention_days: Number(e.target.value) })} data-testid="ai-retention" /></label>
+            <label className="text-xs block">Monthly spending limit (USD)<Input type="number" min={1} defaultValue={s.monthly_spend_limit_usd} onBlur={(e) => saveIf("monthly_spend_limit_usd", Number(e.target.value), s.monthly_spend_limit_usd)} data-testid="ai-spend-limit" /></label>
+            <label className="text-xs block">Daily request limit<Input type="number" min={1} defaultValue={s.daily_request_limit} onBlur={(e) => saveIf("daily_request_limit", Number(e.target.value), s.daily_request_limit)} data-testid="ai-daily-limit" /></label>
+            <label className="text-xs block">Data retention (days) for AI/voice logs<Input type="number" min={7} defaultValue={s.retention_days} onBlur={(e) => saveIf("retention_days", Number(e.target.value), s.retention_days)} data-testid="ai-retention" /></label>
             {isSuper && <Button size="sm" variant="outline" onClick={() => api.post("/ai/retention/run").then((r) => toast.success(`Purged: ${JSON.stringify(r.data.deleted)}`)).catch((e) => toast.error(formatApiError(e.response?.data?.detail)))} data-testid="ai-retention-run">Run retention clean-up now</Button>}
           </div>
           <div className="rounded-xl border border-border bg-card p-4 space-y-3">
             <div className="font-display text-lg">Automation rules</div>
             <label className="flex items-center justify-between text-sm">Automatic AI lead summary & priority on every lead update<Switch checked={!!s.lead_ai_auto} onCheckedChange={(v) => save({ lead_ai_auto: v })} data-testid="ai-lead-auto" /></label>
             <div className="text-sm">Unattended-lead threshold & auto-reassignment: configured in <Link to="/admin/settings" className="text-brand underline">System Settings → Lead auto-transfer</Link>.</div>
-            <label className="text-xs block">Escalation rules<Textarea rows={3} defaultValue={s.escalation_rules} onBlur={(e) => save({ escalation_rules: e.target.value })} data-testid="ai-escalation" /></label>
+            <label className="text-xs block">Escalation rules<Textarea rows={3} defaultValue={s.escalation_rules} onBlur={(e) => saveIf("escalation_rules", e.target.value, s.escalation_rules)} data-testid="ai-escalation" /></label>
             <div className="grid grid-cols-3 gap-2 text-xs">
               <label>Daily MIS time<Input type="time" defaultValue={s.report_schedule?.daily_mis} onBlur={(e) => save({ report_schedule: { ...s.report_schedule, daily_mis: e.target.value } })} data-testid="ai-sched-daily" /></label>
               <label>Weekly day<select defaultValue={s.report_schedule?.weekly_day} onChange={(e) => save({ report_schedule: { ...s.report_schedule, weekly_day: e.target.value } })} className="mt-1 h-9 w-full rounded-md border border-border bg-background px-1 text-sm">{["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((d) => <option key={d}>{d}</option>)}</select></label>
