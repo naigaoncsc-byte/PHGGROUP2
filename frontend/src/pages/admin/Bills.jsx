@@ -9,7 +9,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Plus, FileText, Eye, CopyPlus, Printer, Download, MessageCircle, Trash2, Search, X } from "lucide-react";
+import { Plus, FileText, Eye, CopyPlus, Printer, Download, MessageCircle, Trash2, Search, X, FileType2 } from "lucide-react";
+import { downloadBill, openBillPdf } from "@/lib/billDownload";
 import { ExportImportBar } from "@/components/ExportImportBar";
 
 const STATUS_LABEL = { paid: "Paid", partially_paid: "Partially Paid", unpaid: "Unpaid" };
@@ -44,23 +45,11 @@ export default function Bills() {
   const search = (e) => { e?.preventDefault(); load(); };
   const clearFilters = () => { setFilters({ customer: "", builder: "", project: "", flat: "", bill_no: "", date_from: "", date_to: "", payment_status: "all" }); setTimeout(load, 50); };
 
-  const downloadPdf = async (b) => {
-    try {
-      const res = await api.get(`/bills/${b.id}/pdf`, { responseType: "blob" });
-      const url = URL.createObjectURL(res.data);
-      const a = document.createElement("a"); a.href = url; a.download = `${b.bill_no.replace(/\//g, "_")}.pdf`; a.click();
-      URL.revokeObjectURL(url);
-    } catch { toast.error("Download failed"); }
-  };
-
-  const printBill = async (b) => {
-    try {
-      const res = await api.get(`/bills/${b.id}/pdf`, { responseType: "blob" });
-      const url = URL.createObjectURL(res.data);
-      const w = window.open(url, "_blank");
-      if (w) setTimeout(() => w.print(), 1200);
-    } catch { toast.error("Print failed"); }
-  };
+  const [perms, setPerms] = useState({});
+  useEffect(() => { api.get("/bills-me-permissions").then((r) => setPerms(r.data.permissions || {})).catch(() => {}); }, []);
+  const downloadPdf = async (b) => { const r = await downloadBill(b, "pdf"); if (r === "verification_required" && perms.edit_invoice) navigate(`/admin/bills/${b.id}/edit`); };
+  const downloadDocx = async (b) => { const r = await downloadBill(b, "docx"); if (r === "verification_required" && perms.edit_invoice) navigate(`/admin/bills/${b.id}/edit`); };
+  const printBill = (b) => openBillPdf(b, true);
 
   const duplicateBill = async (b) => {
     try {
@@ -184,11 +173,12 @@ export default function Bills() {
                 <td className="px-4 py-3 text-right text-xs text-red-600">{fmt(b.balance_due)}</td>
                 <td className="px-4 py-3"><span className={`text-[10px] uppercase tracking-widest px-2 py-0.5 rounded border ${STATUS_STYLE[b.payment_status]}`} data-testid={`bill-status-${b.id}`}>{STATUS_LABEL[b.payment_status]}</span></td>
                 <td className="px-4 py-3 text-right whitespace-nowrap">
-                  <Button variant="ghost" size="sm" asChild data-testid={`bill-view-${b.id}`} title="View"><Link to={`/admin/bills/${b.id}/edit?view=1`}><Eye size={14} /></Link></Button>
-                  {canEdit && <Button variant="ghost" size="sm" asChild data-testid={`bill-edit-${b.id}`} title="Edit"><Link to={`/admin/bills/${b.id}/edit`}><FileText size={14} className="text-brand" /></Link></Button>}
+                  <Button variant="ghost" size="sm" asChild data-testid={`bill-view-${b.id}`} title="View"><Link to={`/admin/bills/${b.id}`}><Eye size={14} /></Link></Button>
+                  {perms.edit_invoice && <Button variant="ghost" size="sm" asChild data-testid={`bill-edit-${b.id}`} title="Edit Invoice"><Link to={`/admin/bills/${b.id}/edit`}><FileText size={14} className="text-brand" /></Link></Button>}
                   {canEdit && <Button variant="ghost" size="sm" onClick={() => duplicateBill(b)} data-testid={`bill-dup-${b.id}`} title="Duplicate"><CopyPlus size={14} /></Button>}
                   <Button variant="ghost" size="sm" onClick={() => printBill(b)} data-testid={`bill-print-${b.id}`} title="Print"><Printer size={14} /></Button>
-                  <Button variant="ghost" size="sm" onClick={() => downloadPdf(b)} data-testid={`bill-download-${b.id}`} title="Download PDF"><Download size={14} /></Button>
+                  <Button variant="ghost" size="sm" onClick={() => downloadPdf(b)} disabled={perms.download === false} data-testid={`bill-download-${b.id}`} title="Download PDF"><Download size={14} /></Button>
+                  <Button variant="ghost" size="sm" onClick={() => downloadDocx(b)} disabled={perms.download === false} data-testid={`bill-docx-${b.id}`} title="Download Word (.docx)"><FileType2 size={14} /></Button>
                   <Button variant="ghost" size="sm" onClick={() => openShare(b)} data-testid={`bill-whatsapp-${b.id}`} title="Share on WhatsApp"><MessageCircle size={14} className="text-emerald-600" /></Button>
                   {canEdit && <Button data-perm="delete" variant="ghost" size="sm" onClick={() => deleteBill(b)} data-testid={`bill-delete-${b.id}`} title="Delete"><Trash2 size={14} className="text-destructive" /></Button>}
                 </td>

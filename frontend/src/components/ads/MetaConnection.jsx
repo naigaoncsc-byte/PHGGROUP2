@@ -7,7 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { CheckCircle2, XCircle, RefreshCw, ShieldAlert, Link2 } from "lucide-react";
 import { fmtIst } from "./adsShared";
 
-const Flag = ({ ok, label }) => <span className={`inline-flex items-center gap-1 text-xs ${ok ? "text-emerald-700" : "text-red-700"}`}>{ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />}{label}</span>;
+const Flag = ({ ok, label, id }) => <span className={`inline-flex items-center gap-1 text-xs ${ok ? "text-emerald-700" : "text-red-700"}`} data-testid={id || `ads-flag-${label.split(" ")[0].toLowerCase()}`} data-ok={ok ? "1" : "0"}>{ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />}{label}</span>;
 
 export function MetaConnection({ conn, reload, isSuper }) {
   const [form, setForm] = useState({ page_id: "", ig_user_id: "", ad_account_id: "" });
@@ -24,7 +24,7 @@ export function MetaConnection({ conn, reload, isSuper }) {
       <div className="rounded-xl border border-border bg-card p-4 space-y-3">
         <div className="flex items-center justify-between"><div className="font-display text-lg inline-flex items-center gap-2"><Link2 size={16} />Meta account connection</div><span className={`text-[10px] uppercase tracking-widest px-2 py-0.5 rounded ${conn.live ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`} data-testid="ads-mode-badge">{conn.live ? "LIVE" : "TEST MODE — publishing disabled"}</span></div>
         <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
-          <Flag ok={conn.config.app_id} label="META_APP_ID" /><Flag ok={conn.config.app_secret} label="META_APP_SECRET" /><Flag ok={conn.config.system_user_token} label="META_SYSTEM_USER_TOKEN" /><Flag ok={conn.config.verify_token} label="META_VERIFY_TOKEN" />
+          <Flag ok={conn.config.app_id} label="META_APP_ID" id="ads-key-app-id" /><Flag ok={conn.config.app_secret} label="META_APP_SECRET" id="ads-key-app-secret" /><Flag ok={conn.config.system_user_token} label="META_SYSTEM_USER_TOKEN" id="ads-key-token" /><Flag ok={conn.config.verify_token} label="META_VERIFY_TOKEN" id="ads-key-verify" />
         </div>
         <p className="text-xs text-muted-foreground">Keys are stored only on the server (Secrets). Graph API {conn.config.api_version}. Webhook: <code>{conn.webhook_url}</code></p>
         <div className="grid sm:grid-cols-3 gap-2">

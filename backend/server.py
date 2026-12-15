@@ -6677,6 +6677,15 @@ class BillIn(BaseModel):
     payment_status: Optional[str] = "unpaid"  # paid / partially_paid / unpaid (auto)
     remarks: Optional[str] = ""
     terms: Optional[str] = None  # default from company settings
+    # Edit-Invoice extensions (Module: Sale Bill editing)
+    customer_gstin: Optional[str] = ""
+    due_date: Optional[str] = ""
+    reference_number: Optional[str] = ""
+    items: Optional[List[dict]] = None
+    company: Optional[dict] = None
+    bank: Optional[dict] = None
+    signatory_name: Optional[str] = ""
+    details_verified: Optional[bool] = None
 
 
 def _num(v):
@@ -6735,6 +6744,10 @@ BILL_ROLES_EDIT = ("super_admin", "admin", "senior_manager", "manager", "account
 
 def _bill_out(d: dict) -> dict:
     d["id"] = str(d.pop("_id"))
+    d["verification_required"] = not bool(d.get("company"))
+    d.setdefault("items", [])
+    if d.get("final_payable") is not None and not d.get("amount_in_words"):
+        d["amount_in_words"] = _amount_in_words(d.get("final_payable") or 0)
     for k in ("created_at", "updated_at"):
         if isinstance(d.get(k), datetime):
             d[k] = d[k].isoformat()
@@ -6754,7 +6767,16 @@ async def create_bill(payload: BillIn, user: dict = Depends(require_role(*BILL_R
         body["bill_date"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     if not body.get("terms"):
         body["terms"] = (await _get_company_profile())["bill_terms"]
-    body = _bill_compute(body)
+    if body.get("company") or body.get("bank"):
+        await _bill_require(user, "edit_company_bank")
+    body["company"] = _bill_clean_company(body.get("company")) or await _default_company_snapshot()
+    body["bank"] = _bill_clean_bank(body.get("bank")) if body.get("bank") is not None else await _default_bank_snapshot()
+    if body.get("signatory_name"):
+        body["company"]["signatory_name"] = body["signatory_name"]
+    body = _bill_items_compute(body)
+    body = _bill_apply_qr(body, None)
+    body["details_verified"] = True
+    body["edit_history"] = []
     now = datetime.now(timezone.utc)
     body["created_at"] = now
     body["updated_at"] = now
@@ -6817,6 +6839,7 @@ async def get_bill(bid: str, user: dict = Depends(require_role(*BILL_ROLES_VIEW)
 
 @api.patch("/bills/{bid}")
 async def update_bill(bid: str, payload: BillIn, user: dict = Depends(require_role(*BILL_ROLES_EDIT))):
+    await _bill_require(user, "edit_invoice")
     try:
         existing = await db.bills.find_one({"_id": ObjectId(bid)})
     except Exception:
@@ -6824,6 +6847,22 @@ async def update_bill(bid: str, payload: BillIn, user: dict = Depends(require_ro
     if not existing:
         raise HTTPException(404, "Not found")
     body = payload.model_dump()
+    new_company = _bill_clean_company(body.get("company"))
+    new_bank = _bill_clean_bank(body.get("bank")) if body.get("bank") is not None else None
+    if body.get("signatory_name") and new_company is not None:
+        new_company["signatory_name"] = body["signatory_name"]
+    company_changed = new_company is not None and new_company != (existing.get("company") or {})
+    bank_changed = new_bank is not None and new_bank != (existing.get("bank") or {})
+    if (company_changed or bank_changed) and not (await _bill_perms(user)).get("edit_company_bank"):
+        raise HTTPException(403, "You need the 'Edit Invoice Company & Bank Details' permission to change the company or bank details on this invoice.")
+    if not existing.get("company") and new_company is None:
+        raise HTTPException(409, {"code": "verification_required", "message": "This invoice has no saved company / bank details. Verify them in the Company & Bank section before saving."})
+    body["company"] = new_company if new_company is not None else existing.get("company")
+    body["bank"] = new_bank if new_bank is not None else (existing.get("bank") or {})
+    body["details_verified"] = True
+    if not existing.get("company"):
+        body["details_verified_by"] = user.get("name") or user.get("email")
+        body["details_verified_at"] = now_iso()
     if not body.get("bill_no"):
         body["bill_no"] = existing.get("bill_no")
     elif body["bill_no"] != existing.get("bill_no"):
@@ -6834,11 +6873,16 @@ async def update_bill(bid: str, payload: BillIn, user: dict = Depends(require_ro
         body["bill_date"] = existing.get("bill_date")
     if not body.get("terms"):
         body["terms"] = existing.get("terms") or (await _get_company_profile())["bill_terms"]
-    body = _bill_compute(body)
+    if body.get("items") is None:
+        body["items"] = existing.get("items") or []
+    body = _bill_items_compute(body)
+    body = _bill_apply_qr(body, existing)
+    changes = _bill_diff(existing, body)
     body["updated_at"] = datetime.now(timezone.utc)
     body["updated_by_id"] = user.get("id")
     body["updated_by_name"] = user.get("name") or user.get("email")
-    await db.bills.update_one({"_id": ObjectId(bid)}, {"$set": body})
+    entry = {"at": now_iso(), "at_ist": _ist_now().strftime("%Y-%m-%d %H:%M IST"), "by_id": user.get("id"), "by_name": user.get("name") or user.get("email"), "changes": changes}
+    await db.bills.update_one({"_id": ObjectId(bid)}, {"$set": body, "$push": {"edit_history": entry}})
     d = await db.bills.find_one({"_id": ObjectId(bid)})
     return _bill_out(d)
 
@@ -6877,7 +6921,48 @@ async def duplicate_bill(bid: str, user: dict = Depends(require_role(*BILL_ROLES
 
 
 # ---------- Bill PDF (A4 professional) ----------
+def _bill_image_bytes_sync(url: str) -> Optional[bytes]:
+    if not url:
+        return None
+    if url.startswith("data:image"):
+        try:
+            return base64.b64decode(url.split(",", 1)[1])
+        except Exception:  # noqa: BLE001
+            return None
+    return _BILL_IMG_CACHE.get(url)
+
+
+_BILL_IMG_CACHE: dict = {}
+
+
+async def _bill_prefetch_images(bill: dict, company: dict) -> None:
+    """Resolve logo / signature / stamp / QR bytes asynchronously so the sync PDF builder can embed them."""
+    company = bill.get("company") or company
+    for url in (company.get("logo_url"), company.get("signature_url"), company.get("stamp_url"), bill.get("qr_data_url")):
+        if url and not url.startswith("data:image") and url not in _BILL_IMG_CACHE:
+            data = await _bill_image_bytes(url)
+            if data:
+                _BILL_IMG_CACHE[url] = data
+    if len(_BILL_IMG_CACHE) > 200:
+        _BILL_IMG_CACHE.clear()
+
+
+def _bill_clean_company(c: Optional[dict]) -> Optional[dict]:
+    if not c or not str(c.get("company_name") or "").strip():
+        return None
+    return {**{k: str(c.get(k) or "").strip() for k in BILL_COMPANY_FIELDS}, "profile_id": str(c.get("profile_id") or ""), "signatory_name": str(c.get("signatory_name") or "").strip(), "signature_url": str(c.get("signature_url") or ""), "stamp_url": str(c.get("stamp_url") or "")}
+
+
+def _bill_clean_bank(b: Optional[dict]) -> dict:
+    if not b:
+        return {}
+    out = {k: str(b.get(k) or "").strip() for k in BILL_BANK_FIELDS}
+    out["account_id"] = str(b.get("account_id") or "")
+    return out if any(out[k] for k in BILL_BANK_FIELDS) else {}
+
+
 def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
+    company = bill.get("company") or company
     from reportlab.lib.pagesizes import A4
     from reportlab.lib import colors
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -6926,15 +7011,26 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
             return "Rs. 0.00"
 
     # ---------- HEADER ----------
-    hdr_text = Table([
-        [Paragraph(company.get("company_name", "PROPERTY HUB"), co_name)],
-        [Paragraph("Real Estate & Legal Consultancy", co_sub)],
-        [Paragraph(f"MahaRERA Registration Number: {company.get('rera_number', '')}", co_small)],
-        [Paragraph(f"{company.get('office_address', '')}  ·  Mob: {company.get('mobile', '')}  ·  {company.get('email', '')}  ·  {company.get('website', '')}", co_small)],
-    ], colWidths=[146*mm])
+    R = _bill_rows(bill, company)
+    hdr_rows = [[Paragraph(company.get("company_name") or "PROPERTY HUB", co_name)], [Paragraph("Real Estate & Legal Consultancy", co_sub)]]
+    ids_line = "    |    ".join(f"{k}: {v}" for k, v in R["company"])
+    if ids_line:
+        hdr_rows.append([Paragraph(ids_line, co_small)])
+    contact = "  ·  ".join(x for x in [company.get("office_address"), f"Mob: {company.get('mobile')}" if company.get("mobile") else "", company.get("email"), company.get("website")] if x)
+    if contact:
+        hdr_rows.append([Paragraph(contact, co_small)])
+    hdr_text = Table(hdr_rows, colWidths=[146*mm])
     hdr_text.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1)]))
     from reportlab.platypus import Image as _RLImage
-    logo_cell = _RLImage(BRAND_LOGO_PATH, width=34*mm, height=22.6*mm) if os.path.exists(BRAND_LOGO_PATH) else Paragraph("", co_small)
+    logo_cell = Paragraph("", co_small)
+    _logo_bytes = _bill_image_bytes_sync(company.get("logo_url") or "")
+    if _logo_bytes:
+        try:
+            logo_cell = _RLImage(io.BytesIO(_logo_bytes), width=34*mm, height=22.6*mm, kind="proportional")
+        except Exception:  # noqa: BLE001
+            _logo_bytes = None
+    if not _logo_bytes and os.path.exists(BRAND_LOGO_PATH):
+        logo_cell = _RLImage(BRAND_LOGO_PATH, width=34*mm, height=22.6*mm)
     hdr = Table([[logo_cell, hdr_text]], colWidths=[36*mm, 146*mm])
     hdr.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), NAVY),
@@ -6947,9 +7043,10 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
     ]))
 
     # ---------- BILL / INVOICE TITLE + META ----------
+    meta_extra = "<br/>".join(f"<b>{k}:</b> {v}" for k, v in R["meta"] if k in ("Due Date", "Reference No"))
     meta = Table([[
         Paragraph("<b>BILL / INVOICE</b>", bill_title),
-        Paragraph(f"<b>Invoice No:</b> {bill.get('bill_no', '')}", val),
+        Paragraph(f"<b>Invoice No:</b> {bill.get('bill_no', '')}" + (f"<br/>{meta_extra}" if meta_extra else ""), val),
         Paragraph(f"<b>Invoice Date:</b> {bill.get('bill_date', '')}", val),
     ]], colWidths=[82*mm, 55*mm, 45*mm])
     meta.setStyle(TableStyle([
@@ -6964,6 +7061,23 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
 
     def section_table(title, rows, widths=(45*mm, 45.5*mm, 45*mm, 46.5*mm)):
         """rows = list of 2-tuples or 4-tuples (label, value) pairs."""
+        cleaned = []
+        for r in rows:
+            if len(r) == 2:
+                if r[1] not in (None, "", "—", 0, 0.0, "Rs. 0.00"):
+                    cleaned.append(r)
+            else:
+                l_ok = r[1] not in (None, "", "—", 0, 0.0, "Rs. 0.00")
+                r_ok = r[3] not in (None, "", "—", 0, 0.0, "Rs. 0.00")
+                if l_ok and r_ok:
+                    cleaned.append(r)
+                elif l_ok:
+                    cleaned.append((r[0], r[1]))
+                elif r_ok:
+                    cleaned.append((r[2], r[3]))
+        rows = cleaned
+        if not rows:
+            return Spacer(1, 0)
         data = [[Paragraph(f"<b>{title}</b>", sect), "", "", ""]]
         for r in rows:
             if len(r) == 2:
@@ -6994,7 +7108,8 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
     cust_tbl = section_table("CUSTOMER / PURCHASER DETAILS", [
         ("Customer Name", bill.get("customer_name"), "Joint Purchaser", bill.get("joint_purchaser_name")),
         ("Mobile", bill.get("customer_mobile"), "Email", bill.get("customer_email")),
-        ("PAN", bill.get("customer_pan"), "Address", bill.get("customer_address")),
+        ("PAN", bill.get("customer_pan"), "GSTIN", bill.get("customer_gstin")),
+        ("Billing Address", bill.get("customer_address")),
     ])
 
     build_tbl = section_table("BUILDER / DEVELOPER DETAILS", [
@@ -7021,18 +7136,19 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
     ])
 
     # ---------- CHARGES SUMMARY ----------
-    charges_rows = [["PARTICULARS", "AMOUNT (Rs.)"]]
-    if _num(bill.get("brokerage_pct")):
-        charges_rows.append([f"Brokerage ({bill.get('brokerage_pct'):g}% of agreement value)", fmt_inr(bill.get("brokerage_amount"))])
+    if bill.get("items"):
+        charges_rows = [["DESCRIPTION", "QTY", "RATE (Rs.)", "DISC.", "TAX", "AMOUNT (Rs.)"]]
+        for it in bill["items"]:
+            charges_rows.append([Paragraph(it.get("description") or "Service", val), f"{_num(it.get('qty')):g}", f"{_num(it.get('rate')):,.2f}", f"{_num(it.get('discount')):,.2f}" if _num(it.get("discount")) else "", f"{_num(it.get('tax_rate')):g}%" if _num(it.get("tax_rate")) else "", f"{_num(it.get('total')):,.2f}"])
+        for k, v in R["totals"]:
+            charges_rows.append([k, "", "", "", "", v])
+        ch_tbl = Table(charges_rows, colWidths=[74*mm, 14*mm, 28*mm, 22*mm, 14*mm, 30*mm])
+        _extra_style = [("SPAN", (0, i), (4, i)) for i in range(len(charges_rows) - len(R["totals"]), len(charges_rows))] + [("ALIGN", (1, 0), (-1, -1), "RIGHT"), ("FONTNAME", (0, len(charges_rows) - len(R["totals"])), (-1, -1), _FB)]
     else:
-        charges_rows.append(["Brokerage / Service Charges", fmt_inr(bill.get("brokerage_amount"))])
-    charges_rows.append(["Documentation Charges", fmt_inr(bill.get("documentation_charges"))])
-    charges_rows.append(["Other Charges", fmt_inr(bill.get("other_charges"))])
-    charges_rows.append(["Tax / GST", fmt_inr(bill.get("tax_gst"))])
-    charges_rows.append(["Discount", f"- {fmt_inr(bill.get('discount'))}"])
-    charges_rows.append(["FINAL PAYABLE AMOUNT", fmt_inr(bill.get("final_payable"))])
-    ch_tbl = Table(charges_rows, colWidths=[122*mm, 60*mm])
-    ch_tbl.setStyle(TableStyle([
+        charges_rows = [["PARTICULARS", "AMOUNT (Rs.)"]] + [[k, v] for k, v in R["charges"]] + [[k, v] for k, v in R["totals"]]
+        ch_tbl = Table(charges_rows, colWidths=[122*mm, 60*mm])
+        _extra_style = []
+    ch_tbl.setStyle(TableStyle(_extra_style + [
         ("BACKGROUND", (0, 0), (-1, 0), NAVY),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("FONTNAME", (0, 0), (-1, 0), _FB),
@@ -7058,6 +7174,20 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
         ("Payment Mode", bill.get("payment_mode"), "Transaction / UTR / Cheque No.", bill.get("transaction_ref")),
         ("Balance Due", f"{fmt_inr(bill.get('balance_due'))}", "Payment Status", pay_status_lbl),
     ])
+
+    words_tbl = Table([[Paragraph(f"<b>Amount in words:</b> {R['amount_in_words']}", val)]], colWidths=[182*mm])
+    words_tbl.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, LINE), ("BACKGROUND", (0, 0), (-1, -1), SOFT), ("LEFTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+    bank_tbl = None
+    if R["bank"] or bill.get("qr_data_url"):
+        bank_inner = section_table("COMPANY BANK / PAYMENT DETAILS", [(k, v) for k, v in R["bank"]], widths=(45*mm, 45.5*mm, 45*mm, 46.5*mm) if not bill.get("qr_data_url") else (36*mm, 36*mm, 36*mm, 38*mm))
+        qr_bytes = _bill_image_bytes_sync(bill.get("qr_data_url") or "")
+        if qr_bytes:
+            qr_cell = Table([[_RLImage(io.BytesIO(qr_bytes), width=28*mm, height=28*mm)], [Paragraph("Scan to pay via UPI", small_g)]], colWidths=[34*mm])
+            qr_cell.setStyle(TableStyle([("ALIGN", (0, 0), (-1, -1), "CENTER"), ("BOX", (0, 0), (-1, -1), 0.6, LINE)]))
+            bank_tbl = Table([[bank_inner, qr_cell]], colWidths=[146*mm, 36*mm])
+            bank_tbl.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
+        else:
+            bank_tbl = bank_inner
 
     # ---------- RERA INFO ----------
     rera_tbl = Table([[Paragraph(
@@ -7089,10 +7219,15 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
     ]))
 
     # ---------- SIGNATURE ----------
+    _stamp = _bill_image_bytes_sync(company.get("stamp_url") or "")
+    _sign = _bill_image_bytes_sync(company.get("signature_url") or "")
+    stamp_cell = Table([[_RLImage(io.BytesIO(_stamp), width=26*mm, height=26*mm, kind="proportional")], [Paragraph("<b>Company Stamp</b>", small_g)]]) if _stamp else Paragraph("<b>Company Stamp</b><br/><br/><br/>", small_g)
+    sign_img = Table([[_RLImage(io.BytesIO(_sign), width=34*mm, height=14*mm, kind="proportional")]]) if _sign else Paragraph("<br/><br/>", small_g)
+    signatory = (company.get("signatory_name") or bill.get("signatory_name") or "")
     sig_tbl = Table([[
         Paragraph("<b>Customer Signature</b><br/><br/><br/>___________________<br/>" + (bill.get("customer_name") or ""), small_g),
-        Paragraph("<b>Company Stamp</b><br/><br/><br/>", small_g),
-        Paragraph("<b>Authorized Signatory</b><br/><br/><br/>___________________<br/>For " + company.get("company_name", "PROPERTY HUB"), small_g),
+        stamp_cell,
+        Table([[Paragraph("<b>Authorized Signatory</b>", small_g)], [sign_img], [Paragraph("___________________<br/>" + (f"{signatory}<br/>" if signatory else "") + "For " + (company.get("company_name") or "PROPERTY HUB"), small_g)]]),
     ]], colWidths=[60.6*mm, 60.6*mm, 60.6*mm])
     sig_tbl.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
@@ -7108,12 +7243,19 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
         build_tbl, Spacer(1, 6),
         prop_tbl, Spacer(1, 6),
         txn_tbl, Spacer(1, 8),
-        ch_tbl, Spacer(1, 8),
+        ch_tbl, Spacer(1, 4),
+        words_tbl, Spacer(1, 8),
         pay_tbl, Spacer(1, 6),
+        *([bank_tbl, Spacer(1, 6)] if bank_tbl is not None else []),
         rera_tbl, Spacer(1, 8),
         terms_tbl, Spacer(1, 10),
         sig_tbl,
     ]
+    if bill.get("remarks"):
+        notes_tbl = Table([[Paragraph("<b>NOTES</b>", sect)], [Paragraph(str(bill.get("remarks")).replace("\n", "<br/>"), term)]], colWidths=[182*mm])
+        notes_tbl.setStyle(TableStyle([("BACKGROUND", (0, 0), (0, 0), NAVY), ("BOX", (0, 0), (-1, -1), 0.6, NAVY), ("LEFTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 8)]))
+        elements[-3:-3] = [notes_tbl, Spacer(1, 6)]
+    elements = [e for e in elements if not (isinstance(e, Spacer) and e.height == 0)]
     doc.build(elements)
     stream.seek(0)
     return stream.getvalue()
@@ -7127,16 +7269,24 @@ async def download_bill_pdf(bid: str, user: dict = Depends(require_role(*BILL_RO
         raise HTTPException(404, "Not found")
     if not d:
         raise HTTPException(404, "Not found")
-    company = await _get_company_profile()
-    pdf = _generate_bill_pdf(d, company)
-    filename = f"bill_{(d.get('bill_no') or bid).replace('/', '_')}.pdf"
+    await _bill_require(user, "download")
+    await _bill_prefetch_images(d, {})
+    pdf = _generate_bill_pdf(d, _bill_company_for_output(d))
+    filename = f"Sale_Invoice_{(d.get('bill_no') or bid).replace('/', '-')}.pdf"
     return StreamingResponse(iter([pdf]), media_type="application/pdf",
                              headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @api.post("/bills/preview-pdf")
 async def preview_bill_pdf(payload: BillIn, user: dict = Depends(require_role(*BILL_ROLES_EDIT))):
-    body = _bill_compute(payload.model_dump())
+    body = payload.model_dump()
+    body["company"] = _bill_clean_company(body.get("company")) or await _default_company_snapshot()
+    body["bank"] = _bill_clean_bank(body.get("bank")) if body.get("bank") is not None else await _default_bank_snapshot()
+    if body.get("signatory_name"):
+        body["company"]["signatory_name"] = body["signatory_name"]
+    body = _bill_items_compute(body)
+    body = _bill_apply_qr(body, None)
+    await _bill_prefetch_images(body, {})
     if not body.get("bill_no"):
         body["bill_no"] = "PH/SALE/XXXX/DRAFT"
     company = await _get_company_profile()
@@ -7158,7 +7308,8 @@ async def share_bill(bid: str, payload: BillShareIn, request: Request,
         raise HTTPException(404, "Not found")
     if not d:
         raise HTTPException(404, "Not found")
-    company = await _get_company_profile()
+    company = d.get("company") or await _get_company_profile()
+    await _bill_prefetch_images(d, company)
     data = _generate_bill_pdf(d, company)
     hint = f"bill_{(d.get('bill_no') or bid).replace('/', '_')}"
     stored = await _store_shared_file(data=data, kind="quotation_pdf", filename_hint=hint, user=user)
@@ -11623,11 +11774,11 @@ async def ads_connection_get(user: dict = Depends(get_current_user)):
     tok = conn.get("token") or {}
     scopes = _meta_scopes(tok)
     exp = tok.get("expires_at") or 0
-    return {**conn, "config": {"app_id": bool(env["app_id"]), "app_secret": bool(env["app_secret"]), "system_user_token": bool(env["token"]), "verify_token": bool(env["verify_token"] or WEBHOOK_TOKEN), "api_version": META_API_VERSION},
+    return {**conn, "config": {"app_id": bool(env["app_id"]), "app_secret": bool(env["app_secret"]), "system_user_token": bool(env["token"]), "verify_token": bool(env["verify_token"]), "api_version": META_API_VERSION},
             "token_status": {"verified": bool(tok), "is_valid": bool(tok.get("is_valid")), "expires_at": exp or None, "never_expires": bool(tok) and not exp, "expired": bool(exp) and exp < int(datetime.now(timezone.utc).timestamp()),
                              "data_access_expires_at": tok.get("data_access_expires_at"), "checked_at": conn.get("last_checked_at")},
             "permissions": [{"scope": s, "label": l, "granted": s in scopes} for s, l in META_REQUIRED_SCOPES.items()], "review_requirements": META_REVIEW_NOTES, "capabilities": _ads_capabilities(conn, env),
-            "webhook_url": "/api/webhooks/meta", "my_permissions": perms, "live": bool(env["token"]) and not conn["test_mode"] and conn["live_publishing_enabled"]}
+            "webhook_url": "/api/webhooks/meta-leads", "my_permissions": perms, "live": bool(env["token"]) and not conn["test_mode"] and conn["live_publishing_enabled"]}
 
 
 @api.post("/ads/connection/check")
@@ -11848,6 +11999,8 @@ def _ads_compliance(o: dict) -> list:
         if w in text:
             warns.append(f"Copy contains '{w}' — remove unverified claims, discounts or return promises.")
     facts = o.get("property_snapshot") or {}
+    if facts.get("availability") not in (None, "", "available", "published"):
+        warns.append(f"Property is '{facts.get('availability')}' in the CRM — only advertise available / published properties.")
     if "rera" in text and not facts.get("rera_number"):
         warns.append("Copy mentions RERA but the CRM record has no RERA number.")
     if o.get("kind") == "paid_campaign":
@@ -11991,7 +12144,7 @@ async def ads_draft_update(aid: str, p: AdDraftPatch, user: dict = Depends(get_c
         dest = body["destination"]
         if dest.get("type") not in ("lead_form", "whatsapp", "website"):
             raise HTTPException(400, "Destination must be lead_form, whatsapp or website")
-        if dest["type"] == "website" and not re.match(r"^https?://", dest.get("url") or ""):
+        if dest["type"] == "website" and not re.match(r"^https://", dest.get("url") or ""):
             raise HTTPException(400, "Website destination needs a valid https:// URL")
         if dest["type"] == "whatsapp":
             dest["whatsapp_number"] = _normalize_mobile(dest.get("whatsapp_number") or "", True)
@@ -12178,6 +12331,7 @@ async def ads_submit_review(aid: str, p: AdReviewIn, user: dict = Depends(get_cu
         raise HTTPException(409, f"Cannot submit for review from status '{d['status']}'")
     warns = _ads_compliance(doc_to_out(dict(d)))
     hard = [w for w in warns if "Budget is not set" in w or "No creative asset" in w or "Destination" in w or "Lifetime budget" in w] if d["kind"] == "paid_campaign" else [w for w in warns if "No creative asset" in w]
+    hard += [w for w in warns if "only advertise available" in w]
     lang = d.get("language") or "en"
     if not (((d.get("copy") or {}).get("languages") or {}).get(lang) or {}).get("primary_text"):
         hard.append(f"No {ADS_LANGS[lang]} copy — generate or write the copy first.")
@@ -12281,6 +12435,8 @@ async def ads_publish(aid: str, p: AdPublishIn, user: dict = Depends(get_current
     if d["status"] not in ("approved", "paused", "active") or (d["status"] in ("paused", "active") and not d.get("pending_budget")):
         raise HTTPException(409, f"Cannot publish from status '{d['status']}'")
     prior = await db.ads_idempotency.find_one({"key": p.idempotency_key})
+    if prior and (prior.get("ad_id") != aid or prior.get("version") != d.get("version")):
+        raise HTTPException(409, "This idempotency key was already used for a different advertisement or version — generate a new key.")
     if prior:
         return {**_ad_out(await _ad_load(aid)), "idempotent_replay": True, "result": prior.get("result")}
     conn, env = await _ads_conn(), _meta_env()
@@ -12288,7 +12444,7 @@ async def ads_publish(aid: str, p: AdPublishIn, user: dict = Depends(get_current
     live = bool(env["token"]) and not conn["test_mode"] and conn["live_publishing_enabled"]
     if not live:
         result = {"mode": "test", "published": False, "message": "Test mode — nothing was sent to Meta. This is the exact request that would be sent once live publishing is enabled by the Super Admin.", "would_send": {k: {"path": v["path"], "data": {kk: (vv if kk != "targeting" and kk != "object_story_spec" else json.loads(vv)) for kk, vv in v["data"].items()}} for k, v in payloads.items()}}
-        await db.ads_idempotency.insert_one({"key": p.idempotency_key, "ad_id": aid, "result": {"mode": "test"}, "at": now_iso()})
+        await db.ads_idempotency.insert_one({"key": p.idempotency_key, "ad_id": aid, "version": d.get("version"), "result": {"mode": "test"}, "at": now_iso()})
         await db.ad_campaigns.update_one({"_id": d["_id"]}, {"$set": {"last_dry_run": {"at": now_iso(), "by": user.get("name", ""), "version": d.get("version")}, "updated_at": now_iso()}, "$push": {"history": {"at": now_iso(), "by": user.get("name", ""), "action": "dry_run", "details": "Test mode — publish simulated, nothing sent to Meta"}}})
         await _ads_audit(user, "publish_dry_run", "ad", aid, f"v{d.get('version')}")
         return {**_ad_out(await _ad_load(aid)), "result": result}
@@ -12296,7 +12452,7 @@ async def ads_publish(aid: str, p: AdPublishIn, user: dict = Depends(get_current
     need = "page_post" if d["kind"] == "organic_post" else "paid_ads"
     if not caps[need]["supported"]:
         raise HTTPException(409, f"Meta capability unavailable: {caps[need]['reason']}")
-    await db.ads_idempotency.insert_one({"key": p.idempotency_key, "ad_id": aid, "result": {"pending": True}, "at": now_iso()})
+    await db.ads_idempotency.insert_one({"key": p.idempotency_key, "ad_id": aid, "version": d.get("version"), "result": {"pending": True}, "at": now_iso()})
     try:
         if d["kind"] == "organic_post":
             res: dict = {"mode": "live", "published": True}
@@ -12354,7 +12510,10 @@ async def ads_state(aid: str, p: AdStateIn, user: dict = Depends(get_current_use
     d = await _ad_load(aid)
     if d["kind"] != "paid_campaign" or not d.get("meta", {}).get("campaign_id"):
         raise HTTPException(409, "Only live paid campaigns can be paused or resumed")
-    if await db.ads_idempotency.find_one({"key": p.idempotency_key}):
+    prior = await db.ads_idempotency.find_one({"key": p.idempotency_key})
+    if prior and prior.get("ad_id") != aid:
+        raise HTTPException(409, "This idempotency key was already used for a different advertisement — generate a new key.")
+    if prior:
         return {**_ad_out(d), "idempotent_replay": True}
     target = {"pause": ("PAUSED", "paused"), "resume": ("ACTIVE", "active"), "complete": ("PAUSED", "completed")}[p.action]
     if p.action == "resume" and not _ad_out(d)["approval_valid"]:
@@ -12599,6 +12758,515 @@ async def ads_setup_guide(user: dict = Depends(get_current_user)):
         "6. Complete Business Verification and App Review (Advanced Access) for the permissions; grant the System User lead access in Leads Access Manager.",
         "7. Run the acceptance tests in test mode (drafts, approvals, simulated webhook). Only then may the Super Admin switch off test mode and enable live publishing."],
         "env_keys": ["META_APP_ID", "META_APP_SECRET", "META_SYSTEM_USER_TOKEN", "META_VERIFY_TOKEN"], "webhook_url": "/api/webhooks/meta-leads", "api_version": META_API_VERSION}
+
+
+
+
+
+# ==========================================================================
+# SALE BILL / INVOICE — EDIT INVOICE, COMPANY & BANK SNAPSHOTS, LINE ITEMS, PDF + DOCX
+# ==========================================================================
+BILL_PERM_ACTIONS = ["edit_invoice", "edit_company_bank", "manage_company_defaults", "download"]
+BILL_PERM_LABEL = {"edit_invoice": "Edit Invoice", "edit_company_bank": "Edit Invoice Company & Bank Details", "manage_company_defaults": "Manage Company & Bank Defaults", "download": "Download PDF / Word"}
+BILL_PERM_DEFAULTS = {r: {a: False for a in BILL_PERM_ACTIONS} for r in ROLES}
+BILL_PERM_DEFAULTS["super_admin"] = {a: True for a in BILL_PERM_ACTIONS}
+BILL_PERM_DEFAULTS["admin"] = {"edit_invoice": True, "edit_company_bank": False, "manage_company_defaults": True, "download": True}
+for _r in BILL_ROLES_VIEW:
+    BILL_PERM_DEFAULTS[_r]["download"] = True
+BILL_COMPANY_FIELDS = ["company_name", "logo_url", "branch", "office_address", "mobile", "email", "website", "gstin", "pan", "rera_number"]
+BILL_BANK_FIELDS = ["account_holder", "bank_name", "branch", "account_number", "ifsc", "account_type", "upi_id"]
+BILL_SENSITIVE = {"account_number"}
+
+
+def _bill_perm_matrix(stored: Optional[dict]) -> dict:
+    out = {}
+    for r in ROLES:
+        base = dict(BILL_PERM_DEFAULTS.get(r, {}))
+        base.update({k: bool(v) for k, v in ((stored or {}).get(r) or {}).items() if k in BILL_PERM_ACTIONS})
+        out[r] = base
+    return out
+
+
+async def _bill_perms(user: dict) -> dict:
+    doc = await db.permissions.find_one({"_id": "bills"})
+    return dict(_bill_perm_matrix((doc or {}).get("roles")).get(user["role"], {}))
+
+
+async def _bill_require(user: dict, action: str):
+    if not (await _bill_perms(user)).get(action):
+        raise HTTPException(403, f"You need the '{BILL_PERM_LABEL[action]}' permission.")
+
+
+@api.get("/bills-permissions")
+async def bills_permissions_get(user: dict = Depends(require_role("super_admin", "admin"))):
+    doc = await db.permissions.find_one({"_id": "bills"})
+    return {"actions": [{"key": a, "label": BILL_PERM_LABEL[a]} for a in BILL_PERM_ACTIONS], "roles": ROLES, "matrix": _bill_perm_matrix((doc or {}).get("roles"))}
+
+
+class BillPermsIn(BaseModel):
+    matrix: dict
+
+
+@api.put("/bills-permissions")
+async def bills_permissions_put(p: BillPermsIn, user: dict = Depends(require_role("super_admin"))):
+    matrix = _bill_perm_matrix({r: v for r, v in p.matrix.items() if r in ROLES})
+    matrix["super_admin"] = {a: True for a in BILL_PERM_ACTIONS}
+    await db.permission_history.insert_one({"admin_id": user["id"], "admin_name": user.get("name", ""), "section": "bills", "after": matrix, "at": now_iso()})
+    await db.permissions.update_one({"_id": "bills"}, {"$set": {"roles": matrix, "updated_at": now_iso(), "updated_by": user["id"]}}, upsert=True)
+    return {"ok": True, "matrix": matrix}
+
+
+@api.get("/bills-me-permissions")
+async def bills_me_permissions(user: dict = Depends(get_current_user)):
+    return {"permissions": await _bill_perms(user), "labels": BILL_PERM_LABEL, "can_create": user["role"] in BILL_ROLES_EDIT, "can_view": user["role"] in BILL_ROLES_VIEW}
+
+
+# ---------- amount in words (Indian system) ----------
+_ONES = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"]
+_TENS = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"]
+
+
+def _words_below_1000(n: int) -> str:
+    parts = []
+    if n >= 100:
+        parts.append(f"{_ONES[n // 100]} Hundred")
+        n %= 100
+    if n >= 20:
+        parts.append(_TENS[n // 10] + (f" {_ONES[n % 10]}" if n % 10 else ""))
+    elif n:
+        parts.append(_ONES[n])
+    return " ".join(parts)
+
+
+def _amount_in_words(amount: float) -> str:
+    rupees = int(round(float(amount or 0), 2))
+    paise = int(round((float(amount or 0) - rupees) * 100))
+    if rupees == 0 and paise == 0:
+        return "Rupees Zero Only"
+    parts = []
+    for div, name in ((10**7, "Crore"), (10**5, "Lakh"), (1000, "Thousand")):
+        if rupees >= div:
+            parts.append(f"{_words_below_1000(rupees // div)} {name}")
+            rupees %= div
+    if rupees:
+        parts.append(_words_below_1000(rupees))
+    text = "Rupees " + " ".join(parts).strip()
+    if paise:
+        text += f" and {_words_below_1000(paise)} Paise"
+    return text + " Only"
+
+
+def _bill_items_compute(body: dict) -> dict:
+    """Line-item mode: subtotal / discount / tax / total derived from items; legacy fields kept consistent for MIS."""
+    items = []
+    gross = disc = tax = 0.0
+    for i, it in enumerate(body.get("items") or []):
+        qty, rate, d, tr = _num(it.get("qty") or 1), _num(it.get("rate")), _num(it.get("discount")), _num(it.get("tax_rate"))
+        line = max(0.0, round(qty * rate - d, 2))
+        ltax = round(line * tr / 100.0, 2)
+        items.append({"description": str(it.get("description") or "").strip()[:300], "qty": qty, "rate": rate, "discount": d, "tax_rate": tr, "amount": line, "tax_amount": ltax, "total": round(line + ltax, 2), "order": i})
+        gross += qty * rate
+        disc += d
+        tax += ltax
+    body["items"] = items
+    if items:
+        subtotal = round(gross - disc, 2)
+        body.update({"brokerage_pct": 0, "brokerage_amount": round(gross, 2), "documentation_charges": 0, "other_charges": 0, "discount": round(disc, 2), "tax_gst": round(tax, 2), "subtotal": subtotal, "tax_total": round(tax, 2)})
+    body = _bill_compute(body)
+    body["amount_in_words"] = _amount_in_words(body.get("final_payable") or 0)
+    return body
+
+
+def _bill_qr_data_url(upi_id: str, payee: str, amount: Optional[float] = None) -> str:
+    import qrcode
+    from urllib.parse import quote
+    uri = f"upi://pay?pa={quote(upi_id)}&pn={quote(payee or 'Property Hub Group')}&cu=INR" + (f"&am={amount:.2f}" if amount and amount > 0 else "")
+    img = qrcode.make(uri, box_size=6, border=2)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _bill_apply_qr(body: dict, previous: Optional[dict]) -> dict:
+    bank = body.get("bank") or {}
+    upi = (bank.get("upi_id") or "").strip()
+    prev_upi = ((previous or {}).get("bank") or {}).get("upi_id") or ""
+    if not upi:
+        body["qr_data_url"] = ""
+    elif upi != prev_upi or not (previous or {}).get("qr_data_url") or body.get("qr_data_url") in (None, ""):
+        body["qr_data_url"] = _bill_qr_data_url(upi, bank.get("account_holder") or (body.get("company") or {}).get("company_name") or "")
+    else:
+        body["qr_data_url"] = previous.get("qr_data_url") if previous else body.get("qr_data_url")
+    return body
+
+
+def _mask_account(v) -> str:
+    s = str(v or "")
+    return ("•" * max(0, len(s) - 4) + s[-4:]) if len(s) > 4 else ("•" * len(s))
+
+
+def _bill_diff(old: dict, new: dict) -> list:
+    changes = []
+    skip = {"updated_at", "updated_by_id", "updated_by_name", "edit_history", "_id", "created_at", "created_by_id", "created_by_name", "qr_data_url", "amount_in_words"}
+    for k in sorted(set(old) | set(new)):
+        if k in skip:
+            continue
+        a, b = old.get(k), new.get(k)
+        if isinstance(a, dict) or isinstance(b, dict):
+            for sk in sorted(set(a or {}) | set(b or {})):
+                av, bv = (a or {}).get(sk), (b or {}).get(sk)
+                if (av or "") != (bv or ""):
+                    if sk in BILL_SENSITIVE:
+                        av, bv = _mask_account(av), _mask_account(bv)
+                    changes.append({"field": f"{k}.{sk}", "from": av, "to": bv})
+        elif k == "items":
+            if json.dumps(a or [], sort_keys=True, default=str) != json.dumps(b or [], sort_keys=True, default=str):
+                changes.append({"field": "items", "from": f"{len(a or [])} line(s)", "to": f"{len(b or [])} line(s)"})
+        elif (a if a not in (None, "") else "") != (b if b not in (None, "") else ""):
+            if isinstance(a, float) or isinstance(b, float):
+                if abs(_num(a) - _num(b)) < 0.005:
+                    continue
+            changes.append({"field": k, "from": a, "to": b})
+    return changes
+
+
+# ---------- Company profiles & bank accounts (defaults for future invoices) ----------
+class CompanyProfileFullIn(BaseModel):
+    label: Optional[str] = ""
+    company_name: str
+    logo_url: Optional[str] = ""
+    branch: Optional[str] = ""
+    office_address: Optional[str] = ""
+    mobile: Optional[str] = ""
+    email: Optional[str] = ""
+    website: Optional[str] = ""
+    gstin: Optional[str] = ""
+    pan: Optional[str] = ""
+    rera_number: Optional[str] = ""
+    signatory_name: Optional[str] = ""
+    signature_url: Optional[str] = ""
+    stamp_url: Optional[str] = ""
+    bill_terms: Optional[str] = ""
+    is_default: Optional[bool] = False
+
+
+class BankAccountIn(BaseModel):
+    label: Optional[str] = ""
+    account_holder: str
+    bank_name: Optional[str] = ""
+    branch: Optional[str] = ""
+    account_number: Optional[str] = ""
+    ifsc: Optional[str] = ""
+    account_type: Optional[str] = ""
+    upi_id: Optional[str] = ""
+    is_default: Optional[bool] = False
+
+
+async def _default_company_snapshot() -> dict:
+    prof = await db.company_profiles.find_one({"is_default": True}) or await db.company_profiles.find_one({})
+    if prof:
+        snap = {k: prof.get(k, "") for k in BILL_COMPANY_FIELDS}
+        snap.update({"profile_id": str(prof["_id"]), "signatory_name": prof.get("signatory_name", ""), "signature_url": prof.get("signature_url", ""), "stamp_url": prof.get("stamp_url", "")})
+        return snap
+    legacy = await _get_company_profile()
+    return {**{k: legacy.get(k, "") for k in BILL_COMPANY_FIELDS}, "profile_id": "", "signatory_name": "", "signature_url": "", "stamp_url": ""}
+
+
+async def _default_bank_snapshot() -> dict:
+    acc = await db.bank_accounts.find_one({"is_default": True}) or await db.bank_accounts.find_one({})
+    if not acc:
+        return {}
+    return {**{k: acc.get(k, "") for k in BILL_BANK_FIELDS}, "account_id": str(acc["_id"])}
+
+
+@api.get("/settings/company-profiles")
+async def company_profiles_list(user: dict = Depends(require_role(*BILL_ROLES_EDIT))):
+    docs = await db.company_profiles.find({}).sort("created_at", 1).to_list(50)
+    banks = await db.bank_accounts.find({}).sort("created_at", 1).to_list(50)
+    return {"profiles": [doc_to_out(d) for d in docs], "bank_accounts": [doc_to_out(d) for d in banks], "legacy_company": await _get_company_profile(), "can_manage": (await _bill_perms(user)).get("manage_company_defaults", False)}
+
+
+@api.post("/settings/company-profiles")
+async def company_profile_create(p: CompanyProfileFullIn, user: dict = Depends(get_current_user)):
+    await _bill_require(user, "manage_company_defaults")
+    doc = {**p.model_dump(), "created_at": now_iso(), "created_by": user.get("name", "")}
+    if doc["is_default"] or await db.company_profiles.count_documents({}) == 0:
+        await db.company_profiles.update_many({}, {"$set": {"is_default": False}})
+        doc["is_default"] = True
+    res = await db.company_profiles.insert_one(doc)
+    return doc_to_out(await db.company_profiles.find_one({"_id": res.inserted_id}))
+
+
+@api.put("/settings/company-profiles/{pid}")
+async def company_profile_update(pid: str, p: CompanyProfileFullIn, user: dict = Depends(get_current_user)):
+    await _bill_require(user, "manage_company_defaults")
+    oid = _oid_or_none(pid)
+    if not oid or not await db.company_profiles.find_one({"_id": oid}):
+        raise HTTPException(404, "Profile not found")
+    upd = {**p.model_dump(), "updated_at": now_iso(), "updated_by": user.get("name", "")}
+    if upd["is_default"]:
+        await db.company_profiles.update_many({"_id": {"$ne": oid}}, {"$set": {"is_default": False}})
+    await db.company_profiles.update_one({"_id": oid}, {"$set": upd})
+    return doc_to_out(await db.company_profiles.find_one({"_id": oid}))
+
+
+@api.delete("/settings/company-profiles/{pid}")
+async def company_profile_delete(pid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    await _bill_require(user, "manage_company_defaults")
+    oid = _oid_or_none(pid)
+    r = await db.company_profiles.delete_one({"_id": oid}) if oid else None
+    if not r or r.deleted_count == 0:
+        raise HTTPException(404, "Profile not found")
+    return {"ok": True}
+
+
+@api.post("/settings/bank-accounts")
+async def bank_account_create(p: BankAccountIn, user: dict = Depends(get_current_user)):
+    await _bill_require(user, "manage_company_defaults")
+    doc = {**p.model_dump(), "created_at": now_iso(), "created_by": user.get("name", "")}
+    if doc["is_default"] or await db.bank_accounts.count_documents({}) == 0:
+        await db.bank_accounts.update_many({}, {"$set": {"is_default": False}})
+        doc["is_default"] = True
+    res = await db.bank_accounts.insert_one(doc)
+    return doc_to_out(await db.bank_accounts.find_one({"_id": res.inserted_id}))
+
+
+@api.put("/settings/bank-accounts/{aid}")
+async def bank_account_update(aid: str, p: BankAccountIn, user: dict = Depends(get_current_user)):
+    await _bill_require(user, "manage_company_defaults")
+    oid = _oid_or_none(aid)
+    if not oid or not await db.bank_accounts.find_one({"_id": oid}):
+        raise HTTPException(404, "Bank account not found")
+    upd = {**p.model_dump(), "updated_at": now_iso(), "updated_by": user.get("name", "")}
+    if upd["is_default"]:
+        await db.bank_accounts.update_many({"_id": {"$ne": oid}}, {"$set": {"is_default": False}})
+    await db.bank_accounts.update_one({"_id": oid}, {"$set": upd})
+    return doc_to_out(await db.bank_accounts.find_one({"_id": oid}))
+
+
+@api.delete("/settings/bank-accounts/{aid}")
+async def bank_account_delete(aid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    await _bill_require(user, "manage_company_defaults")
+    oid = _oid_or_none(aid)
+    r = await db.bank_accounts.delete_one({"_id": oid}) if oid else None
+    if not r or r.deleted_count == 0:
+        raise HTTPException(404, "Bank account not found")
+    return {"ok": True}
+
+
+@api.post("/bills/assets")
+async def bill_asset_upload(request: Request, file: UploadFile = File(...), kind: str = Form("logo"), user: dict = Depends(require_role(*BILL_ROLES_EDIT))):
+    """Logo / signature / stamp / payment-QR image for invoices (object storage)."""
+    ctype = (file.content_type or "").lower()
+    if ctype not in ADS_IMG_TYPES or kind not in ("logo", "signature", "stamp", "qr"):
+        raise HTTPException(400, "Upload a JPG/PNG/WEBP image for logo, signature, stamp or qr")
+    data = await file.read()
+    if len(data) > 4 * 1024 * 1024:
+        raise HTTPException(400, "Image must be ≤ 4 MB")
+    token = _uuid.uuid4().hex
+    result = await run_in_threadpool(_put_object, f"{_STORAGE_APP}/bills/{token}{ADS_IMG_TYPES[ctype]}", data, ctype)
+    await db.listing_media.insert_one({"token": token, "storage_path": result["path"], "content_type": ctype, "size": len(data), "uploaded_by": user["id"], "created_at": now_iso(), "kind": f"bill_{kind}"})
+    return {"url": f"{_public_base_url(request)}/api/listings/media/{token}", "kind": kind}
+
+
+@api.get("/bills/{bid}/history")
+async def bill_history(bid: str, user: dict = Depends(require_role(*BILL_ROLES_VIEW))):
+    oid = _oid_or_none(bid)
+    d = await db.bills.find_one({"_id": oid}, {"edit_history": 1, "created_by_name": 1, "created_at": 1}) if oid else None
+    if not d:
+        raise HTTPException(404, "Not found")
+    return {"history": list(reversed(d.get("edit_history") or [])), "created_by_name": d.get("created_by_name"), "created_at": d["created_at"].isoformat() if isinstance(d.get("created_at"), datetime) else d.get("created_at")}
+
+
+# ---------- Word (.docx) export ----------
+async def _bill_image_bytes(url: str) -> Optional[bytes]:
+    if not url:
+        return None
+    if url.startswith("data:image"):
+        try:
+            return base64.b64decode(url.split(",", 1)[1])
+        except Exception:  # noqa: BLE001
+            return None
+    m = re.search(r"/api/listings/media/([a-f0-9]{32})", url)
+    if m:
+        media = await db.listing_media.find_one({"token": m.group(1)})
+        if media:
+            try:
+                data, _ct = await run_in_threadpool(_get_object, media["storage_path"])
+                return data
+            except Exception:  # noqa: BLE001
+                return None
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            r = await c.get(url)
+            return r.content if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/") else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _bill_rows(bill: dict, company: dict) -> dict:
+    """Shared, blank-field-aware content for PDF and DOCX."""
+    def rows(pairs):
+        return [(k, v) for k, v in pairs if v not in (None, "", 0, 0.0, "—")]
+    bank = bill.get("bank") or {}
+    out = {
+        "company": rows([("GSTIN", company.get("gstin")), ("PAN", company.get("pan")), ("MahaRERA Reg. No.", company.get("rera_number")), ("Branch", company.get("branch"))]),
+        "meta": rows([("Invoice No", bill.get("bill_no")), ("Invoice Date", bill.get("bill_date")), ("Due Date", bill.get("due_date")), ("Reference No", bill.get("reference_number"))]),
+        "customer": rows([("Customer Name", bill.get("customer_name")), ("Joint Purchaser", bill.get("joint_purchaser_name")), ("Mobile", bill.get("customer_mobile")), ("Email", bill.get("customer_email")), ("PAN", bill.get("customer_pan")), ("GSTIN", bill.get("customer_gstin")), ("Billing Address", bill.get("customer_address"))]),
+        "builder": rows([("Builder Name", bill.get("builder_name")), ("Company", bill.get("builder_company")), ("Builder RERA", bill.get("builder_rera")), ("Mobile", bill.get("builder_mobile")), ("Email", bill.get("builder_email")), ("GST No.", bill.get("builder_gst")), ("Office Address", bill.get("builder_address"))]),
+        "property": rows([("Project", bill.get("project_name")), ("Building / Wing", bill.get("building_wing")), ("Flat / Shop No.", bill.get("flat_number")), ("Floor", bill.get("floor")), ("Flat Type", bill.get("flat_type")), ("Carpet Area", f"{_num(bill.get('carpet_area')):g} sq. mtr" if _num(bill.get("carpet_area")) else ""), ("Project RERA", bill.get("project_rera")), ("Property Address", bill.get("property_address"))]),
+        "transaction": rows([("Sale / Booking Date", bill.get("sale_booking_date")), ("Agreement Date", bill.get("agreement_date")), ("Agreement Regn. No.", bill.get("agreement_regn_number")), ("Bank / Loan Provider", bill.get("bank_name")),
+                             ("Total Agreement Value", _num(bill.get("total_agreement_value")) and f"Rs. {_num(bill.get('total_agreement_value')):,.2f}"), ("Booking Amount", _num(bill.get("booking_amount")) and f"Rs. {_num(bill.get('booking_amount')):,.2f}"),
+                             ("Down Payment", _num(bill.get("down_payment")) and f"Rs. {_num(bill.get('down_payment')):,.2f}"), ("Loan Amount", _num(bill.get("loan_amount")) and f"Rs. {_num(bill.get('loan_amount')):,.2f}"), ("Balance (Agreement)", _num(bill.get("balance_amount")) and f"Rs. {_num(bill.get('balance_amount')):,.2f}")]),
+        "payment": rows([("Amount Received", f"Rs. {_num(bill.get('amount_received')):,.2f}"), ("Payment Date", bill.get("payment_date")), ("Payment Mode", bill.get("payment_mode")), ("Transaction / UTR / Cheque No.", bill.get("transaction_ref")), ("Balance Due", f"Rs. {_num(bill.get('balance_due')):,.2f}"),
+                         ("Payment Status", {"paid": "PAID", "partially_paid": "PARTIALLY PAID", "unpaid": "UNPAID"}.get(bill.get("payment_status"), "UNPAID"))]),
+        "bank": rows([("Account Holder", bank.get("account_holder")), ("Bank", bank.get("bank_name")), ("Branch", bank.get("branch")), ("Account No.", bank.get("account_number")), ("IFSC", bank.get("ifsc")), ("Account Type", bank.get("account_type")), ("UPI ID", bank.get("upi_id"))]),
+    }
+    if bill.get("items"):
+        out["charges"] = [(it["description"] or "Service", f"{it['qty']:g}", f"{it['rate']:,.2f}", f"{it['discount']:,.2f}" if it["discount"] else "", f"{it['tax_rate']:g}%" if it["tax_rate"] else "", f"{it['total']:,.2f}") for it in bill["items"]]
+        out["totals"] = rows([("Subtotal", f"Rs. {_num(bill.get('subtotal')):,.2f}"), ("Tax / GST", _num(bill.get("tax_total")) and f"Rs. {_num(bill.get('tax_total')):,.2f}")]) + [("FINAL PAYABLE AMOUNT", f"Rs. {_num(bill.get('final_payable')):,.2f}")]
+    else:
+        ch = [(f"Brokerage ({_num(bill.get('brokerage_pct')):g}% of agreement value)" if _num(bill.get("brokerage_pct")) else "Brokerage / Service Charges", _num(bill.get("brokerage_amount"))), ("Documentation Charges", _num(bill.get("documentation_charges"))), ("Other Charges", _num(bill.get("other_charges"))), ("Tax / GST", _num(bill.get("tax_gst")))]
+        out["charges"] = [(k, f"Rs. {v:,.2f}") for k, v in ch if v or k.startswith("Brokerage")]
+        if _num(bill.get("discount")):
+            out["charges"].append(("Discount", f"- Rs. {_num(bill.get('discount')):,.2f}"))
+        out["totals"] = [("FINAL PAYABLE AMOUNT", f"Rs. {_num(bill.get('final_payable')):,.2f}")]
+    out["amount_in_words"] = bill.get("amount_in_words") or _amount_in_words(bill.get("final_payable") or 0)
+    return out
+
+
+async def _generate_bill_docx(bill: dict, company: dict) -> bytes:
+    from docx import Document
+    from docx.shared import Pt, Mm, RGBColor
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+
+    def shade(cell, hex_color):
+        tcPr = cell._tc.get_or_add_tcPr()
+        shd = OxmlElement("w:shd")
+        shd.set(qn("w:val"), "clear"); shd.set(qn("w:color"), "auto"); shd.set(qn("w:fill"), hex_color)
+        tcPr.append(shd)
+
+    R = _bill_rows(bill, company)
+    doc = Document()
+    for s in doc.sections:
+        s.left_margin = s.right_margin = Mm(14); s.top_margin = s.bottom_margin = Mm(12)
+    style = doc.styles["Normal"]; style.font.name = "Calibri"; style.font.size = Pt(9.5)
+
+    hdr = doc.add_table(rows=1, cols=2); hdr.alignment = WD_TABLE_ALIGNMENT.CENTER
+    logo = await _bill_image_bytes(company.get("logo_url") or "") or (open(BRAND_LOGO_PATH, "rb").read() if os.path.exists(BRAND_LOGO_PATH) else None)
+    if logo:
+        try:
+            hdr.cell(0, 0).paragraphs[0].add_run().add_picture(io.BytesIO(logo), width=Mm(30))
+        except Exception:  # noqa: BLE001
+            pass
+    c = hdr.cell(0, 1); shade(c, "0F4C81")
+    p = c.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r = p.add_run(company.get("company_name") or "PROPERTY HUB"); r.bold = True; r.font.size = Pt(18); r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    sub = c.add_paragraph("Real Estate & Legal Consultancy"); sub.alignment = WD_ALIGN_PARAGRAPH.CENTER; sub.runs[0].font.color.rgb = RGBColor(0xD4, 0xAF, 0x37)
+    line = "  ·  ".join(x for x in [company.get("office_address"), f"Mob: {company.get('mobile')}" if company.get("mobile") else "", company.get("email"), company.get("website")] if x)
+    cp = c.add_paragraph(line); cp.alignment = WD_ALIGN_PARAGRAPH.CENTER; cp.runs[0].font.size = Pt(8); cp.runs[0].font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    if R["company"]:
+        cp2 = c.add_paragraph("  |  ".join(f"{k}: {v}" for k, v in R["company"])); cp2.alignment = WD_ALIGN_PARAGRAPH.CENTER; cp2.runs[0].font.size = Pt(8); cp2.runs[0].font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+
+    t = doc.add_paragraph(); t.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    tr = t.add_run("SALE BILL / INVOICE"); tr.bold = True; tr.font.size = Pt(14); tr.font.color.rgb = RGBColor(0x0F, 0x4C, 0x81)
+    mp = doc.add_paragraph("    ".join(f"{k}: {v}" for k, v in R["meta"])); mp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    def section(title, pairs):
+        if not pairs:
+            return
+        tbl = doc.add_table(rows=1, cols=2); tbl.style = "Table Grid"
+        hc = tbl.cell(0, 0).merge(tbl.cell(0, 1)); shade(hc, "0F4C81")
+        hr = hc.paragraphs[0].add_run(title); hr.bold = True; hr.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+        for k, v in pairs:
+            row = tbl.add_row().cells
+            kr = row[0].paragraphs[0].add_run(k); kr.bold = True; kr.font.color.rgb = RGBColor(0x0F, 0x4C, 0x81)
+            row[1].paragraphs[0].add_run(str(v))
+            row[0].width = Mm(55); row[1].width = Mm(127)
+        doc.add_paragraph()
+
+    section("CUSTOMER / PURCHASER DETAILS", R["customer"])
+    section("BUILDER / DEVELOPER DETAILS", R["builder"])
+    section("PROPERTY DETAILS", R["property"])
+    section("TRANSACTION DETAILS", R["transaction"])
+
+    if bill.get("items"):
+        tbl = doc.add_table(rows=1, cols=6); tbl.style = "Table Grid"
+        for i, h in enumerate(["Description", "Qty", "Rate (Rs.)", "Discount", "Tax", "Amount (Rs.)"]):
+            cell = tbl.cell(0, i); shade(cell, "0F4C81"); rr = cell.paragraphs[0].add_run(h); rr.bold = True; rr.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+        for rowvals in R["charges"]:
+            cells = tbl.add_row().cells
+            for i, v in enumerate(rowvals):
+                cells[i].paragraphs[0].add_run(str(v))
+                if i:
+                    cells[i].paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    else:
+        tbl = doc.add_table(rows=1, cols=2); tbl.style = "Table Grid"
+        for i, h in enumerate(["PARTICULARS", "AMOUNT (Rs.)"]):
+            cell = tbl.cell(0, i); shade(cell, "0F4C81"); rr = cell.paragraphs[0].add_run(h); rr.bold = True; rr.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+        for k, v in R["charges"]:
+            cells = tbl.add_row().cells; cells[0].paragraphs[0].add_run(k); cells[1].paragraphs[0].add_run(v); cells[1].paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    for k, v in R["totals"]:
+        cells = tbl.add_row().cells
+        tgt = cells[0].merge(cells[-2]) if len(cells) > 2 else cells[0]
+        kr = tgt.paragraphs[0].add_run(k); kr.bold = True
+        vr = cells[-1].paragraphs[0].add_run(v); vr.bold = True; cells[-1].paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        if k.startswith("FINAL"):
+            shade(tgt, "D4AF37"); shade(cells[-1], "D4AF37")
+    wp = doc.add_paragraph(); wr = wp.add_run(f"Amount in words: {R['amount_in_words']}"); wr.italic = True
+    doc.add_paragraph()
+    section("PAYMENT DETAILS", R["payment"])
+    if R["bank"] or bill.get("qr_data_url"):
+        section("COMPANY BANK / PAYMENT DETAILS", R["bank"])
+        qr = await _bill_image_bytes(bill.get("qr_data_url") or "")
+        if qr:
+            qp = doc.add_paragraph(); qp.add_run().add_picture(io.BytesIO(qr), width=Mm(28)); qp.add_run("  Scan to pay via UPI")
+    terms_lines = [ln.strip() for ln in (bill.get("terms") or "").split("\n") if ln.strip()]
+    if terms_lines:
+        section("TERMS & CONDITIONS", [(f"{i + 1}.", ln.lstrip("0123456789. ")) for i, ln in enumerate(terms_lines)])
+    if bill.get("remarks"):
+        section("NOTES", [("Remarks", bill.get("remarks"))])
+    sig = doc.add_table(rows=1, cols=3)
+    sig.cell(0, 0).paragraphs[0].add_run(f"Customer Signature\n\n\n___________________\n{bill.get('customer_name') or ''}")
+    stamp = await _bill_image_bytes((bill.get("company") or {}).get("stamp_url") or "")
+    sc = sig.cell(0, 1); sc.paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER
+    if stamp:
+        try:
+            sc.paragraphs[0].add_run().add_picture(io.BytesIO(stamp), width=Mm(25))
+        except Exception:  # noqa: BLE001
+            pass
+    sc.add_paragraph("Company Stamp").alignment = WD_ALIGN_PARAGRAPH.CENTER
+    ac = sig.cell(0, 2); ac.paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    sign = await _bill_image_bytes((bill.get("company") or {}).get("signature_url") or "")
+    if sign:
+        try:
+            ac.paragraphs[0].add_run().add_picture(io.BytesIO(sign), width=Mm(30))
+        except Exception:  # noqa: BLE001
+            pass
+    ap = ac.add_paragraph(f"Authorized Signatory\n{(bill.get('company') or {}).get('signatory_name') or ''}\nFor {company.get('company_name') or 'PROPERTY HUB'}"); ap.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    buf = io.BytesIO(); doc.save(buf)
+    return buf.getvalue()
+
+
+def _bill_company_for_output(d: dict) -> dict:
+    if not d.get("company"):
+        raise HTTPException(409, {"code": "verification_required", "message": "This invoice has no saved company / bank details. Open Edit Invoice, verify the details and save before regenerating."})
+    return d["company"]
+
+
+@api.get("/bills/{bid}/docx")
+async def download_bill_docx(bid: str, user: dict = Depends(require_role(*BILL_ROLES_VIEW))):
+    await _bill_require(user, "download")
+    oid = _oid_or_none(bid)
+    d = await db.bills.find_one({"_id": oid}) if oid else None
+    if not d:
+        raise HTTPException(404, "Not found")
+    data = await _generate_bill_docx(d, _bill_company_for_output(d))
+    filename = f"Sale_Invoice_{(d.get('bill_no') or bid).replace('/', '-')}.docx"
+    return StreamingResponse(iter([data]), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 

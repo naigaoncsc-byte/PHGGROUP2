@@ -1,0 +1,47 @@
+{
+  "summary": "MODULE 16 Meta Ads Agent tested end-to-end. Backend: 20 pytest cases (test_iteration36_meta_ads.py) – 18 pass, 2 fail. Passing: connection GET (all config flags false, live=false, all 6 capabilities unsupported with reasons, scopes not granted), connection/check 503, PUT IDs saved, live_publishing_enabled rejected 400, manager test_mode/live 403; 7-action permissions matrix defaults; telecaller 403 on drafts/leads/delete, per-user override grants draft and reset revokes; property facts search; draft create (v1, INR, HOUSING, 18-65); budget/destination/objective/placements/schedule validations; audience normalised server-side; submit-review issue list; AI copy (EN + Devanagari HI/MR, storyboard, lead_form_questions, whatsapp_draft – ~25s); version-bound approval invalidated by budget change; publish 409 without approval, 400 confirm:false, manager 403; TEST-mode dry run (HOUSING, PAUSED, age 18-65, status stays approved), idempotent replay; reject → draft with feedback; sync 409; performance zeros/meta_reported null; webhook meta-leads POST/GET 503, /webhooks/facebook handshake unchanged; webhook-test create / duplicate_event / attached_existing by phone, lead source facebook with meta_ad + lead_code + notes + 'created' timeline; async AI image generating→ready (~30s), 409 on concurrent, generating asset not selectable; upload PNG ok, PNG as video 400, asset delete; audit actions, setup guide, ai/health meta_ads configured=false, ai/settings ads agent. Frontend (desktop 1920 + mobile 390): full UI flow new ad → AI copy (EN/HI/MR) → import CRM photo ('Actual property photo' tag) → select → campaign save → review packet (identity 'not connected', budget) → submit → approve → dry-run confirm → 'Dry run — nothing was sent to Meta'. Connection tab shows red key flags, 'Not available —' capabilities, live toggle disabled while test mode on. Permissions page Ads section with locked super admin row. Manager sees sidebar + page, no approve/publish on approved ad. No horizontal overflow at 390px. No JS page errors.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/ads/connection (webhook_url) + MetaConnection.jsx", "issue": "webhook_url returns '/api/webhooks/meta' (legacy unsigned alias of /webhooks/facebook, accepts lead POSTs without signature when WEBHOOK_TOKEN unset) instead of the signed '/api/webhooks/meta-leads'. UI shows 'Webhook: /api/webhooks/meta' so an admin would subscribe Meta to the unverified endpoint. Setup-guide correctly says meta-leads. server.py line ~11630."},
+      {"endpoint": "PUT /api/ads/drafts/{id} destination website", "issue": "Regex ^https?:// accepts http:// URLs (returned 200) although the error says 'needs a valid https:// URL'. Use ^https:// (line ~11994)."},
+      {"endpoint": "POST /api/ads/drafts/{id}/publish idempotency", "issue": "Idempotency keys are global (db.ads_idempotency.find_one({key})) – reusing a key used on ad A when publishing ad B returns idempotent_replay:true for ad B with no dry run / no publish. Same for version: a key reused after a new approval replays the stale result. Scope lookup by {key, ad_id} (and ideally version) and reject key reuse across ads with 409/422."},
+      {"endpoint": "GET /api/ads/connection config.verify_token", "issue": "Computed as bool(META_VERIFY_TOKEN or WEBHOOK_TOKEN) – currently false, but would show true via legacy WEBHOOK_TOKEN even though /webhooks/meta-leads verification requires META_VERIFY_TOKEN (returns 503). Use META_VERIFY_TOKEN only."},
+      {"endpoint": "GET /api/ads/properties", "issue": "Includes listings with status draft/unpublished; the review packet showed the listing as 'unpublished' yet it can be approved/advertised. Consider warning or blocking ads for unpublished/unavailable listings."},
+      {"endpoint": "GET /api/leads/{id}", "issue": "Returns 405 (only /leads/{id}/detail exists). Not module-16 specific; review request referenced GET /api/leads/{id}. Informational."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "AdCopyEditor language buttons", "issue": "Clicking EN/HI/MR merely to preview copy calls PUT {language} which is a material field → version bump, approval invalidated and status reset to draft. Previewing Hindi on an approved/in-review ad silently kills the approval (observed v1→v4 from just switching tabs). Also rapid switching races: screenshot showed 'Marathi' highlighted while English text displayed. Separate 'preview language' (local state) from 'set ad language' (explicit button).", "selector": "[data-testid^=ad-lang-]", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Meta connection tab", "issues": ["Key flags (META_APP_ID etc.) have no data-testid (ads-conn-* ids are used by the ID inputs)", "Displays wrong webhook path /api/webhooks/meta"]},
+      {"screen": "Review & publish (test mode)", "issues": ["Primary button reads 'Submit to Meta & activate' even in test mode; confirm dialog does say dry run – consider 'Run dry run' label in test mode"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration36_meta_ads.py", "/app/backend/tests/iter36_probe.py", "/app/test_reports/pytest/iter36.xml"],
+  "action_items": [
+    "Return '/api/webhooks/meta-leads' as webhook_url in GET /api/ads/connection (UI displays it)",
+    "Require https:// for website destination",
+    "Scope publish/state idempotency keys to ad_id (+version); don't replay another ad's result",
+    "Make AdCopyEditor language tabs preview-only; only change ad.language via explicit action (avoid invalidating approvals)",
+    "config.verify_token should reflect META_VERIFY_TOKEN only",
+    "Optional: warn/block advertising unpublished listings; add data-testids to connection key flags; test-mode label on publish button"
+  ],
+  "critical_code_review_comments": [
+    "Legacy /api/webhooks/meta and /api/webhooks/facebook accept unsigned lead POSTs when WEBHOOK_TOKEN is unset – fine for legacy, but must not be advertised as the Meta leadgen endpoint",
+    "Global idempotency collection without ad scope (see above); consider unique index on key",
+    "_ads_write_window is an in-process dict – rate limit not shared across workers (acceptable for single worker)",
+    "server.py is 12.6k lines; Module 16 (~1150 lines) should be split into its own router module",
+    "Meta live path not testable in this environment (no META_* keys): connection check success, live publish, sync, signed webhook, pause/resume"
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration36_meta_ads.py", "/app/backend/tests/iter36_probe.py"],
+  "success_rate": {"backend": "90% (18/20; 2 failures are real minor bugs)", "frontend": "95% (all flows work; 1 medium UX bug)"},
+  "test_credentials": "admin@propertyhubs.com / PhG@2026#Launch!7Q; test_mgr_a / test_tc_a with TestPass@2026# (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Created TEST_ drafts (all deleted by id), 1 UI draft 6afcb36c4dc633fa72b66d16 (deleted), 1 QA Meta lead per run via webhook-test (deleted by id via DELETE /api/leads/{id}). Telecaller ads override reset to {}. Connection page_id/ad_account_id restored to previous (empty). Existing draft 6afcae79efeb9feb428a6aea untouched by tests (it shows as draft v8 ₹800 – changed before this run, not by testing agent).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: REACT_APP_BACKEND_URL=... pytest tests/test_iteration36_meta_ads.py -n 0 (sequential, ~3 min incl. AI copy ~25s and AI image ~30s). Expected failures until fixed: test_connection_webhook_url_points_to_signed_endpoint, test_website_http_rejected. iter36_probe.py demonstrates cross-ad idempotency replay. GET /api/leads/{id} is 405 – use /leads/{id}/detail. Login invalidates previous session for same user."
+}

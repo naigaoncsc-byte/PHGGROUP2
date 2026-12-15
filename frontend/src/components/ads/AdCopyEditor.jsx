@@ -25,12 +25,13 @@ export function AdCopyEditor({ ad, onChange, canEdit, ctas }) {
     try { const { data } = await api.put(`/ads/drafts/${ad.id}`, { ad_copy: { languages: { ...langs, [lang]: cur } }, language: lang }); onChange(data); setDraft(null); toast.success("Copy saved — approval reset if it existed"); }
     catch (e) { toast.error(formatApiError(e.response?.data?.detail)); } finally { setBusy(false); }
   };
-  const setPrimaryLang = async (l) => { setLang(l); setDraft(null); if (l !== ad.language && canEdit) { try { const { data } = await api.put(`/ads/drafts/${ad.id}`, { language: l }); onChange(data); } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); } } };
+  const setPrimaryLang = async () => { try { const { data } = await api.put(`/ads/drafts/${ad.id}`, { language: lang }); onChange(data); toast.success(`${LANG_LABEL[lang]} set as the advertised language`); } catch (e) { toast.error(formatApiError(e.response?.data?.detail)); } };
   return (
     <div className="space-y-3" data-testid="ad-copy-editor">
       <div className="flex flex-wrap items-center gap-2">
-        {Object.keys(LANG_LABEL).map((l) => <Button key={l} size="sm" variant={lang === l ? "default" : "outline"} onClick={() => setPrimaryLang(l)} data-testid={`ad-lang-${l}`}>{LANG_LABEL[l]}{langs[l] ? "" : " ·"}</Button>)}
-        <span className="text-xs text-muted-foreground">Ad language: <b>{LANG_LABEL[ad.language]}</b></span>
+        {Object.keys(LANG_LABEL).map((l) => <Button key={l} size="sm" variant={lang === l ? "default" : "outline"} onClick={() => { setLang(l); setDraft(null); }} data-testid={`ad-lang-${l}`}>{LANG_LABEL[l]}{langs[l] ? "" : " ·"}</Button>)}
+        <span className="text-xs text-muted-foreground">Advertised language: <b>{LANG_LABEL[ad.language]}</b></span>
+        {canEdit && lang !== ad.language && <Button size="sm" variant="ghost" onClick={setPrimaryLang} data-testid="ad-set-language">Use {LANG_LABEL[lang]} in the ad</Button>}
         <div className="flex-1" />
         {canEdit && <Button size="sm" variant="outline" onClick={generate} disabled={busy} data-testid="ad-generate-copy"><Sparkles size={13} className="mr-1" />{busy ? "Generating…" : "Generate AI copy (EN · HI · MR)"}</Button>}
         {canEdit && draft && <Button size="sm" onClick={save} disabled={busy} data-testid="ad-copy-save"><Save size={13} className="mr-1" />Save copy</Button>}
@@ -43,6 +44,7 @@ export function AdCopyEditor({ ad, onChange, canEdit, ctas }) {
               : <Textarea rows={k === "primary_text" ? 4 : 3} value={cur[k] || ""} disabled={!canEdit} onChange={(e) => setDraft({ ...cur, [k]: e.target.value })} data-testid={`ad-copy-${k}`} />}
         </label>)}
       </div>
+      <p className="text-[11px] text-muted-foreground">Language buttons only preview the copy. Changing the advertised language, text or CTA is a material change and resets any approval.</p>
       {ad.copy?.image_brief && <Block title="Image creative brief (for designers / AI image)" value={ad.copy.image_brief} />}
       {ad.copy?.reel_script && <Block title="Reel / video script — a script is NOT a generated video" value={ad.copy.reel_script} />}
       {ad.copy?.storyboard?.length > 0 && <div className="rounded-lg border border-border p-3"><div className="text-[10px] uppercase tracking-[0.2em] text-brand mb-1">Storyboard</div><ol className="text-sm space-y-1 list-decimal pl-4">{ad.copy.storyboard.map((s, i) => <li key={i}><b>{s.scene}</b> — {s.visual} <i>{s.text}</i> ({s.duration_sec}s)</li>)}</ol></div>}

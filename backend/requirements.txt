@@ -73,6 +73,9 @@ packaging==26.2
 pandas==3.0.3
 passlib==1.7.4
 pathspec==1.1.1
+pdf2image==1.17.0
+pdfminer.six==20260107
+pdfplumber==0.11.10
 pillow==12.3.0
 platformdirs==4.10.0
 pluggy==1.6.0
@@ -91,6 +94,7 @@ PyJWT==2.13.0
 pymongo==4.6.3
 pyparsing==3.3.2
 pypdf==6.14.2
+pypdfium2==5.13.0
 pytest==9.1.1
 pytest-xdist==3.8.0
 python-dateutil==2.9.0.post0
@@ -100,6 +104,7 @@ python-jose==3.5.0
 python-multipart==0.0.32
 pytokens==0.4.1
 PyYAML==6.0.3
+qrcode==8.2
 referencing==0.37.0
 regex==2026.6.28
 reportlab==5.0.0

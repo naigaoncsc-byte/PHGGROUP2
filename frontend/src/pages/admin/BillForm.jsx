@@ -9,7 +9,10 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { FileText, Save, Eye, Printer, Download, MessageCircle, ArrowLeft, Building2, User, Landmark, Receipt, CreditCard } from "lucide-react";
+import { FileText, Save, Eye, Printer, Download, MessageCircle, ArrowLeft, Building2, User, Landmark, Receipt, CreditCard, FileType2, History, X } from "lucide-react";
+import { CompanyBankSection } from "@/components/bills/CompanyBankSection";
+import { LineItemsEditor, calcItems } from "@/components/bills/LineItemsEditor";
+import { downloadBill, openBillPdf, fmtInr } from "@/lib/billDownload";
 
 const TODAY = new Date().toISOString().slice(0, 10);
 const FLAT_TYPES = ["1RK", "1BHK", "2BHK", "3BHK", "Shop", "Office", "Other"];
@@ -26,10 +29,11 @@ const EMPTY = {
   brokerage_pct: 0, brokerage_amount: 0, documentation_charges: 0, other_charges: 0, discount: 0, tax_gst: 0,
   amount_received: 0, payment_date: "", payment_mode: "", transaction_ref: "",
   remarks: "", terms: "",
+  customer_gstin: "", due_date: "", reference_number: "", items: [], company: {}, bank: {}, signatory_name: "",
 };
 
 const num = (v) => Number(v) || 0;
-const fmt = (v) => `₹ ${(Number(v) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
+const fmt = fmtInr;
 
 function Field({ label, children, span, optional }) {
   return (
@@ -61,25 +65,39 @@ export default function BillForm() {
   const isEdit = Boolean(id);
 
   const [form, setForm] = useState(EMPTY);
-  const [company, setCompany] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [perms, setPerms] = useState({});
+  const [profiles, setProfiles] = useState({ profiles: [], bank_accounts: [] });
+  const [saved, setSaved] = useState(null);
+  const [savedSnapshot, setSavedSnapshot] = useState("");
+  const [history, setHistory] = useState(null);
+  const [verificationRequired, setVerificationRequired] = useState(false);
+  const dirty = savedSnapshot !== "" && JSON.stringify(form) !== savedSnapshot;
   const [shareOpen, setShareOpen] = useState(false);
   const [sharePhone, setSharePhone] = useState("");
   const [shareBusy, setShareBusy] = useState(false);
 
   useEffect(() => {
     (async () => {
-      try { const { data } = await api.get("/settings/company"); setCompany(data); } catch {}
+      try { const { data } = await api.get("/bills-me-permissions"); setPerms(data.permissions || {}); } catch {}
+      let prof = { profiles: [], bank_accounts: [], legacy_company: null };
+      try { const { data } = await api.get("/settings/company-profiles"); prof = data; setProfiles(data); } catch {}
+      const defProfile = prof.profiles.find((x) => x.is_default) || prof.profiles[0];
+      const defBank = prof.bank_accounts.find((x) => x.is_default) || prof.bank_accounts[0];
+      const defaultCompany = defProfile ? { ...defProfile, profile_id: defProfile.id } : { ...(prof.legacy_company || {}), company_name: prof.legacy_company?.company_name || "PROPERTY HUB" };
+      const defaultBank = defBank ? { ...defBank, account_id: defBank.id } : {};
       if (isEdit) {
         try {
           const { data } = await api.get(`/bills/${id}`);
-          setForm({ ...EMPTY, ...data });
+          const needs = !!data.verification_required;
+          setVerificationRequired(needs);
+          const next = { ...EMPTY, ...data, items: data.items || [], company: data.company || (needs ? defaultCompany : {}), bank: data.bank || (needs ? defaultBank : {}), signatory_name: data.company?.signatory_name || "" };
+          setForm(next); setSaved(data); setSavedSnapshot(needs ? "__unsaved__" : JSON.stringify(next));
         } catch { toast.error("Bill not found"); navigate("/admin/bills"); }
       } else {
-        // Default terms from company settings
         try {
           const { data } = await api.get("/settings/company");
-          setForm((f) => ({ ...f, terms: data.bill_terms || "" }));
+          setForm((f) => { const n = { ...f, terms: data.bill_terms || defProfile?.bill_terms || "", company: defaultCompany, bank: defaultBank, signatory_name: defaultCompany.signatory_name || "" }; setSavedSnapshot(JSON.stringify(n)); return n; });
         } catch {}
       }
     })();
@@ -91,13 +109,14 @@ export default function BillForm() {
     const total = num(form.total_agreement_value);
     const pct = num(form.brokerage_pct);
     const brokerage = pct > 0 ? Math.round(total * pct) / 100 : num(form.brokerage_amount);
-    const finalPayable = Math.max(0, brokerage + num(form.documentation_charges) + num(form.other_charges) + num(form.tax_gst) - num(form.discount));
+    const itemCalc = (form.items || []).length ? calcItems(form.items) : null;
+    const finalPayable = itemCalc ? Math.max(0, itemCalc.total) : Math.max(0, brokerage + num(form.documentation_charges) + num(form.other_charges) + num(form.tax_gst) - num(form.discount));
     const balanceAgr = total - num(form.booking_amount) - num(form.down_payment) - num(form.loan_amount);
     const received = num(form.amount_received);
     const balanceDue = finalPayable - received;
     const status = finalPayable > 0 ? (received >= finalPayable ? "paid" : received > 0 ? "partially_paid" : "unpaid") : "unpaid";
     return { brokerage, finalPayable, balanceAgr, balanceDue, status };
-  }, [form.total_agreement_value, form.brokerage_pct, form.brokerage_amount, form.documentation_charges, form.other_charges, form.tax_gst, form.discount, form.booking_amount, form.down_payment, form.loan_amount, form.amount_received]);
+  }, [form.total_agreement_value, form.brokerage_pct, form.brokerage_amount, form.documentation_charges, form.other_charges, form.tax_gst, form.discount, form.booking_amount, form.down_payment, form.loan_amount, form.amount_received, form.items]);
 
   const payload = () => ({
     ...form,
@@ -107,6 +126,9 @@ export default function BillForm() {
     brokerage_pct: num(form.brokerage_pct), brokerage_amount: num(form.brokerage_amount),
     documentation_charges: num(form.documentation_charges), other_charges: num(form.other_charges),
     discount: num(form.discount), tax_gst: num(form.tax_gst), amount_received: num(form.amount_received),
+    items: (form.items || []).map((it) => ({ ...it, qty: num(it.qty || 1), rate: num(it.rate), discount: num(it.discount), tax_rate: num(it.tax_rate) })),
+    company: canCompanyBank || !isEdit ? form.company : undefined,
+    bank: canCompanyBank || !isEdit ? form.bank : undefined,
   });
 
   const save = async () => {
@@ -117,10 +139,13 @@ export default function BillForm() {
         ? await api.patch(`/bills/${id}`, payload())
         : await api.post("/bills", payload());
       toast.success(`Bill ${data.bill_no} ${isEdit ? "updated" : "saved"}`);
+      const next = { ...EMPTY, ...data, items: data.items || [], company: data.company || {}, bank: data.bank || {}, signatory_name: data.company?.signatory_name || "" };
+      setForm(next); setSaved(data); setSavedSnapshot(JSON.stringify(next)); setVerificationRequired(false); setHistory(null);
       if (!isEdit) navigate(`/admin/bills/${data.id}/edit`, { replace: true });
       return data;
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Save failed");
+      const d = e.response?.data?.detail;
+      toast.error(d?.message || (typeof d === "string" ? d : "Save failed"));
       return null;
     } finally { setBusy(false); }
   };
@@ -135,25 +160,19 @@ export default function BillForm() {
     finally { setBusy(false); }
   };
 
-  const downloadPdf = async (billId) => {
-    if (!billId) { toast.error("Save the bill first"); return; }
-    try {
-      const res = await api.get(`/bills/${billId}/pdf`, { responseType: "blob" });
-      const url = URL.createObjectURL(res.data);
-      const a = document.createElement("a"); a.href = url; a.download = `${form.bill_no.replace(/\//g, "_") || "bill"}.pdf`; a.click();
-      URL.revokeObjectURL(url);
-    } catch { toast.error("Download failed"); }
+  const ensureSaved = async () => {
+    if (!id) { toast.error("Save the bill first"); return false; }
+    if (dirty || verificationRequired) {
+      if (!window.confirm("You have unsaved changes. Save them before downloading?")) return false;
+      const ok = await save(); if (!ok) return false;
+    }
+    return true;
   };
-
-  const printBill = async (billId) => {
-    if (!billId) { toast.error("Save the bill first"); return; }
-    try {
-      const res = await api.get(`/bills/${billId}/pdf`, { responseType: "blob" });
-      const url = URL.createObjectURL(res.data);
-      const w = window.open(url, "_blank");
-      if (w) setTimeout(() => w.print(), 1200);
-    } catch { toast.error("Print failed"); }
-  };
+  const downloadPdf = async () => { if (await ensureSaved()) await downloadBill({ id, bill_no: form.bill_no }, "pdf"); };
+  const downloadDocx = async () => { if (await ensureSaved()) await downloadBill({ id, bill_no: form.bill_no }, "docx"); };
+  const printBill = async () => { if (await ensureSaved()) await openBillPdf({ id }, true); };
+  const loadHistory = async () => { if (history) { setHistory(null); return; } try { const { data } = await api.get(`/bills/${id}/history`); setHistory(data.history || []); } catch { toast.error("Could not load history"); } };
+  const cancelEdit = () => { if (dirty && !window.confirm("Discard unsaved changes?")) return; navigate(id ? `/admin/bills/${id}` : "/admin/bills"); };
 
   const sendWhatsApp = async () => {
     if (!id) { toast.error("Save the bill first"); return; }
@@ -173,7 +192,9 @@ export default function BillForm() {
     } finally { setShareBusy(false); }
   };
 
+  const canCompanyBank = !readOnly && (!isEdit || !!perms.edit_company_bank);
   const dis = readOnly || busy;
+  const itemMode = (form.items || []).length > 0;
   const statusStyle = { paid: "bg-emerald-100 text-emerald-700", partially_paid: "bg-amber-100 text-amber-800", unpaid: "bg-red-100 text-red-700" }[calc.status];
 
   return (
@@ -181,24 +202,20 @@ export default function BillForm() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <Button variant="ghost" size="sm" onClick={() => navigate("/admin/bills")} className="mb-2 -ml-2" data-testid="back-btn"><ArrowLeft size={14} className="mr-1" />Bill History</Button>
-          <h1 className="font-display text-3xl leading-tight">{readOnly ? "View Bill" : isEdit ? "Edit Bill" : "New Sale Bill / Invoice"}</h1>
+          <h1 className="font-display text-3xl leading-tight">{readOnly ? "View Bill" : isEdit ? "Edit Invoice" : "New Sale Bill / Invoice"}</h1>
+          {isEdit && saved && <div className="text-xs text-muted-foreground mt-1">{saved.bill_no} · last edited {saved.updated_by_name ? `by ${saved.updated_by_name}` : "—"}{dirty && <span className="ml-2 text-amber-700 font-medium" data-testid="bill-dirty">• unsaved changes</span>}</div>}
         </div>
         <div className="flex gap-2 flex-wrap">
-          <Button variant="outline" onClick={previewPdf} disabled={busy} data-testid="bill-preview-btn"><Eye size={14} className="mr-1" />Preview Bill</Button>
+          <Button variant="outline" onClick={previewPdf} disabled={busy} data-testid="bill-preview-btn"><Eye size={14} className="mr-1" />Preview PDF</Button>
+          {!readOnly && <Button variant="outline" onClick={cancelEdit} disabled={busy} data-testid="bill-cancel-btn"><X size={14} className="mr-1" />Cancel</Button>}
           {!readOnly && (
-            <Button onClick={save} disabled={busy} className="bg-brand text-white hover:bg-brand-600" data-testid="bill-save-btn"><Save size={14} className="mr-1" />{busy ? "Saving…" : isEdit ? "Update Bill" : "Save Bill"}</Button>
+            <Button onClick={save} disabled={busy} className="bg-brand text-white hover:bg-brand-600" data-testid="bill-save-btn"><Save size={14} className="mr-1" />{busy ? "Saving…" : isEdit ? "Save Changes" : "Save Bill"}</Button>
           )}
         </div>
       </div>
 
-      {/* Company banner (auto from settings) */}
-      <div className="rounded-xl border border-gold/40 bg-gold/5 p-4 text-sm" data-testid="company-banner">
-        <div className="text-[10px] uppercase tracking-widest text-gold-dark mb-1">Billed by (from Admin → Company Settings)</div>
-        <div className="font-semibold">{company?.company_name || "PROPERTY HUB"} · Real Estate Consultant</div>
-        <div className="text-xs text-muted-foreground mt-0.5">
-          MahaRERA: {company?.rera_number || "—"} · {company?.office_address || ""} · Mob: {company?.mobile || "—"} · {company?.email || "—"} · {company?.website || "—"}
-        </div>
-      </div>
+      <CompanyBankSection company={form.company || {}} bank={form.bank || {}} onCompany={(c) => setForm({ ...form, company: c, signatory_name: c.signatory_name || "" })} onBank={(b) => setForm({ ...form, bank: b })}
+        profiles={profiles.profiles || []} bankAccounts={profiles.bank_accounts || []} canEdit={canCompanyBank && !busy} verificationRequired={verificationRequired} qrDataUrl={saved?.qr_data_url} />
 
       {/* Bill info */}
       <Section icon={Receipt} title="Bill / Invoice">
@@ -210,6 +227,8 @@ export default function BillForm() {
         <Field label="Bill Date">
           <Input type="date" value={form.bill_date} onChange={(e) => setForm({ ...form, bill_date: e.target.value })} disabled={dis} data-testid="b-date" />
         </Field>
+        <Field label="Due Date" optional><Input type="date" value={form.due_date || ""} onChange={(e) => setForm({ ...form, due_date: e.target.value })} disabled={dis} data-testid="b-due-date" /></Field>
+        <Field label="Reference Number" optional><Input value={form.reference_number || ""} onChange={(e) => setForm({ ...form, reference_number: e.target.value })} disabled={dis} data-testid="b-ref" /></Field>
       </Section>
 
       {/* Customer */}
@@ -219,6 +238,7 @@ export default function BillForm() {
         <Field label="Mobile Number"><Input value={form.customer_mobile} onChange={(e) => setForm({ ...form, customer_mobile: e.target.value })} disabled={dis} data-testid="b-cust-mobile" /></Field>
         <Field label="Email ID" optional><Input value={form.customer_email} onChange={(e) => setForm({ ...form, customer_email: e.target.value })} disabled={dis} data-testid="b-cust-email" /></Field>
         <Field label="PAN Number" optional><Input value={form.customer_pan} onChange={(e) => setForm({ ...form, customer_pan: e.target.value })} disabled={dis} data-testid="b-cust-pan" /></Field>
+        <Field label="GSTIN" optional><Input value={form.customer_gstin || ""} onChange={(e) => setForm({ ...form, customer_gstin: e.target.value })} disabled={dis} data-testid="b-cust-gstin" /></Field>
         <Field label="Address" span={2} optional><Textarea rows={2} value={form.customer_address} onChange={(e) => setForm({ ...form, customer_address: e.target.value })} disabled={dis} data-testid="b-cust-addr" /></Field>
       </Section>
 
@@ -266,7 +286,8 @@ export default function BillForm() {
       </Section>
 
       {/* Charges */}
-      <Section icon={Receipt} title="Brokerage / Service Charges">
+      <LineItemsEditor items={form.items || []} onChange={(items) => setForm({ ...form, items })} disabled={dis} />
+      {!itemMode && <Section icon={Receipt} title="Brokerage / Service Charges">
         <Field label="Brokerage % (of agreement value)"><Input type="number" step="any" value={form.brokerage_pct} onChange={(e) => setForm({ ...form, brokerage_pct: e.target.value })} disabled={dis} data-testid="b-broker-pct" /></Field>
         <Field label="Brokerage Amount (₹)">
           <Input type="number" value={num(form.brokerage_pct) > 0 ? calc.brokerage : form.brokerage_amount} disabled={dis || num(form.brokerage_pct) > 0}
@@ -282,7 +303,8 @@ export default function BillForm() {
           <div className="rounded-lg bg-gold/10 border border-gold/40 px-3 py-2 font-display text-xl text-brand" data-testid="b-final">{fmt(calc.finalPayable)}</div>
           <div className="text-[10px] text-muted-foreground mt-1">= Brokerage + Documentation + Other + Tax − Discount</div>
         </Field>
-      </Section>
+      </Section>}
+      {itemMode && <div className="rounded-xl border border-gold/40 bg-gold/5 p-4 flex flex-wrap items-center justify-between gap-2"><div className="text-[10px] uppercase tracking-[0.22em] text-gold-dark">Final payable (from line items)</div><div className="font-display text-2xl text-brand" data-testid="b-final">{fmt(calc.finalPayable)}</div></div>}
 
       {/* Payment */}
       <Section icon={CreditCard} title="Payment Details">
@@ -312,16 +334,23 @@ export default function BillForm() {
           <Textarea rows={5} value={form.terms} onChange={(e) => setForm({ ...form, terms: e.target.value })} disabled={dis} data-testid="b-terms" className="text-xs" />
           <div className="text-[10px] text-muted-foreground mt-1">Defaults come from Admin → Company Settings. You can adjust per bill.</div>
         </Field>
+        <Field label="Authorized signatory name" optional><Input value={form.signatory_name || ""} onChange={(e) => setForm({ ...form, signatory_name: e.target.value, company: { ...(form.company || {}), signatory_name: e.target.value } })} disabled={dis || !canCompanyBank} data-testid="b-signatory" /><div className="text-[10px] text-muted-foreground mt-1">Signature & stamp images are set in the company section above.</div></Field>
       </Section>
+
+      {isEdit && <div className="rounded-xl border border-border bg-card p-4">
+        <button type="button" className="text-sm inline-flex items-center gap-2 text-brand" onClick={loadHistory} data-testid="bill-history-toggle"><History size={14} />{history ? "Hide edit history" : "Show edit history"}</button>
+        {history && <div className="mt-3 divide-y divide-border text-xs" data-testid="bill-history">{history.length === 0 && <div className="text-muted-foreground py-2">No edits recorded yet.</div>}{history.map((h, i) => <div key={i} className="py-2"><div className="font-medium">{h.by_name} · {h.at_ist || h.at}</div><ul className="mt-1 space-y-0.5 text-muted-foreground">{(h.changes || []).map((c, j) => <li key={j}><span className="text-foreground">{c.field}</span>: {String(c.from ?? "—")} → {String(c.to ?? "—")}</li>)}{(h.changes || []).length === 0 && <li>Saved without field changes</li>}</ul></div>)}</div>}
+      </div>}
 
       {/* Action bar */}
       <div className="sticky bottom-3 rounded-xl border border-border bg-card/95 backdrop-blur p-3 flex gap-2 flex-wrap justify-end shadow-lg">
-        <Button variant="outline" onClick={previewPdf} disabled={busy} data-testid="bill-preview-btn-2"><Eye size={14} className="mr-1" />Preview Bill</Button>
-        <Button variant="outline" onClick={() => printBill(id)} disabled={!id} data-testid="bill-print-btn"><Printer size={14} className="mr-1" />Print</Button>
-        <Button variant="outline" onClick={() => downloadPdf(id)} disabled={!id} data-testid="bill-pdf-btn"><Download size={14} className="mr-1" />Download PDF</Button>
+        <Button variant="outline" onClick={previewPdf} disabled={busy} data-testid="bill-preview-btn-2"><Eye size={14} className="mr-1" />Preview PDF</Button>
+        <Button variant="outline" onClick={printBill} disabled={!id} data-testid="bill-print-btn"><Printer size={14} className="mr-1" />Print</Button>
+        <Button variant="outline" onClick={downloadPdf} disabled={!id || perms.download === false} data-testid="bill-pdf-btn"><Download size={14} className="mr-1" />Download PDF</Button>
+        <Button variant="outline" onClick={downloadDocx} disabled={!id || perms.download === false} data-testid="bill-docx-btn"><FileType2 size={14} className="mr-1" />Download Word (.docx)</Button>
         <Button variant="outline" className="border-emerald-300 text-emerald-700 hover:bg-emerald-50" onClick={() => { setSharePhone((form.customer_mobile || "").replace(/\D/g, "").slice(-10)); setShareOpen(true); }} disabled={!id} data-testid="bill-whatsapp-btn"><MessageCircle size={14} className="mr-1" />WhatsApp</Button>
         {!readOnly && (
-          <Button onClick={save} disabled={busy} className="bg-brand text-white hover:bg-brand-600" data-testid="bill-save-btn-2"><Save size={14} className="mr-1" />{busy ? "Saving…" : isEdit ? "Update Bill" : "Save Bill"}</Button>
+          <Button onClick={save} disabled={busy} className="bg-brand text-white hover:bg-brand-600" data-testid="bill-save-btn-2"><Save size={14} className="mr-1" />{busy ? "Saving…" : isEdit ? "Save Changes" : "Save Bill"}</Button>
         )}
       </div>
 

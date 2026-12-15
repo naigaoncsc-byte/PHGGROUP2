@@ -47,6 +47,8 @@ import AdminLeaves from "@/pages/admin/Leaves";
 import Settings from "@/pages/admin/Settings";
 import AdminBills from "@/pages/admin/Bills";
 import AdminBillForm from "@/pages/admin/BillForm";
+import BillDetail from "@/pages/admin/BillDetail";
+import CompanyBank from "@/pages/admin/CompanyBank";
 import AdminWebsite from "@/pages/admin/Website";
 
 export default function App() {
@@ -101,7 +103,9 @@ export default function App() {
               <Route path="legal" element={<AdminLegal />} />
               <Route path="bills" element={<AdminBills />} />
               <Route path="bills/new" element={<AdminBillForm />} />
+              <Route path="bills/:id" element={<BillDetail />} />
               <Route path="bills/:id/edit" element={<AdminBillForm />} />
+              <Route path="company-bank" element={<CompanyBank />} />
               <Route path="website" element={<AdminWebsite />} />
               <Route path="permissions" element={<AdminPermissions />} />
               <Route path="whatsapp-templates" element={<WhatsAppTemplates />} />
