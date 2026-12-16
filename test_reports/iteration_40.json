@@ -1,0 +1,33 @@
+{
+  "summary": "Backend-only retest of the 5 retention fixes from iteration 39. New suite test_iteration40_retention_fixes.py: 16 of 18 passed. The iter39 suite passed 25 of 26; its one failure is a test artifact. FIX 1 works: a deleted customer is hidden from the list and from search, its open messages are cancelled, and PUT and compose on it return 404. FIX 2 works: sales_executive and manager get 403 on mark_sent, cancel, edit and preview for an unassigned customer's messages, and the messages stay unchanged; both can act on customers assigned to them. FIX 3 works: referral create, update (including moving a referral to an out-of-scope customer), convert and request-referral return 404 for sales and manager outside their scope, and work for their own customers. FIX 4 works: the custom festival message is rendered with {{festival_name}}, {{customer_name}} and {{company_name}}. FIX 5 partly works: create and enable schedule a greeting for existing consented customers, 3 repeated PUTs create no duplicate, disable cancels, and a date change cancels the old date and schedules the new one. Gap: DELETE festival does NOT cancel the greetings already scheduled. Regression passed: create schedules, opt-out cancels, compose wa_link, dashboard 200, cron 401/200.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "DELETE /api/retention/festivals/{id}", "issue": "Does not call _ret_resync_festival_schedules() and does not cancel the festival's open messages. After the delete, the greeting stays 'scheduled', and the dispatcher or Click-to-Chat list will still offer to send a greeting for a festival that no longer exists. Fix: call `await _ret_resync_festival_schedules()` after delete_one (or cancel scheduled festival messages whose event_label is 'Festival: <name>' and whose date matches).", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/retention/customers (also import-leads/import-file)", "issue": "The duplicate-mobile check `find_one({'whatsapp_mobile': ...})` still counts soft-deleted customers, so a deleted customer's number cannot be added again (409). Add {'deleted_at': {'$exists': False}}."},
+      {"endpoint": "_ret_resync_festival_schedules", "issue": "Festival messages are matched only by (name from event_label, date). If only the festival's custom message or image changes (same name and date), existing scheduled greetings keep the old body. Also, renaming a festival relies on parsing event_label; storing festival_id on the message would be more robust. The resync also loops over all consented customers synchronously inside the request, which will be slow with a large customer base."},
+      {"endpoint": "PUT /api/retention/festivals/{id}", "issue": "Full replace: a PUT without 'message' clears the custom message. This is why the iter39 test test_festival_custom_message_used still fails (that test's PUT omits message), so it is a test artifact, not a regression. Consider a partial update with exclude_unset."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": ["/app/backend/tests/test_iteration40_retention_fixes.py", "/app/backend/tests/test_iteration39_retention.py", "/app/test_reports/pytest/pytest_iter40.xml"],
+  "action_items": [
+    "In ret_festival_delete, call _ret_resync_festival_schedules() (or cancel that festival's open messages) after deleting",
+    "Exclude deleted_at customers from the duplicate-mobile checks in customer create and in import-leads/import-file",
+    "Optional: store festival_id on festival messages, re-render the body when the custom message changes, and make festival PUT a partial update"
+  ],
+  "critical_code_review_comments": [
+    "ret_message_action allows any user who created the message (created_by) to act even if the customer is later reassigned. This is acceptable but should be documented.",
+    "ret_referral_update and ret_referral_convert return 404 for admins too when the referral's customer is soft-deleted, because the scope includes the alive filter",
+    "_ret_resync_festival_schedules runs a full customer scan on every festival create or update; move it to a background task for scale"
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration40_retention_fixes.py"],
+  "success_rate": {"backend": "89% (16/18 new; 25/26 iter39, where the 1 failure is a test artifact)", "frontend": "not tested (backend-only request)"},
+  "test_credentials": "admin@propertyhubs.com, TEST_sales_tasks@propertyhubs.com, test_mgr_a@propertyhubs.com from /app/memory/test_credentials.md",
+  "seed_data_creation": "None kept. TEST_ret40_*/TEST_ret_* customers were deleted through the API, and their open messages were cancelled. TEST festivals were disabled and then deleted. The 8 TEST referrals (no DELETE endpoint) were removed from the DB by id. The converted TEST leads were purged. No consented real customers existed, so the festival resync touched only TEST data.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run serially with -n 0. The iter40 suite uses a fresh admin login per test because of the single-session policy. Expected failures until fixed: TestDeleteCustomer::test_readd_deleted_mobile and TestFestivals::test_delete_cancels. The iter39 test_festival_custom_message_used fails because its PUT omits message (full-replace semantics); update that test to send message on PUT.",
+  "rca of the issue": "ret_festival_delete (server.py ~13874) only runs delete_one. Unlike create and update, it never calls _ret_resync_festival_schedules, so the cancel loop for festivals that are no longer active never runs. Re-adding a deleted customer's number fails because ret_customer_create (~13469) checks for duplicates without a deleted_at filter."
+}

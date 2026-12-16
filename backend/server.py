@@ -13407,11 +13407,20 @@ async def _ret_build_schedule(cust: dict, user: Optional[dict] = None) -> int:
 async def _ret_resync_festival_schedules():
     """Festival added/changed/disabled: cancel stale festival greetings and (re)build for consented customers."""
     today = _ist_now().date().isoformat()
-    active = {(f["name"], f["date"]) for f in await db.retention_festivals.find({"enabled": {"$ne": False}}).to_list(200) if f.get("date")}
+    fests = {(f["name"], f["date"]): f for f in await db.retention_festivals.find({"enabled": {"$ne": False}}).to_list(200) if f.get("date")}
+    settings = await _ret_settings()
+    tpl = await _ret_template("festival")
     async for m in db.retention_messages.find({"event": "festival", "status": "scheduled", "date": {"$gte": today}}):
         name = (m.get("event_label") or "").replace("Festival: ", "", 1)
-        if (name, m["date"]) not in active:
+        f = fests.get((name, m["date"]))
+        if not f:
             await db.retention_messages.update_one({"_id": m["_id"]}, {"$set": {"status": "cancelled", "cancel_reason": "festival changed/disabled"}})
+            continue
+        c = await db.retention_customers.find_one({"_id": _oid_or_none(m["customer_id"])})
+        if c and not m.get("edited_at"):
+            body = _ret_render(f.get("message") or tpl["body"], {**c, "id": m["customer_id"]}, settings, {"festival_name": name})
+            if body != m.get("body") or (f.get("image_url") or "") != (m.get("image_url") or ""):
+                await db.retention_messages.update_one({"_id": m["_id"]}, {"$set": {"body": body, "image_url": f.get("image_url") or ""}})
     async for c in db.retention_customers.find({"deleted_at": {"$exists": False}, "consent": "granted", "do_not_contact": {"$ne": True}}):
         await _ret_build_schedule({**c, "id": str(c["_id"])})
 
@@ -13466,7 +13475,7 @@ async def ret_customers(q: Optional[str] = None, limit: int = 300, user: dict = 
 @api.post("/retention/customers")
 async def ret_customer_create(p: RetCustomerIn, user: dict = Depends(get_current_user)):
     _ret_require_view(user)
-    if await db.retention_customers.find_one({"whatsapp_mobile": p.whatsapp_mobile}):
+    if await db.retention_customers.find_one({"whatsapp_mobile": p.whatsapp_mobile, "deleted_at": {"$exists": False}}):
         raise HTTPException(409, "A retention customer with this WhatsApp number already exists")
     doc = {**p.model_dump(), "assigned_staff_name": await _ret_staff_name(p.assigned_staff_id) if p.assigned_staff_id else "", "last_contact_date": "", "created_at": now_iso(), "created_by": user["id"], "consent_history": [{"status": p.consent, "at": now_iso(), "by": user.get("name", "")}]}
     res = await db.retention_customers.insert_one(doc)
@@ -13543,7 +13552,7 @@ async def ret_import_file(file: UploadFile = File(...), user: dict = Depends(req
             mob = _normalize_mobile(mob or "", True)
         except ValueError:
             skipped.append(f"row {i}: invalid mobile"); continue
-        if not name or await db.retention_customers.find_one({"whatsapp_mobile": mob}):
+        if not name or await db.retention_customers.find_one({"whatsapp_mobile": mob, "deleted_at": {"$exists": False}}):
             skipped.append(f"row {i}: missing name or duplicate"); continue
         doc = {"name": name, "whatsapp_mobile": mob, "property_name": g.get("property_name", ""), "flat_number": g.get("flat_number", ""), "assigned_staff_id": "", "assigned_staff_name": g.get("assigned_staff", ""), "booking_date": g.get("booking_date", "")[:10], "registration_date": g.get("registration_date", "")[:10], "possession_date": g.get("possession_date", "")[:10],
                "date_of_birth": g.get("date_of_birth", "")[:10], "marriage_anniversary": g.get("marriage_anniversary", "")[:10], "preferred_language": (g.get("preferred_language") or "hindi").lower() if (g.get("preferred_language") or "hindi").lower() in ("hindi", "marathi", "english") else "hindi", "preferred_festivals": [x.strip() for x in g.get("preferred_festivals", "").split(",") if x.strip()],
@@ -13675,6 +13684,7 @@ async def ret_message_action(mid: str, p: RetMsgAction, user: dict = Depends(get
         raise HTTPException(409, "Message already sent")
     if p.action == "edit":
         sets["body"] = p.body or m.get("body")
+        sets["edited_at"] = now_iso()
         if m["status"] == "needs_review":
             sets["status"] = "needs_review"
     elif p.action == "approve":
@@ -13876,6 +13886,8 @@ async def ret_festival_delete(fid: str, user: dict = Depends(require_role(*RET_M
     r = await db.retention_festivals.delete_one({"_id": oid}) if oid else None
     if not r or r.deleted_count == 0:
         raise HTTPException(404, "Festival not found")
+    await _ret_audit(user, "festival_delete", fid)
+    await _ret_resync_festival_schedules()
     return {"ok": True}
 
 
