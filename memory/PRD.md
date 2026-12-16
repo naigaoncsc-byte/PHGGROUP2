@@ -378,3 +378,7 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 ## 2026-12 — Property photo on WhatsApp greetings (DONE; API-verified + UI screenshot)
 - `_ret_build_schedule` sets `image_url` = `_ret_property_photo(cust)` on every auto greeting (festival keeps its own image, falls back to property photo); `image_source` ∈ property|festival|upload. Manual compose without an image defaults to the property photo. Customer update (photo/property/lead change) refreshes pending messages' photo (`photos_refreshed` in response) and the rebuilt schedule.
 - Email hero already prefers `m.image_url` → both channels show the same photo. API send (`type: image` + caption) uses it automatically; Click-to-Chat cannot attach, so Messages list shows a thumbnail link + preview explains "open the photo, save, share".
+
+## 2026-12 — Noon follow-up check (DONE; mocked-push unit test incl. team scoping, cron auth, settings)
+- `_send_noon_followup_check()` 12:30 IST: overdue follow-ups grouped per staff; each manager/TL/senior manager gets a push covering only their `_subtree_ids` team, Admin/Super Admin get everyone. Title "Noon check: N staff still have M overdue follow-ups", body "Name (n), … · not cleared after the 9 AM reminder", url `/admin/follow-ups?scope=overdue`, kind `noon_followup_check`. Once/day (cron_runs job noon_check_done).
+- Cron `noon-followup-check` → `POST /api/cron/noon-followup-check`; admin `POST /push/noon-check/send-now`; setting `noon_check_enabled` + `noon_check_last` row in SystemSettingsCard; shown in Push Delivery Log.

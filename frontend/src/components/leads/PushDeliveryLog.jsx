@@ -11,7 +11,7 @@ const STATUS = {
   delivered: ["Delivered", "bg-emerald-100 text-emerald-800"], quiet_hours: ["Quiet hours", "bg-amber-100 text-amber-800"], no_device: ["No device", "bg-slate-100 text-slate-700"],
   expired: ["Expired", "bg-orange-100 text-orange-800"], failed: ["Failed", "bg-red-100 text-red-800"],
 };
-const KIND = { overdue_followups: "Morning overdue follow-ups", undelivered_warning: "Admin warning · nobody reached", escalation: "Escalation", meta_lead: "New Meta lead", website_lead: "New website lead", meta_lead_repeat: "Repeat Meta enquiry", website_lead_repeat: "Repeat website enquiry" };
+const KIND = { noon_followup_check: "Noon follow-up check (managers)", overdue_followups: "Morning overdue follow-ups", undelivered_warning: "Admin warning · nobody reached", escalation: "Escalation", meta_lead: "New Meta lead", website_lead: "New website lead", meta_lead_repeat: "Repeat Meta enquiry", website_lead_repeat: "Repeat website enquiry" };
 const ist = (s) => new Date(s).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 

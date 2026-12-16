@@ -12964,7 +12964,7 @@ async def _lead_alert_create(lead: dict, platform: str, meta_ad: Optional[dict] 
 
 
 # ---------- LEAD ROUTING (round robin across on-duty staff) ----------
-LEAD_ROUTING_DEFAULTS = {"round_robin_enabled": True, "pool_roles": ["sales_executive", "telecaller", "team_leader"], "fallback_assignee_id": "", "miss_minutes": 30, "escalation_enabled": True, "require_attendance": False, "escalation_transfer_enabled": False, "escalation_transfer_after": 2, "weekly_report_enabled": True, "weekly_report_recipients": ["info.propertyhubgroup@gmail.com"], "daily_health_enabled": True, "staff_overdue_push_enabled": True, "sources": ["meta", "website"], "rr_last": {}}
+LEAD_ROUTING_DEFAULTS = {"round_robin_enabled": True, "pool_roles": ["sales_executive", "telecaller", "team_leader"], "fallback_assignee_id": "", "miss_minutes": 30, "escalation_enabled": True, "require_attendance": False, "escalation_transfer_enabled": False, "escalation_transfer_after": 2, "weekly_report_enabled": True, "weekly_report_recipients": ["info.propertyhubgroup@gmail.com"], "daily_health_enabled": True, "staff_overdue_push_enabled": True, "noon_check_enabled": True, "sources": ["meta", "website"], "rr_last": {}}
 ATTENDANCE_PRESENT = ("present", "late", "half_day", "wfh", "work_from_home", "field")
 ROUTING_POOL_ROLES = ("sales_executive", "telecaller", "team_leader", "reception")
 
@@ -12981,6 +12981,7 @@ class LeadRoutingIn(BaseModel):
     weekly_report_enabled: Optional[bool] = None
     daily_health_enabled: Optional[bool] = None
     staff_overdue_push_enabled: Optional[bool] = None
+    noon_check_enabled: Optional[bool] = None
     weekly_report_recipients: Optional[List[EmailStr]] = Field(None, max_length=20)
     sources: Optional[List[Literal["meta", "website"]]] = None
 
@@ -13450,6 +13451,66 @@ async def _send_staff_overdue_pushes(triggered_by: str = "cron", force: bool = F
     return {"sent": staff_hit > 0, "staff_with_overdue": len(per_user), "staff_delivered": staff_hit, "followups": sum(len(v) for v in per_user.values()), "results": results, "reason": None if per_user else "no staff with a registered phone has overdue follow-ups"}
 
 
+async def _send_noon_followup_check(triggered_by: str = "cron", force: bool = False) -> dict:
+    """12:30 IST: push each manager (and admins) the staff in their team who STILL have overdue follow-ups after the morning reminder."""
+    r = await _lead_routing()
+    if not r.get("noon_check_enabled", True) and not force:
+        return {"sent": False, "reason": "disabled"}
+    now = _ist_now()
+    today = now.date().isoformat()
+    day_key = f"noon-followup-check-{today}"
+    if not force and await db.cron_runs.find_one({"job": "noon_check_done", "run_id": day_key}):
+        return {"sent": False, "reason": "already sent today"}
+    per_staff: dict = {}
+    async for f in db.follow_ups.find({"status": {"$in": list(FU_OPEN)}, "follow_up_date": {"$lt": today}}, {"assigned_to": 1, "assigned_to_name": 1}).limit(10000):
+        g = per_staff.setdefault(f.get("assigned_to") or "", {"id": f.get("assigned_to") or "", "name": f.get("assigned_to_name") or "Unassigned", "n": 0})
+        g["n"] += 1
+    base = (r.get("app_base_url") or os.environ.get("APP_PUBLIC_URL") or "").rstrip("/")
+    url = f"{base}/admin/follow-ups?scope=overdue" if base else "/admin/follow-ups"
+    managers = await db.users.find({"role": {"$in": list(PUSH_MANAGER_ROLES)}, "active": {"$ne": False}}, {"name": 1, "role": 1}).to_list(300)
+    results, delivered_mgrs = [], 0
+    for mgr in managers:
+        mid = str(mgr["_id"])
+        if mgr["role"] in ("super_admin", "admin"):
+            team = [g for g in per_staff.values() if g["id"]]
+        else:
+            ids = set(await _subtree_ids(mid))
+            team = [g for g in per_staff.values() if g["id"] in ids]
+        team = sorted(team, key=lambda g: -g["n"])
+        if not team:
+            continue
+        total = sum(g["n"] for g in team)
+        names = ", ".join(f"{g['name']} ({g['n']})" for g in team[:4]) + (f" +{len(team) - 4} more" if len(team) > 4 else "")
+        payload = {"title": f"Noon check: {len(team)} staff still have {total} overdue follow-up{'s' if total != 1 else ''}", "body": f"{names} · not cleared after the 9 AM reminder", "tag": f"noon-check-{today}", "url": url, "phone": "", "kind": "noon_followup_check"}
+        ctx = {"alert_id": f"noon-{today}-{mid}", "lead_id": "", "lead_code": "", "lead_name": f"Noon check · {len(team)} staff / {total} overdue"}
+        sent = await _push_to_users([mid], payload, ctx)
+        delivered_mgrs += 1 if sent else 0
+        results.append({"manager": mgr.get("name", ""), "role": mgr["role"], "staff": len(team), "overdue": total, "delivered": bool(sent)})
+    await db.cron_runs.update_one({"job": "noon_check_done", "run_id": day_key}, {"$set": {"at": now_iso(), "triggered_by": triggered_by, "managers": len(results), "delivered": delivered_mgrs}}, upsert=True)
+    await db.settings.update_one({"_id": "lead_routing"}, {"$set": {"noon_check_last": {"at": now_iso(), "managers": len(results), "delivered": delivered_mgrs, "staff_overdue": len([g for g in per_staff.values() if g["id"]]), "followups": sum(g["n"] for g in per_staff.values())}}}, upsert=True)
+    return {"sent": delivered_mgrs > 0, "managers": len(results), "delivered": delivered_mgrs, "staff_overdue": len([g for g in per_staff.values() if g["id"]]), "followups": sum(g["n"] for g in per_staff.values()), "results": results, "reason": None if results else "no staff has overdue follow-ups"}
+
+
+@api.post("/cron/noon-followup-check")
+async def cron_noon_followup_check(request: Request):
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    auth = request.headers.get("Authorization", "")
+    secret = os.environ.get("WEBHOOK_CRON_SECRET", "")
+    if not secret or not auth.startswith("Bearer ") or not _hmac.compare_digest(auth[7:], secret):
+        raise HTTPException(401, "Unauthorized")
+    run_id = request.headers.get("X-Webhook-Id") or _uuid.uuid4().hex
+    if await db.cron_runs.find_one({"run_id": run_id, "job": "noon_check"}):
+        return {"ok": True, "duplicate": True}
+    await db.cron_runs.insert_one({"run_id": run_id, "job": "noon_check", "at": now_iso()})
+    asyncio.create_task(_send_noon_followup_check("cron"))
+    return {"ok": True, "queued": True}
+
+
+@api.post("/push/noon-check/send-now")
+async def noon_check_send_now(user: dict = Depends(require_role("super_admin", "admin"))):
+    return await _send_noon_followup_check(f"manual:{user.get('name', '')}", force=True)
+
+
 @api.post("/cron/staff-overdue-push")
 async def cron_staff_overdue_push(request: Request):
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
@@ -13511,6 +13572,7 @@ async def lead_routing_get(request: Request, user: dict = Depends(require_role("
     r["daily_health_last_sent_at"] = r.get("daily_health_last_sent_at", "")
     r["daily_health_last_status"] = r.get("daily_health_last_status", "")
     r["staff_overdue_push_last"] = r.get("staff_overdue_push_last", {})
+    r["noon_check_last"] = r.get("noon_check_last", {})
     for k in ("rr_last", "_id", "last_routed_at", "updated_at", "updated_by", "app_base_url"):
         r.pop(k, None)
     return r

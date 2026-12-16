@@ -44,3 +44,11 @@ crons:
     method: POST
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
     enabled: true
+  - name: noon-followup-check
+    description: "Pushes managers and admins the staff who still have overdue follow-ups after the morning reminder, daily 12:30 IST"
+    cron: "30 12 * * *"
+    timezone: "Asia/Kolkata"
+    endpoint: "{{BASE_URL}}/api/cron/noon-followup-check"
+    method: POST
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    enabled: true

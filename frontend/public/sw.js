@@ -19,7 +19,7 @@ self.addEventListener("push", (e) => {
   try { d = e.data ? e.data.json() : {}; } catch (_) { d = { title: "Property Hub CRM", body: e.data ? e.data.text() : "" }; }
   const title = d.title || "New lead";
   const opts = { body: d.body || "", icon: "/brand/icon-192.png", badge: "/brand/favicon-64.png", tag: d.tag || "lead-alert", renotify: true, requireInteraction: d.kind !== "meta_lead_repeat", vibrate: [300, 100, 300, 100, 300], data: { url: d.url || "/admin", phone: d.phone || "" },
-    actions: d.phone ? [{ action: "call", title: "Call now" }, { action: "open", title: "Open lead" }] : [{ action: "open", title: d.kind === "overdue_followups" ? "Open follow-ups" : "Open lead" }] };
+    actions: d.phone ? [{ action: "call", title: "Call now" }, { action: "open", title: "Open lead" }] : [{ action: "open", title: ["overdue_followups", "noon_followup_check"].includes(d.kind) ? "Open follow-ups" : "Open lead" }] };
   e.waitUntil(self.registration.showNotification(title, opts));
 });
 self.addEventListener("notificationclick", (e) => {
