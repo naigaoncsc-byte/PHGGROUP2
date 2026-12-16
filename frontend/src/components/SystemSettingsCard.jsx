@@ -21,6 +21,11 @@ export default function SystemSettingsCard() {
   const [cutoff, setCutoff] = useState("10:00");
   const [savingCutoff, setSavingCutoff] = useState(false);
   const [autoT, setAutoT] = useState(null);
+  const [routing, setRouting] = useState(null);
+  const [staffPool, setStaffPool] = useState([]);
+  const saveRouting = async (patch) => {
+    try { const { data } = await api.put("/settings/lead-routing", patch); setRouting(data); toast.success("Lead routing saved"); } catch (e) { toast.error(e.response?.data?.detail || "Could not save"); }
+  };
   const saveAutoT = async (patch) => {
     const next = { ...autoT, ...patch };
     try { const { data } = await api.put("/settings/lead-auto-transfer", { enabled: next.enabled, minutes: next.minutes, target: next.target || "manager" }); setAutoT(data); toast.success(data.enabled ? `Auto-transfer ON · ${data.minutes} min` : "Auto-transfer OFF"); }
@@ -33,6 +38,7 @@ export default function SystemSettingsCard() {
     }
     try { const { data } = await api.get("/settings/system"); setCutoff(data.late_cutoff_time || "10:00"); } catch {}
     if (canEditSettings) { try { const { data } = await api.get("/settings/lead-auto-transfer"); setAutoT(data); } catch {} }
+    if (canEditSettings) { try { const [{ data }, s] = await Promise.all([api.get("/settings/lead-routing"), api.get("/staff/eligible-for-leads")]); setRouting(data); setStaffPool(s.data.items || s.data || []); } catch {} }
   };
   useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
 
@@ -128,6 +134,26 @@ export default function SystemSettingsCard() {
             <select value={autoT.target || "manager"} onChange={(e) => saveAutoT({ target: e.target.value })} className="h-9 rounded-md border border-border bg-background px-2 text-sm" data-testid="auto-transfer-target"><option value="manager">To reporting manager</option><option value="unassign">To Admin pool (unassign)</option></select>
             <span className="text-xs text-muted-foreground">Transfers today: {autoT.transfers_today ?? 0}{autoT.last_run_at ? ` · last check ${new Date(autoT.last_run_at).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })}` : ""}</span>
           </div>
+        </div>
+      )}
+
+      {canEditSettings && routing && (
+        <div className="rounded-xl border border-border bg-card p-5" data-testid="lead-routing-card">
+          <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.24em] text-brand mb-1"><TimerReset size={12} />Lead routing · round robin</div>
+          <div className="font-display text-lg mb-1">Auto-assign new Meta &amp; website leads to on-duty staff</div>
+          <p className="text-xs text-muted-foreground mb-4">Each new lead goes to the pool member who is <strong>logged in right now</strong> and received a routed lead longest ago, so someone always gets the beep. If nobody is on duty it goes to the fallback assignee, otherwise it stays in the Admin pool (Admins get the alert).</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4" checked={!!routing.round_robin_enabled} onChange={(e) => saveRouting({ round_robin_enabled: e.target.checked })} data-testid="routing-enabled" />{routing.round_robin_enabled ? "ON" : "OFF"}</label>
+            {[["sales_executive", "Sales executives"], ["telecaller", "Telecallers"], ["team_leader", "Team leaders"], ["reception", "Reception"]].map(([k, l]) => (
+              <label key={k} className="inline-flex items-center gap-1 text-xs"><input type="checkbox" checked={routing.pool_roles.includes(k)} onChange={(e) => saveRouting({ pool_roles: e.target.checked ? [...routing.pool_roles, k] : routing.pool_roles.filter((x) => x !== k) })} data-testid={`routing-role-${k}`} />{l}</label>
+            ))}
+            {[["meta", "Meta leads"], ["website", "Website leads"]].map(([k, l]) => (
+              <label key={k} className="inline-flex items-center gap-1 text-xs"><input type="checkbox" checked={routing.sources.includes(k)} onChange={(e) => saveRouting({ sources: e.target.checked ? [...routing.sources, k] : routing.sources.filter((x) => x !== k) })} data-testid={`routing-source-${k}`} />{l}</label>
+            ))}
+            <select value={routing.fallback_assignee_id || ""} onChange={(e) => saveRouting({ fallback_assignee_id: e.target.value })} className="h-9 rounded-md border border-border bg-background px-2 text-sm" data-testid="routing-fallback"><option value="">Fallback: Admin pool (unassigned)</option>{staffPool.map((u) => <option key={u.id} value={u.id}>Fallback: {u.name}</option>)}</select>
+            <select value={routing.miss_minutes} onChange={(e) => saveRouting({ miss_minutes: Number(e.target.value) })} className="h-9 rounded-md border border-border bg-background px-2 text-sm" data-testid="routing-miss"><option value={5}>Miss after 5 min</option><option value={15}>Miss after 15 min</option><option value={30}>Miss after 30 min</option><option value={60}>Miss after 1 hour</option></select>
+          </div>
+          <div className="mt-3 text-xs text-muted-foreground" data-testid="routing-on-duty">On duty now ({routing.on_duty.length}): {routing.on_duty.length ? routing.on_duty.map((u) => u.name).join(", ") : "nobody from the pool is logged in"} · routed today: {routing.routed_today}</div>
         </div>
       )}
 

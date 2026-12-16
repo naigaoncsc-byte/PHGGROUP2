@@ -980,9 +980,22 @@ async def create_inquiry(inq: InquiryIn):
         "stage": "new",
         "temperature": "warm",
         "notes": (inq.message or "") + (f" | Visit: {inq.visit_date}" if inq.visit_date else ""),
-        "created_at": now_iso(),
+        "created_at": now_iso(), "created_by": "system", "created_by_name": "Website", "reassignment_history": [], "lead_code": await _next_lead_code(),
     }
-    await db.leads.insert_one(doc)
+    sys_user = {"id": "system", "name": "Website"}
+    existing = await db.leads.find_one({"phone": inq.phone, "deleted_at": {"$exists": False}})
+    if existing:
+        await db.leads.update_one({"_id": existing["_id"]}, {"$set": {"updated_at": now_iso(), "last_website_inquiry_at": now_iso()}, "$push": {"website_inquiries": {"property_id": inq.property_id, "property_title": inq.property_title, "message": inq.message, "visit_date": inq.visit_date, "at": now_iso()}}})
+        await _log_timeline(str(existing["_id"]), "comm", "New website enquiry (existing lead)", f"{inq.property_title or ''} · {inq.message or ''}".strip(" ·"), sys_user)
+        await _lead_alert_create(existing, "website", {"property_title": inq.property_title or ""}, repeat=True)
+        return {"ok": True}
+    doc = await _apply_routing(doc, "website", "Website")
+    res = await db.leads.insert_one(doc)
+    lid = str(res.inserted_id)
+    await _log_timeline(lid, "created", f"Lead created from website enquiry ({doc['lead_code']})", inq.property_title or "", sys_user)
+    if doc.get("assigned_to"):
+        await _log_timeline(lid, "transfer", f"Auto-assigned to {doc.get('assigned_to_name', '')}", "Round robin · on-duty staff" if doc.get("assignment_type") == "round_robin" else "Fallback assignee (nobody on duty)", sys_user)
+    await _lead_alert_create({**doc, "_id": res.inserted_id}, "website", {"property_title": inq.property_title or ""})
     return {"ok": True}
 
 
@@ -12581,7 +12594,7 @@ async def _meta_lead_ingest(value: dict, platform: str = "facebook", details: Op
         asyncio.create_task(_lead_ai_auto(str(existing["_id"])))
         await _lead_alert_create({**existing, "_id": existing["_id"]}, platform, meta_ad, repeat=True)
         return {"ok": True, "leadgen_id": leadgen_id, "lead_id": str(existing["_id"]), "attached_existing": True}
-    assignee = (camp or {}).get("lead_assignee_id") or (conn.get("lead_rules") or {}).get("default_assignee_id") or ""
+    assignee = (camp or {}).get("lead_assignee_id") or ""
     doc = {"name": str(name).strip()[:120], "email": email, "phone": phone, "source": "instagram" if (details.get("platform") or platform) == "instagram" else "facebook", "property_id": (camp or {}).get("property_id") or None, "interest": meta_ad["property_title"] or (camp or {}).get("name", "") or "Meta ad lead",
            "stage": "new", "temperature": "warm", "notes": f"[Meta {platform} lead form] {inquiry}".strip(), "city": flat.get("city", ""), "meta_ad": meta_ad, "external_id": leadgen_id, "created_at": now_iso(), "created_by": "system", "created_by_name": "Meta Ads Agent", "reassignment_history": [], "lead_code": await _next_lead_code()}
     if not phone:
@@ -12589,10 +12602,21 @@ async def _meta_lead_ingest(value: dict, platform: str = "facebook", details: Op
     if assignee:
         try:
             doc.update(await _assignment_fields({"id": assignee, "name": "Meta Ads Agent"}, assignee))
+            doc["assignment_type"] = "campaign"
         except Exception as e:  # noqa: BLE001
             logging.warning("meta lead assignment skipped: %s", e)
+    else:
+        doc = await _apply_routing(doc, "meta", "Meta Ads Agent")
+        if not doc.get("assigned_to") and (conn.get("lead_rules") or {}).get("default_assignee_id"):
+            try:
+                doc.update(await _assignment_fields({"id": conn["lead_rules"]["default_assignee_id"], "name": "Meta Ads Agent"}, conn["lead_rules"]["default_assignee_id"]))
+                doc["assignment_type"] = "fallback"
+            except Exception as e:  # noqa: BLE001
+                logging.warning("meta default assignee skipped: %s", e)
     res = await db.leads.insert_one(doc)
     lid = str(res.inserted_id)
+    if doc.get("assigned_to"):
+        await _log_timeline(lid, "transfer", f"Auto-assigned to {doc.get('assigned_to_name', '')}", {"round_robin": "Round robin · on-duty staff", "fallback": "Fallback assignee (nobody on duty)", "campaign": "Campaign assignee"}.get(doc.get("assignment_type"), ""), sys_user)
     await _log_timeline(lid, "created", f"Lead created from {platform.title()} ad ({doc['lead_code']})", f"Campaign: {meta_ad['campaign_name'] or ad_id or '—'} · Form {meta_ad['form_id'] or '—'} · Consent: {'yes' if consent['consent_given'] else 'not supplied'}", sys_user)
     await db.meta_lead_events.update_one({"leadgen_id": leadgen_id}, {"$set": {"status": "lead_created", "lead_id": lid}})
     await db.settings.update_one({"_id": "meta_ads"}, {"$set": {"webhook_last_event_at": now_iso()}}, upsert=True)
@@ -12601,16 +12625,152 @@ async def _meta_lead_ingest(value: dict, platform: str = "facebook", details: Op
     return {"ok": True, "leadgen_id": leadgen_id, "lead_id": lid, "created": True, "auto_contact": bool((conn.get("lead_rules") or {}).get("auto_contact")) and (consent["consent_given"] or not (conn.get("lead_rules") or {}).get("require_consent_for_auto_contact", True))}
 
 
-async def _lead_alert_create(lead: dict, platform: str, meta_ad: dict, repeat: bool = False):
-    """Instant-response alert (beep + toast in the CRM) for the assigned staff and managers."""
+async def _lead_alert_create(lead: dict, platform: str, meta_ad: Optional[dict] = None, repeat: bool = False):
+    """Instant-response alert (beep + toast in the CRM) for the assigned staff, their managers and admins."""
+    meta_ad = meta_ad or {}
+    base = "website_lead" if platform == "website" else "meta_lead"
     doc = {"lead_id": str(lead["_id"]), "lead_code": lead.get("lead_code", ""), "name": lead.get("name", ""), "phone": lead.get("phone", ""), "source": lead.get("source") or platform, "platform": platform,
            "campaign_name": meta_ad.get("campaign_name", ""), "property_title": meta_ad.get("property_title", "") or lead.get("interest", ""), "assigned_to": lead.get("assigned_to") or "", "assigned_to_name": lead.get("assigned_to_name") or "",
-           "kind": "meta_lead_repeat" if repeat else "meta_lead", "created_at": now_iso(), "acked_by": []}
+           "assignment_type": lead.get("assignment_type", ""), "kind": f"{base}_repeat" if repeat else base, "date_ist": _ist_now().date().isoformat(), "created_at": now_iso(), "acked_by": []}
     await db.lead_alerts.insert_one(doc)
 
 
+# ---------- LEAD ROUTING (round robin across on-duty staff) ----------
+LEAD_ROUTING_DEFAULTS = {"round_robin_enabled": True, "pool_roles": ["sales_executive", "telecaller", "team_leader"], "fallback_assignee_id": "", "miss_minutes": 30, "sources": ["meta", "website"], "rr_last": {}}
+ROUTING_POOL_ROLES = ("sales_executive", "telecaller", "team_leader", "reception")
+
+
+class LeadRoutingIn(BaseModel):
+    round_robin_enabled: Optional[bool] = None
+    pool_roles: Optional[List[Literal["sales_executive", "telecaller", "team_leader", "reception"]]] = None
+    fallback_assignee_id: Optional[str] = None
+    miss_minutes: Optional[int] = Field(None, ge=1, le=1440)
+    sources: Optional[List[Literal["meta", "website"]]] = None
+
+
+async def _lead_routing() -> dict:
+    return {**LEAD_ROUTING_DEFAULTS, **((await db.settings.find_one({"_id": "lead_routing"})) or {})}
+
+
+async def _on_duty_pool(roles: List[str]) -> List[dict]:
+    """Staff with an ACTIVE login session right now (single-device rule keeps this accurate), active accounts only."""
+    recent = (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat()
+    sess = await db.auth_sessions.find({"active": True, "role": {"$in": roles}, "$or": [{"last_seen": {"$gte": recent}}, {"login_at": {"$gte": recent}}]}).to_list(2000)
+    ids = {s_["user_id"] for s_ in sess}
+    if not ids:
+        return []
+    users = await db.users.find({"_id": {"$in": [ObjectId(i) for i in ids if _oid_or_none(i)]}, "active": {"$ne": False}, "role": {"$in": roles}}, {"name": 1, "role": 1}).to_list(2000)
+    return [{"id": str(u["_id"]), "name": u.get("name", ""), "role": u["role"]} for u in users]
+
+
+async def _round_robin_assign(source: str) -> Optional[dict]:
+    """Pick the on-duty pool member who received a routed lead longest ago; falls back to the configured assignee."""
+    r = await _lead_routing()
+    if not r["round_robin_enabled"] or source not in r["sources"]:
+        return None
+    pool = await _on_duty_pool(r["pool_roles"])
+    if pool:
+        last = r.get("rr_last") or {}
+        pick = sorted(pool, key=lambda u: (last.get(u["id"], ""), u["name"]))[0]
+        await db.settings.update_one({"_id": "lead_routing"}, {"$set": {f"rr_last.{pick['id']}": now_iso(), "last_routed_at": now_iso()}}, upsert=True)
+        return {**pick, "reason": "round_robin"}
+    fb = r.get("fallback_assignee_id")
+    if fb and await db.users.find_one({"_id": _oid_or_none(fb), "active": {"$ne": False}}):
+        return {"id": fb, "reason": "fallback"}
+    return None
+
+
+async def _apply_routing(doc: dict, source: str, actor_name: str) -> dict:
+    """Mutates a new lead doc with assignment fields chosen by round robin / fallback; marks assignment_type."""
+    pick = await _round_robin_assign(source)
+    if not pick:
+        return doc
+    try:
+        doc.update(await _assignment_fields({"id": pick["id"], "name": actor_name}, pick["id"]))
+        doc["assignment_type"] = pick["reason"]
+        doc["assigned_by_name"] = actor_name
+    except Exception as e:  # noqa: BLE001
+        logging.warning("routing skipped: %s", e)
+    return doc
+
+
+@api.get("/settings/lead-routing")
+async def lead_routing_get(user: dict = Depends(require_role("super_admin", "admin"))):
+    r = await _lead_routing()
+    r["on_duty"] = await _on_duty_pool(r["pool_roles"])
+    fb = await db.users.find_one({"_id": _oid_or_none(r.get("fallback_assignee_id") or "")}) if r.get("fallback_assignee_id") else None
+    r["fallback_assignee_name"] = (fb or {}).get("name", "")
+    r["routed_today"] = await db.lead_alerts.count_documents({"date_ist": _ist_now().date().isoformat(), "assignment_type": {"$in": ["round_robin", "fallback"]}})
+    r.pop("rr_last", None)
+    return r
+
+
+@api.put("/settings/lead-routing")
+async def lead_routing_put(p: LeadRoutingIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    upd = {k: v for k, v in p.model_dump().items() if v is not None}
+    if upd.get("fallback_assignee_id") and not await db.users.find_one({"_id": _oid_or_none(upd["fallback_assignee_id"])}):
+        raise HTTPException(400, "Fallback assignee not found")
+    await db.settings.update_one({"_id": "lead_routing"}, {"$set": {**upd, "updated_at": now_iso(), "updated_by": user.get("name", "")}}, upsert=True)
+    return await lead_routing_get(user)
+
+
+REPORT_ROLES = ("super_admin", "admin", "senior_manager", "manager", "team_leader")
+
+
+@api.get("/lead-response-report")
+async def lead_response_report(date_from: Optional[str] = None, date_to: Optional[str] = None, staff: Optional[str] = None, user: dict = Depends(require_role(*REPORT_ROLES))):
+    """Per-staff and per-day response speed for Meta/website lead alerts; a 'miss' = no response within miss_minutes (or never)."""
+    r = await _lead_routing()
+    miss_s = int(r["miss_minutes"]) * 60
+    today = _ist_now().date()
+    d_from, d_to = date_from or (today - timedelta(days=6)).isoformat(), date_to or today.isoformat()
+    q: dict = {"date_ist": {"$gte": d_from, "$lte": d_to}, "kind": {"$in": ["meta_lead", "website_lead"]}}
+    if user["role"] not in LEAD_ADMIN_ROLES:
+        q["assigned_to"] = {"$in": list(set(await _subtree_ids(user["id"])) | {user["id"]})}
+    if staff:
+        q["assigned_to"] = staff
+    alerts = await db.lead_alerts.find(q).to_list(20000)
+    now = datetime.now(timezone.utc)
+
+    def _secs(a):
+        resp = [x for x in (a.get("responses") or []) if x.get("action") in ("called", "whatsapp", "opened", "ack")]
+        if not resp:
+            return None
+        first = min(datetime.fromisoformat(x["at"]) for x in resp)
+        return max(int((first - datetime.fromisoformat(a["created_at"])).total_seconds()), 0)
+    rows = []
+    for a in alerts:
+        secs = _secs(a)
+        age = int((now - datetime.fromisoformat(a["created_at"])).total_seconds())
+        status = "answered" if secs is not None and secs <= miss_s else ("late" if secs is not None else ("pending" if age < miss_s else "missed"))
+        rows.append({"id": str(a["_id"]), "lead_id": a["lead_id"], "name": a.get("name"), "phone": a.get("phone"), "platform": a.get("platform"), "date_ist": a.get("date_ist"), "created_at": a["created_at"], "assigned_to": a.get("assigned_to") or "", "assigned_to_name": a.get("assigned_to_name") or "Unassigned (Admin pool)", "assignment_type": a.get("assignment_type", ""), "response_seconds": secs, "status": status,
+                     "responded_by": next((x.get("by_name") for x in sorted(a.get("responses") or [], key=lambda x: x["at"])), "")})
+
+    def _agg(key):
+        out: dict = {}
+        for x in rows:
+            g = out.setdefault(x[key], {"leads": 0, "answered": 0, "late": 0, "missed": 0, "pending": 0, "_sum": 0, "_n": 0})
+            g["leads"] += 1
+            g[x["status"]] += 1
+            if x["response_seconds"] is not None:
+                g["_sum"] += x["response_seconds"]; g["_n"] += 1
+        res = []
+        for k, g in out.items():
+            n = g.pop("_n"); tot = g.pop("_sum")
+            res.append({key: k, **g, "avg_seconds": round(tot / n) if n else None, "answer_rate": round(100 * g["answered"] / g["leads"]) if g["leads"] else 0})
+        return res
+    by_staff = sorted(_agg("assigned_to_name"), key=lambda g: (-g["leads"], g["assigned_to_name"]))
+    for g in by_staff:
+        g["assigned_to"] = next((x["assigned_to"] for x in rows if x["assigned_to_name"] == g["assigned_to_name"]), "")
+    by_day = sorted(_agg("date_ist"), key=lambda g: g["date_ist"])
+    tot = {"leads": len(rows), "answered": sum(1 for x in rows if x["status"] == "answered"), "late": sum(1 for x in rows if x["status"] == "late"), "missed": sum(1 for x in rows if x["status"] == "missed"), "pending": sum(1 for x in rows if x["status"] == "pending")}
+    sec = [x["response_seconds"] for x in rows if x["response_seconds"] is not None]
+    tot["avg_seconds"] = round(sum(sec) / len(sec)) if sec else None
+    return {"range": {"from": d_from, "to": d_to}, "miss_minutes": r["miss_minutes"], "totals": tot, "by_staff": by_staff, "by_day": by_day, "leads": sorted(rows, key=lambda x: x["created_at"], reverse=True)[:300]}
+
+
 class LeadAlertAck(BaseModel):
-    action: Literal["ack", "called", "whatsapp"] = "ack"
+    action: Literal["ack", "called", "whatsapp", "opened"] = "ack"
 
 
 @api.get("/lead-alerts")

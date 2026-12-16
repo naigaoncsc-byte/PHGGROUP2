@@ -49,16 +49,17 @@ export function LeadAlertListener() {
           <div className="flex items-start gap-2">
             <span className="mt-0.5 h-2.5 w-2.5 rounded-full bg-red-500 animate-ping" />
             <div className="min-w-0 flex-1">
-              <div className="text-[10px] uppercase tracking-[0.2em] text-brand">{a.kind === "meta_lead_repeat" ? "Repeat enquiry" : "New lead"} · {a.platform}</div>
+              <div className="text-[10px] uppercase tracking-[0.2em] text-brand">{a.kind.endsWith("_repeat") ? "Repeat enquiry" : "New lead"} · {a.platform}</div>
               <div className="font-display text-lg leading-tight truncate" data-testid="lead-alert-name">{a.name}</div>
-              <div className="text-xs text-muted-foreground truncate">{a.phone || "no phone"} · {a.property_title || a.campaign_name || "Meta ad"}{a.assigned_to_name ? ` · ${a.assigned_to_name}` : ""}</div>
+              <div className="text-xs text-muted-foreground truncate">{a.phone || "no phone"} · {a.property_title || a.campaign_name || (a.platform === "website" ? "Website enquiry" : "Meta ad")}</div>
+              <div className="text-[11px] mt-0.5" data-testid="lead-alert-assignee">{a.assigned_to_name ? <span className="text-brand font-medium">Assigned: {a.assigned_to_name}</span> : <span className="text-red-700 font-medium">Unassigned · Admin pool</span>}</div>
             </div>
             <button type="button" onClick={() => { ack(a, "ack"); toast.dismiss(id); }} className="text-muted-foreground hover:text-foreground" data-testid="lead-alert-dismiss"><X size={14} /></button>
           </div>
           <div className="mt-2 flex gap-2">
             {a.phone && <Button size="sm" className="bg-brand text-white flex-1" asChild><a href={`tel:+91${a.phone}`} onClick={() => { ack(a, "called"); toast.dismiss(id); }} data-testid="lead-alert-call"><Phone size={13} className="mr-1" />Call now</a></Button>}
             {a.wa_link && <Button size="sm" className="bg-emerald-600 text-white flex-1" asChild><a href={a.wa_link} target="_blank" rel="noreferrer" onClick={() => { ack(a, "whatsapp"); toast.dismiss(id); }} data-testid="lead-alert-whatsapp"><MessageCircle size={13} className="mr-1" />WhatsApp</a></Button>}
-            <Button size="sm" variant="outline" onClick={() => { ack(a, "ack"); toast.dismiss(id); navigate(`/admin/leads/${a.lead_id}`); }} data-testid="lead-alert-open"><ExternalLink size={13} /></Button>
+            <Button size="sm" variant="outline" onClick={() => { ack(a, "opened"); toast.dismiss(id); navigate(`/admin/leads/${a.lead_id}`); }} data-testid="lead-alert-open"><ExternalLink size={13} /></Button>
           </div>
         </div>
       ), { id, duration: Infinity, position: "top-right" });

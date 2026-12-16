@@ -26,6 +26,7 @@ import AdminReports from "@/pages/admin/Reports";
 import AdminCalendar from "@/pages/admin/Calendar";
 import AdminLegal from "@/pages/admin/Legal";
 import AdminRetention from "@/pages/admin/Retention";
+import AdminLeadResponse from "@/pages/admin/LeadResponse";
 import AdminPermissions from "@/pages/admin/Permissions";
 import WhatsAppTemplates from "@/pages/admin/WhatsAppTemplates";
 import AdminUsers from "@/pages/admin/Users";
@@ -103,6 +104,7 @@ export default function App() {
               <Route path="notes" element={<AdminNotes />} />
               <Route path="legal" element={<AdminLegal />} />
               <Route path="retention" element={<AdminRetention />} />
+              <Route path="lead-response" element={<AdminLeadResponse />} />
               <Route path="bills" element={<AdminBills />} />
               <Route path="bills/new" element={<AdminBillForm />} />
               <Route path="bills/:id" element={<BillDetail />} />
