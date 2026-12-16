@@ -12579,6 +12579,7 @@ async def _meta_lead_ingest(value: dict, platform: str = "facebook", details: Op
         await _log_timeline(str(existing["_id"]), "comm", f"New {platform.title()} ad enquiry (existing lead)", f"Campaign: {meta_ad['campaign_name'] or ad_id or '—'} · {inquiry or 'no extra answers'}", sys_user)
         await db.meta_lead_events.update_one({"leadgen_id": leadgen_id}, {"$set": {"status": "attached_existing", "lead_id": str(existing["_id"])}})
         asyncio.create_task(_lead_ai_auto(str(existing["_id"])))
+        await _lead_alert_create({**existing, "_id": existing["_id"]}, platform, meta_ad, repeat=True)
         return {"ok": True, "leadgen_id": leadgen_id, "lead_id": str(existing["_id"]), "attached_existing": True}
     assignee = (camp or {}).get("lead_assignee_id") or (conn.get("lead_rules") or {}).get("default_assignee_id") or ""
     doc = {"name": str(name).strip()[:120], "email": email, "phone": phone, "source": "instagram" if (details.get("platform") or platform) == "instagram" else "facebook", "property_id": (camp or {}).get("property_id") or None, "interest": meta_ad["property_title"] or (camp or {}).get("name", "") or "Meta ad lead",
@@ -12596,7 +12597,61 @@ async def _meta_lead_ingest(value: dict, platform: str = "facebook", details: Op
     await db.meta_lead_events.update_one({"leadgen_id": leadgen_id}, {"$set": {"status": "lead_created", "lead_id": lid}})
     await db.settings.update_one({"_id": "meta_ads"}, {"$set": {"webhook_last_event_at": now_iso()}}, upsert=True)
     asyncio.create_task(_lead_ai_auto(lid))
+    await _lead_alert_create({**doc, "_id": res.inserted_id}, platform, meta_ad)
     return {"ok": True, "leadgen_id": leadgen_id, "lead_id": lid, "created": True, "auto_contact": bool((conn.get("lead_rules") or {}).get("auto_contact")) and (consent["consent_given"] or not (conn.get("lead_rules") or {}).get("require_consent_for_auto_contact", True))}
+
+
+async def _lead_alert_create(lead: dict, platform: str, meta_ad: dict, repeat: bool = False):
+    """Instant-response alert (beep + toast in the CRM) for the assigned staff and managers."""
+    doc = {"lead_id": str(lead["_id"]), "lead_code": lead.get("lead_code", ""), "name": lead.get("name", ""), "phone": lead.get("phone", ""), "source": lead.get("source") or platform, "platform": platform,
+           "campaign_name": meta_ad.get("campaign_name", ""), "property_title": meta_ad.get("property_title", "") or lead.get("interest", ""), "assigned_to": lead.get("assigned_to") or "", "assigned_to_name": lead.get("assigned_to_name") or "",
+           "kind": "meta_lead_repeat" if repeat else "meta_lead", "created_at": now_iso(), "acked_by": []}
+    await db.lead_alerts.insert_one(doc)
+
+
+class LeadAlertAck(BaseModel):
+    action: Literal["ack", "called", "whatsapp"] = "ack"
+
+
+@api.get("/lead-alerts")
+async def lead_alerts(since: Optional[str] = None, user: dict = Depends(get_current_user)):
+    """Un-acknowledged Meta lead alerts visible to this user (assignee, their managers, admins); polled by the CRM header."""
+    cutoff = since or (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat()
+    q: dict = {"created_at": {"$gt": cutoff}, "acked_by": {"$ne": user["id"]}}
+    if user["role"] not in LEAD_ADMIN_ROLES:
+        if user["role"] in ("senior_manager", "manager", "team_leader"):
+            ids = list(set(await _subtree_ids(user["id"])) | {user["id"]})
+            q["assigned_to"] = {"$in": ids}
+        else:
+            q["assigned_to"] = user["id"]
+    docs = await db.lead_alerts.find(q).sort("created_at", -1).limit(20).to_list(20)
+    out = []
+    for d in docs:
+        o = doc_to_out(d)
+        o.pop("acked_by", None)
+        o["wa_link"] = _ret_wa_link(o["phone"], f"Namaste {o['name']}, Property Hub Group here regarding your enquiry on {o['platform'].title()} for {o['property_title'] or 'our project'}. Is now a good time to talk?") if o.get("phone") else ""
+        out.append(o)
+    return {"items": out, "server_time": now_iso()}
+
+
+@api.post("/lead-alerts/{aid}/ack")
+async def lead_alert_ack(aid: str, p: LeadAlertAck, user: dict = Depends(get_current_user)):
+    oid = _oid_or_none(aid)
+    a = await db.lead_alerts.find_one({"_id": oid}) if oid else None
+    if not a:
+        raise HTTPException(404, "Alert not found")
+    await db.lead_alerts.update_one({"_id": oid}, {"$addToSet": {"acked_by": user["id"]}, "$push": {"responses": {"by": user["id"], "by_name": user.get("name", ""), "action": p.action, "at": now_iso()}}})
+    if p.action in ("called", "whatsapp"):
+        await _log_timeline(a["lead_id"], "comm", f"Instant response · {'call' if p.action == 'called' else 'WhatsApp'} from lead alert", f"{user.get('name', '')} responded within {_lead_alert_age(a['created_at'])}", user)
+    return {"ok": True}
+
+
+def _lead_alert_age(created: str) -> str:
+    try:
+        secs = int((datetime.now(timezone.utc) - datetime.fromisoformat(created.replace("Z", "+00:00"))).total_seconds())
+    except ValueError:
+        return "—"
+    return f"{secs // 60} min {secs % 60} s" if secs >= 60 else f"{secs} s"
 
 
 def _meta_signature_ok(raw: bytes, header: str) -> Optional[bool]:

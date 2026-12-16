@@ -9,6 +9,7 @@ import { Toaster } from "sonner";
 import { ReminderBell } from "@/components/followups/ReminderBell";
 import { DailyAgendaPopup } from "@/components/agenda/DailyAgendaPopup";
 import { ChatBadge } from "@/components/chat/ChatBadge";
+import { LeadAlertListener } from "@/components/leads/LeadAlertListener";
 import { LocationGuard } from "@/components/location/LocationGuard";
 import { VoiceMicButton } from "@/components/voice/VoiceMicButton";
 import { DeleteConfirmHost } from "@/components/perms/DeleteConfirmHost";
@@ -159,6 +160,7 @@ export default function AdminLayout() {
                 <CalendarCheck size={18} />
                 {agendaCount > 0 && <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-brand text-white text-[9px] font-bold grid place-items-center" data-testid="agenda-badge">{agendaCount}</span>}
               </Button>
+              <LeadAlertListener />
               <ChatBadge />
               <ReminderBell user={user} />
               <div className="md:hidden">
