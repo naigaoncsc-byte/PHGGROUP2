@@ -14442,6 +14442,7 @@ async def _ret_build_schedule(cust: dict, user: Optional[dict] = None) -> int:
         if f.get("date") and f["date"] >= today.isoformat() and (not cust.get("preferred_festivals") or f["name"] in cust["preferred_festivals"]):
             plan.append(("festival", f["date"], f))
     created = 0
+    photo = await _ret_property_photo(cust) if plan else ""
     for item in plan:
         key, d = item[0], item[1]
         if await db.retention_messages.find_one({"customer_id": cust["id"], "event": key, "date": d, "status": {"$nin": ["cancelled"]}}):
@@ -14452,7 +14453,7 @@ async def _ret_build_schedule(cust: dict, user: Optional[dict] = None) -> int:
         extra = {"festival_name": item[2]["name"]} if key == "festival" else {}
         body_tpl = (item[2].get("message") or tpl["body"]) if key == "festival" else tpl["body"]
         await db.retention_messages.insert_one({"customer_id": cust["id"], "customer_name": cust.get("name"), "mobile": cust.get("whatsapp_mobile"), "event": key, "event_label": RET_EVENTS[key][0] if key != "festival" else f"Festival: {item[2]['name']}", "date": d, "time": settings["send_start"],
-                                                "body": _ret_render(body_tpl, cust, settings, extra), "image_url": item[2].get("image_url", "") if key == "festival" else "", "status": "needs_review" if key == "post180" else "scheduled", "channel": None, "assigned_staff_id": cust.get("assigned_staff_id", ""), "assigned_staff_name": cust.get("assigned_staff_name", ""),
+                                                "body": _ret_render(body_tpl, cust, settings, extra), "image_url": (item[2].get("image_url") or photo) if key == "festival" else photo, "image_source": "festival" if key == "festival" and item[2].get("image_url") else ("property" if photo else ""), "status": "needs_review" if key == "post180" else "scheduled", "channel": None, "assigned_staff_id": cust.get("assigned_staff_id", ""), "assigned_staff_name": cust.get("assigned_staff_name", ""),
                                                 "property_name": cust.get("property_name", ""), "branch": cust.get("branch", ""), "created_at": now_iso(), "created_by": (user or {}).get("id", "system"), "attempts": 0})
         created += 1
     return created
@@ -14473,8 +14474,9 @@ async def _ret_resync_festival_schedules():
         c = await db.retention_customers.find_one({"_id": _oid_or_none(m["customer_id"])})
         if c and not m.get("edited_at"):
             body = _ret_render(f.get("message") or tpl["body"], {**c, "id": m["customer_id"]}, settings, {"festival_name": name})
-            if body != m.get("body") or (f.get("image_url") or "") != (m.get("image_url") or ""):
-                await db.retention_messages.update_one({"_id": m["_id"]}, {"$set": {"body": body, "image_url": f.get("image_url") or ""}})
+            img = f.get("image_url") or (m.get("image_url") if m.get("image_source") == "property" else "") or ""
+            if body != m.get("body") or img != (m.get("image_url") or ""):
+                await db.retention_messages.update_one({"_id": m["_id"]}, {"$set": {"body": body, "image_url": img, "image_source": "festival" if f.get("image_url") else m.get("image_source", "")}})
     async for c in db.retention_customers.find({"deleted_at": {"$exists": False}, "consent": "granted", "do_not_contact": {"$ne": True}}):
         await _ret_build_schedule({**c, "id": str(c["_id"])})
 
@@ -14570,6 +14572,12 @@ async def ret_customer_update(cid: str, p: RetCustomerIn, user: dict = Depends(g
     if p.consent != d.get("consent"):
         push["consent_history"] = {"status": p.consent, "at": now_iso(), "by": user.get("name", "")}
     await db.retention_customers.update_one({"_id": oid}, {"$set": upd, **({"$push": push} if push else {})})
+    photos_refreshed = 0
+    if (p.property_image_url or "") != (d.get("property_image_url") or "") or (p.property_name or "") != (d.get("property_name") or "") or (p.lead_id or "") != (d.get("lead_id") or ""):
+        new_photo = await _ret_property_photo({**d, **upd})
+        r_ = await db.retention_messages.update_many({"customer_id": cid, "status": {"$in": ["scheduled", "needs_review", "pending_manual"]}, "$or": [{"image_source": "property"}, {"image_url": {"$in": ["", None]}}]},
+                                                     {"$set": {"image_url": new_photo, "image_source": "property" if new_photo else ""}})
+        photos_refreshed = r_.modified_count
     cancelled = 0
     if p.consent == "opted_out" or p.do_not_contact:
         r = await db.retention_messages.update_many({"customer_id": cid, "status": {"$in": list(RET_MSG_OPEN)}}, {"$set": {"status": "cancelled", "cancel_reason": "consent withdrawn / do not contact", "updated_at": now_iso()}})
@@ -14579,8 +14587,8 @@ async def ret_customer_update(cid: str, p: RetCustomerIn, user: dict = Depends(g
         await db.retention_messages.update_many({"customer_id": cid, "status": "scheduled", "manual": {"$ne": True}, "date": {"$gte": _ist_now().date().isoformat()}}, {"$set": {"status": "cancelled", "cancel_reason": "customer dates updated — rescheduled"}})
         doc = {**d, **upd, "id": cid}
         await _ret_build_schedule(doc, user)
-    await _ret_audit(user, "customer_update", cid, f"consent={p.consent} cancelled={cancelled}")
-    return _ret_customer_out(await db.retention_customers.find_one({"_id": oid}))
+    await _ret_audit(user, "customer_update", cid, f"consent={p.consent} cancelled={cancelled} photos_refreshed={photos_refreshed}")
+    return {**_ret_customer_out(await db.retention_customers.find_one({"_id": oid})), "photos_refreshed": photos_refreshed}
 
 
 @api.delete("/retention/customers/{cid}")
@@ -14695,7 +14703,8 @@ async def ret_message_create(p: RetMsgIn, user: dict = Depends(get_current_user)
     settings = await _ret_settings()
     body = _ret_render(p.body, {**c, "id": p.customer_id}, settings)
     today = _ist_now().date().isoformat()
-    doc = {"customer_id": p.customer_id, "customer_name": c.get("name"), "mobile": c.get("whatsapp_mobile"), "event": p.event or "manual", "event_label": RET_EVENTS.get(p.event, (p.event or "Manual message",))[0], "date": p.date or today, "time": p.time or _ist_now().strftime("%H:%M"), "body": body, "image_url": p.image_url or "", "pdf_url": p.pdf_url or "",
+    photo = p.image_url or await _ret_property_photo(c)
+    doc = {"customer_id": p.customer_id, "customer_name": c.get("name"), "mobile": c.get("whatsapp_mobile"), "event": p.event or "manual", "event_label": RET_EVENTS.get(p.event, (p.event or "Manual message",))[0], "date": p.date or today, "time": p.time or _ist_now().strftime("%H:%M"), "body": body, "image_url": photo or "", "image_source": "upload" if p.image_url else ("property" if photo else ""), "pdf_url": p.pdf_url or "",
            "status": "scheduled" if p.date and p.date > today else "pending_manual", "manual": True, "channel": None, "assigned_staff_id": c.get("assigned_staff_id", ""), "assigned_staff_name": c.get("assigned_staff_name", ""), "property_name": c.get("property_name", ""), "branch": c.get("branch", ""), "created_at": now_iso(), "created_by": user["id"], "attempts": 0}
     res = await db.retention_messages.insert_one(doc)
     await _ret_audit(user, "message_create", str(res.inserted_id), f"{doc['status']} {doc['date']}")

@@ -374,3 +374,7 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 - `retention_customers.property_image_url` (https-validated) — admin override used first by `_ret_property_photo()`; then lead.property_id in db.properties(images)/db.listings(photos); then title match in both; then template hero.
 - `GET /retention/property-photos?q=` (Admin/Super Admin) lists properties + website listings with photos. `GET /retention/customers/{cid}/email-preview?event=` renders the real email for that customer with a "Photo: Admin-picked / Auto / none" note.
 - UI: `components/retention/PropertyPhotoField.jsx` inside CustomerDialog (manage only): thumbnail, Pick from properties (searchable photo grid dialog), Upload (object storage via /retention/assets), Use automatic, Email preview.
+
+## 2026-12 — Property photo on WhatsApp greetings (DONE; API-verified + UI screenshot)
+- `_ret_build_schedule` sets `image_url` = `_ret_property_photo(cust)` on every auto greeting (festival keeps its own image, falls back to property photo); `image_source` ∈ property|festival|upload. Manual compose without an image defaults to the property photo. Customer update (photo/property/lead change) refreshes pending messages' photo (`photos_refreshed` in response) and the rebuilt schedule.
+- Email hero already prefers `m.image_url` → both channels show the same photo. API send (`type: image` + caption) uses it automatically; Click-to-Chat cannot attach, so Messages list shows a thumbnail link + preview explains "open the photo, save, share".
