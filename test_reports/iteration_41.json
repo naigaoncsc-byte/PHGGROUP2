@@ -1,0 +1,48 @@
+{
+  "summary": "Tested (1) the navy/gold Sale Bill PDF and (2) the quotation payment tracking feature (backend + UI). Backend: 16/18 pytest pass. Bill PDF GET works for the items bill (6ab574c7, ₹87,100.00, Subtotal/Tax/FINAL PAYABLE AMOUNT, 'Page 1' footer) and for the legacy-charges bill PH/SALE/2026/0002 (₹55,00,000.00 Indian grouping). DOCX still 200. All payment rules work: partial, paid, overdue (days_overdue=7 for due 2026-12-10), pending, validation 400/422/404, history and updated_by are saved, AgreementIn edit keeps payment fields, quotation PDF has no payment text, sales_executive gets 403, a TEST accountant can PATCH, a trashed quotation gives 404. Two bugs found: (a) CRITICAL: a payment_due_date with a time part ('2026-12-01T10:00') passes validation and is stored as-is, after which the PATCH, GET /legal/quotations/{id} AND GET /legal/quotations (the whole list) all return 500. (b) In the invoice PDF items table, the FINAL PAYABLE AMOUNT value collides with its label when the amount is in lakhs. Frontend: the full Playwright flow passed on a TEST_ quotation (filter cards and counts, Payment column badge, dialog save → 'Advance received' + toast, filter, reopen keeps values, over-total message disables save, balance → Paid, edit dialog opens, reset). The /admin/bills page and the bill PDF download (200) both work.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "PATCH /api/legal/quotations/{qid}/payment (and GET /api/legal/quotations list)", "issue": "Validation only checks payment_due_date[:10], but the full raw string is stored. For a past value like '2026-12-01T10:00', _quotation_payment_summary marks it overdue (string compare) and then calls date.fromisoformat(due_date) on the full string. This raises ValueError → 500 on PATCH, GET by id and the whole quotations LIST, so the Quotations tab breaks for everyone. Reproduced on a TEST quotation and cleaned up. The same issue affects advance/balance dates (only [:10] is validated). Fix: normalise and store body['payment_due_date']=date.fromisoformat(v[:10]).isoformat() (same for advance/balance dates), and make the summary defensive (use due_date[:10] inside try/except).", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "PATCH /api/legal/quotations/{qid}/payment", "issue": "Compact ISO date '20261201' is accepted (fromisoformat in Py3.11 allows it) and stored as-is. Since it is compared as a string with 'YYYY-MM-DD', a past compact date is never Overdue (it shows pending). Storing the normalised isoformat() fixes this too."},
+      {"endpoint": "PATCH /api/legal/quotations/{qid}/payment", "issue": "For a quotation with quotation_total=0 (e.g. PHG/QT/2026/0003) the server accepts any amount (no cap) and the status can never become 'paid'. The UI blocks save in this case (over=true), so UI and API disagree."},
+      {"endpoint": "POST /api/bills/preview-pdf", "issue": "When bill_date is not given, the PDF shows 'INVOICE DATE None'. _generate_bill_pdf uses bill.get('bill_date','') but the key is present with the value None; use `bill.get('bill_date') or '—'` (or default to today in preview)."},
+      {"endpoint": "GET /api/bills/{id}/pdf", "issue": "Legacy bill PH/SALE/2026/0003 returns 409 verification_required (no saved company/bank snapshot). This is an existing rule, not a regression, but it means that bill's legacy branch can't be rendered without Edit Invoice first."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Invoice PDF (items mode)", "issues": [
+        "Totals row: the FINAL PAYABLE AMOUNT value (bold, larger font) overflows the 30mm AMOUNT column and overlaps the label for lakh/crore amounts ('FINAL PAYABLE AMOUN₹55,90,000.00' seen in the rendered preview with ₹55,90,000.00). Widen the last column (e.g. 36-40mm, taken from DESCRIPTION), lower the font size, or span the value over 2 columns.",
+        "The decorative golden curve at the lower left of page 1 is drawn over the PAYMENT DETAILS table (Amount Received / Balance Due rows) when page 1 is full. Draw the curves behind the content or keep them inside the margins.",
+        "The 4-column detail grids leave empty light-blue cells when there is an odd number of fields (e.g. Customer Name row). This is cosmetic."
+      ]},
+      {"screen": "QuotationPaymentDialog", "issues": ["Uses the browser's native input type=date for the due/advance/balance dates instead of the shadcn Calendar/date-picker used elsewhere."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration41_invoice_pdf_quotation_payments.py", "/app/test_reports/pytest/iter41.xml"],
+  "action_items": [
+    "HIGH: in update_quotation_payment, normalise and store dates as date.fromisoformat(v[:10]).isoformat() (payment_due_date, advance.date, balance.date). Make _quotation_payment_summary robust (slice [:10] + try/except) so one bad record can never 500 the whole quotations list.",
+    "Fix the invoice PDF items-table totals row so FINAL PAYABLE AMOUNT never overlaps its value for amounts of ₹10,00,000 and above (widen the AMOUNT column, shrink the font, or span the value).",
+    "Show '—' or today instead of 'None' for INVOICE DATE in /bills/preview-pdf when bill_date is empty.",
+    "Keep the golden curves from overlapping table content on page 1 of the bill PDF.",
+    "Optional: when quotation_total == 0, either block payment entry on the server or make status logic consistent with the UI."
+  ],
+  "critical_code_review_comments": [
+    "_quotation_payment_summary compares date strings lexically and parses the stored raw string. Both are only safe if stored values are normalised YYYY-MM-DD, which the PATCH does not enforce today.",
+    "list_trashed_quotations does not go through _quotation_out (no payment summary). This is fine, but it is inconsistent.",
+    "_next_quotation_no uses count_documents+1. After a permanent delete, numbers can repeat or collide (e.g. PHG/QT/2026/0005 is reused after the TEST quotation was purged). This is an existing issue; use an atomic counter like _next_employee_id.",
+    "server.py is 14k lines; the quotation payment and bill PDF code should move into separate modules."
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration41_invoice_pdf_quotation_payments.py", "/app/backend/tests/iter41_render.py", "/app/backend/tests/iter41_baddue_probe.py"],
+  "success_rate": {"backend": "89% (16/18; the 2 failures are real bugs: 500 on a due date with a time part, and the label/value collision in the PDF totals row)", "frontend": "100% of the requested UI flows"},
+  "test_credentials": "admin@propertyhubs.com / PhG@2026#Launch!7Q; TEST_sales_tasks@propertyhubs.com / TestPass@2026# (403 check). A TEST_acct_<ts>@propertyhubs.com accountant is created and deleted inside the test.",
+  "seed_data_creation": "None left behind. TEST_ quotations and the TEST accountant user were created and permanently deleted by id. The real quotation 6afadbea... still has a zero/empty payment (checked in the DB).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run with: cd /app/backend && python3 -m pytest tests/test_iteration41_invoice_pdf_quotation_payments.py -n 0 (serial; single-session policy). The suite creates its own TEST_ quotation by cloning the fields of 6afadbea5cc3923172cd738d, then soft-deletes and purges it. Expected failures until fixed: test_preview_pdf_items_indian_grouping (text 'FINAL PAYABLE AMOUN₹T' from the overlap) and test_due_date_with_time_suffix_does_not_500. iter41_render.py renders the bill PDFs to /tmp/*.jpg for a visual check.",
+  "rca of the issue": "500 bug: QuotationPaymentIn.payment_due_date is validated with date.fromisoformat(v[:10]) but stored unmodified. _quotation_payment_summary then runs date.fromisoformat(due_date) on the full value whenever status=='overdue', which raises ValueError for '2026-12-01T10:00'. _quotation_out is used by the list endpoint, so a single bad document 500s the entire list. Repro: PATCH /api/legal/quotations/{id}/payment {\"payment_due_date\":\"2026-12-01T10:00\"} → 500, then GET /api/legal/quotations → 500. Mitigation: normalise before storing, and parse due_date[:10] defensively in the summary. PDF overlap: in item mode the totals rows put the value in the 30mm last column of colWidths [10,62,12,30,24,14,30]mm with a bold, larger font; ₹55,90,000.00 is wider than 30mm, so it spills left over the right-aligned label."
+}

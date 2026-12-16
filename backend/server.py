@@ -4227,7 +4227,11 @@ def _quotation_payment_summary(d: dict) -> dict:
     bal = float(((d.get("balance") or {}).get("amount")) or 0)
     received = round(adv + bal, 2)
     due_amt = round(max(total - received, 0), 2)
-    due_date = d.get("payment_due_date") or ""
+    due_date = (d.get("payment_due_date") or "")[:10]
+    try:
+        date.fromisoformat(due_date) if due_date else None
+    except ValueError:
+        due_date = ""
     today = _ist_now().date().isoformat()
     if total > 0 and received >= total:
         status = "paid"
@@ -4359,22 +4363,23 @@ async def update_quotation_payment(qid: str, payload: QuotationPaymentIn, user: 
         raise HTTPException(404, "Not found")
     total = round(float(d.get("quotation_total") or 0), 2)
     body = payload.model_dump()
+
+    def _day(v: str, what: str) -> str:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:[T ].*)?", v or ""):
+            raise HTTPException(400, f"Invalid {what} (use YYYY-MM-DD)")
+        try:
+            return date.fromisoformat(v[:10]).isoformat()
+        except ValueError:
+            raise HTTPException(400, f"Invalid {what} (use YYYY-MM-DD)")
     for key in ("advance", "balance"):
         e = body[key]
         if e["amount"] > 0 and not e.get("date"):
             raise HTTPException(400, f"{key.title()} payment date is required when an amount is entered")
-        for f in ("date",):
-            if e.get(f):
-                try:
-                    date.fromisoformat(e[f][:10])
-                except ValueError:
-                    raise HTTPException(400, f"Invalid {key} payment date")
-    if body["payment_due_date"]:
-        try:
-            date.fromisoformat(body["payment_due_date"][:10])
-        except ValueError:
-            raise HTTPException(400, "Invalid payment due date")
+        e["date"] = _day(e["date"], f"{key} payment date") if e.get("date") else ""
+    body["payment_due_date"] = _day(body["payment_due_date"], "payment due date") if body["payment_due_date"] else ""
     received = round(body["advance"]["amount"] + body["balance"]["amount"], 2)
+    if total <= 0 and received > 0:
+        raise HTTPException(400, "Quotation total is ₹0 — add charges to the quotation before recording payments")
     if total > 0 and received > total + 0.009:
         raise HTTPException(400, f"Received amount ({_inr(received)}) exceeds the quotation total ({_inr(total)})")
     hist = list(d.get("payment_history") or [])
@@ -6965,7 +6970,7 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
         for i, wdt in ((0, 2.2), (6, 1.2), (11, 0.6)):
             canvas.setStrokeColor(DGOLD if i == 0 else GOLD); canvas.setLineWidth(wdt)
             p = canvas.beginPath(); p.moveTo(W * 0.55 + i, H); p.curveTo(W * 0.75 + i, H - 14 * mm, W * 0.9 + i, H - 4 * mm, W, H - 22 * mm - i); canvas.drawPath(p, stroke=1, fill=0)
-            p2 = canvas.beginPath(); p2.moveTo(0, 30 * mm + i); p2.curveTo(W * 0.12, 18 * mm + i, W * 0.3, 26 * mm + i, W * 0.48 - i, 12 * mm); canvas.drawPath(p2, stroke=1, fill=0)
+            p2 = canvas.beginPath(); p2.moveTo(0, 15.5 * mm + i * 0.4); p2.curveTo(W * 0.12, 11 * mm + i * 0.4, W * 0.3, 15 * mm + i * 0.4, W * 0.48 - i, 10.5 * mm); canvas.drawPath(p2, stroke=1, fill=0)
         canvas.setFillColor(NAVY); canvas.rect(0, 0, W, 9 * mm, stroke=0, fill=1)
         canvas.setFillColor(GOLD); canvas.rect(0, 9 * mm, W, 1.2 * mm, stroke=0, fill=1)
         canvas.setFillColor(WHITE); canvas.setFont(_F, 7.5)
@@ -7021,7 +7026,7 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
 
     # ---------- META ----------
     meta_map = dict(R["meta"])
-    meta_cells = [Paragraph(f"<b>INVOICE NO.</b><br/><font size=10.5 color='#062750'><b>{bill.get('bill_no', '')}</b></font>", val), Paragraph(f"<b>INVOICE DATE</b><br/><font size=10.5>{bill.get('bill_date', '')}</font>", val),
+    meta_cells = [Paragraph(f"<b>INVOICE NO.</b><br/><font size=10.5 color='#062750'><b>{bill.get('bill_no') or '—'}</b></font>", val), Paragraph(f"<b>INVOICE DATE</b><br/><font size=10.5>{bill.get('bill_date') or _ist_now().date().isoformat()}</font>", val),
                   Paragraph(f"<b>DUE DATE</b><br/><font size=10.5>{meta_map.get('Due Date') or '—'}</font>", val), Paragraph(f"<b>REFERENCE NO.</b><br/><font size=10.5>{meta_map.get('Reference No') or '—'}</font>", val)]
     meta = Table([meta_cells], colWidths=[52*mm, 42*mm, 42*mm, 46*mm])
     meta.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, NAVY), ("INNERGRID", (0, 0), (-1, -1), 0.4, NAVY), ("BACKGROUND", (0, 0), (-1, -1), WHITE), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7), ("LEFTPADDING", (0, 0), (-1, -1), 8)]))
@@ -7052,10 +7057,12 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
                 data.append([Paragraph(f"<b>{r[0]}</b>", lbl), Paragraph(str(r[1]), val), Paragraph(f"<b>{r[2]}</b>", lbl), Paragraph(str(r[3]), val)])
         t = Table(data, colWidths=list(widths))
         st = [("BACKGROUND", (0, 0), (-1, 0), NAVY), ("SPAN", (0, 0), (-1, 0)), ("LINEBELOW", (0, 0), (-1, 0), 1.2, GOLD), ("GRID", (0, 1), (-1, -1), 0.4, NAVY), ("BOX", (0, 0), (-1, -1), 0.8, NAVY),
-              ("BACKGROUND", (0, 1), (0, -1), LBLUE), ("BACKGROUND", (2, 1), (2, -1), LBLUE), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5), ("LEFTPADDING", (0, 0), (-1, -1), 8)]
+              ("BACKGROUND", (0, 1), (0, -1), LBLUE), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5), ("LEFTPADDING", (0, 0), (-1, -1), 8)]
         for i, r in enumerate(cleaned, start=1):
             if len(r) == 2:
                 st.append(("SPAN", (1, i), (3, i)))
+            else:
+                st.append(("BACKGROUND", (2, i), (2, i), LBLUE))
         t.setStyle(TableStyle(st))
         return t
 
@@ -7095,7 +7102,7 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
             charges_rows.append([str(i), Paragraph(it.get("description") or "Service", val), f"{_num(it.get('qty')):g}", _inr(it.get("rate")), _inr(it.get("discount")) if _num(it.get("discount")) else "", f"{_num(it.get('tax_rate')):g}%" if _num(it.get("tax_rate")) else "", _inr(it.get("total"))])
         for k, v in totals:
             charges_rows.append([k, "", "", "", "", "", v])
-        ch_tbl = Table(charges_rows, colWidths=[10*mm, 62*mm, 12*mm, 30*mm, 24*mm, 14*mm, 30*mm])
+        ch_tbl = Table(charges_rows, colWidths=[10*mm, 54*mm, 12*mm, 30*mm, 22*mm, 14*mm, 40*mm])
         n_items = len(charges_rows) - len(totals)
         extra = [("SPAN", (0, i), (5, i)) for i in range(n_items, len(charges_rows))] + [("ALIGN", (2, 0), (-1, -1), "RIGHT"), ("ALIGN", (0, 0), (0, n_items - 1), "CENTER"), ("ALIGN", (0, n_items), (5, -1), "RIGHT"), ("FONTNAME", (0, n_items), (-1, -1), _FB)]
     else:
