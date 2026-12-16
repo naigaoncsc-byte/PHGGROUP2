@@ -1,0 +1,26 @@
+{
+  "short_name": "Property Hub",
+  "name": "Property Hub Group",
+  "icons": [
+    {
+      "src": "brand/favicon-64.png",
+      "sizes": "64x64",
+      "type": "image/png"
+    },
+    {
+      "src": "brand/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "brand/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "start_url": ".",
+  "display": "standalone",
+  "theme_color": "#062750",
+  "background_color": "#ffffff"
+}

@@ -332,3 +332,6 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 
 ## 2026-12 — Website enquiry receipt email (DONE, self-tested: POST /inquiries with email → receipt sent, logged on lead receipt_email_status + email_log kind inquiry_receipt)
 - `OFFICES` constant (Naigaon/Palghar address, phone, Google Maps link) + `_send_inquiry_receipt()` fired as background task from POST /inquiries for new and repeat enquiries when the enquirer typed an email: branded HTML (reference lead_code, property, visit date, message, advisor name, both offices with tel + "Navigate with Google Maps" buttons); idempotent per lead.
+
+## 2026-12 — Favicon / home-screen icons from new logo (DONE, verified served 200 + index.html links)
+- Emblem (roof + PH + buildings) cropped from the new logo → public/brand/favicon.ico (16–64), favicon-32.png, favicon-64.png, icon-192.png, apple-touch-icon.png (180), icon.png (512). index.html: icon links, apple-touch-icon, theme-color #062750, manifest link; manifest.json rewritten (name, icons, standalone, theme/background).
