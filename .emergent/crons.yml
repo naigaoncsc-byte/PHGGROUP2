@@ -36,3 +36,11 @@ crons:
     method: POST
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
     enabled: true
+  - name: staff-overdue-push
+    description: "Phone push to each staff member listing their own overdue follow-ups, daily 09:00 IST"
+    cron: "0 9 * * *"
+    timezone: "Asia/Kolkata"
+    endpoint: "{{BASE_URL}}/api/cron/staff-overdue-push"
+    method: POST
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    enabled: true

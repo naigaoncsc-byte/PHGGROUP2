@@ -11,7 +11,7 @@ const STATUS = {
   delivered: ["Delivered", "bg-emerald-100 text-emerald-800"], quiet_hours: ["Quiet hours", "bg-amber-100 text-amber-800"], no_device: ["No device", "bg-slate-100 text-slate-700"],
   expired: ["Expired", "bg-orange-100 text-orange-800"], failed: ["Failed", "bg-red-100 text-red-800"],
 };
-const KIND = { undelivered_warning: "Admin warning · nobody reached", escalation: "Escalation", meta_lead: "New Meta lead", website_lead: "New website lead", meta_lead_repeat: "Repeat Meta enquiry", website_lead_repeat: "Repeat website enquiry" };
+const KIND = { overdue_followups: "Morning overdue follow-ups", undelivered_warning: "Admin warning · nobody reached", escalation: "Escalation", meta_lead: "New Meta lead", website_lead: "New website lead", meta_lead_repeat: "Repeat Meta enquiry", website_lead_repeat: "Repeat website enquiry" };
 const ist = (s) => new Date(s).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
@@ -64,7 +64,7 @@ export function PushDeliveryLog() {
               <div key={k} data-testid={`pdl-alert-${a.alert_id}`}>
                 <button type="button" onClick={() => setOpen({ ...open, [k]: !isOpen })} className="w-full flex flex-wrap items-center gap-2 px-4 py-2 text-left text-sm hover:bg-muted/40" data-testid={`pdl-alert-toggle-${a.alert_id}`}>
                   {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}<span className="text-xs text-muted-foreground">{ist(a.at)}</span>
-                  <Link to={`/admin/leads/${a.lead_id}`} onClick={(e) => e.stopPropagation()} className="text-brand hover:underline font-medium">{a.lead_name || a.lead_code || "Lead"}</Link>
+                  {a.lead_id ? <Link to={`/admin/leads/${a.lead_id}`} onClick={(e) => e.stopPropagation()} className="text-brand hover:underline font-medium">{a.lead_name || a.lead_code || "Lead"}</Link> : <span className="font-medium">{a.lead_name}</span>}
                   <span className={`text-[10px] uppercase tracking-widest ${a.kind === "undelivered_warning" ? "text-red-700 font-semibold" : "text-muted-foreground"}`}>{KIND[a.kind] || a.kind}</span>
                   {a.admin_warned && <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-800" data-testid={`pdl-unreached-${a.alert_id}`}>Nobody reached · admins warned</span>}
                   <span className="ml-auto flex gap-1 text-[10px]">{["delivered", "quiet_hours", "no_device", "failed"].filter((s) => a[s]).map((s) => <span key={s} className={`px-1.5 py-0.5 rounded ${STATUS[s][1]}`}>{a[s]} {STATUS[s][0]}</span>)}</span>

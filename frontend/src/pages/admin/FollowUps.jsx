@@ -34,7 +34,7 @@ const StatusSelect = ({ f, onChange }) => (
 
 export default function AdminFollowUps() {
   const [meta, setMeta] = useState(null);
-  const [scope, setScope] = useState("today");
+  const [scope, setScope] = useState(() => (["today", "upcoming", "overdue", "completed", "all"].includes(new URLSearchParams(window.location.search).get("scope")) ? new URLSearchParams(window.location.search).get("scope") : "today"));
   const [items, setItems] = useState([]);
   const [counts, setCounts] = useState({});
   const [filters, setFilters] = useState(EMPTY_F);

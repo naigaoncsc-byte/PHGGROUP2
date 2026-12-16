@@ -12964,7 +12964,7 @@ async def _lead_alert_create(lead: dict, platform: str, meta_ad: Optional[dict] 
 
 
 # ---------- LEAD ROUTING (round robin across on-duty staff) ----------
-LEAD_ROUTING_DEFAULTS = {"round_robin_enabled": True, "pool_roles": ["sales_executive", "telecaller", "team_leader"], "fallback_assignee_id": "", "miss_minutes": 30, "escalation_enabled": True, "require_attendance": False, "escalation_transfer_enabled": False, "escalation_transfer_after": 2, "weekly_report_enabled": True, "weekly_report_recipients": ["info.propertyhubgroup@gmail.com"], "daily_health_enabled": True, "sources": ["meta", "website"], "rr_last": {}}
+LEAD_ROUTING_DEFAULTS = {"round_robin_enabled": True, "pool_roles": ["sales_executive", "telecaller", "team_leader"], "fallback_assignee_id": "", "miss_minutes": 30, "escalation_enabled": True, "require_attendance": False, "escalation_transfer_enabled": False, "escalation_transfer_after": 2, "weekly_report_enabled": True, "weekly_report_recipients": ["info.propertyhubgroup@gmail.com"], "daily_health_enabled": True, "staff_overdue_push_enabled": True, "sources": ["meta", "website"], "rr_last": {}}
 ATTENDANCE_PRESENT = ("present", "late", "half_day", "wfh", "work_from_home", "field")
 ROUTING_POOL_ROLES = ("sales_executive", "telecaller", "team_leader", "reception")
 
@@ -12980,6 +12980,7 @@ class LeadRoutingIn(BaseModel):
     escalation_transfer_after: Optional[Literal[1, 2, 3]] = None
     weekly_report_enabled: Optional[bool] = None
     daily_health_enabled: Optional[bool] = None
+    staff_overdue_push_enabled: Optional[bool] = None
     weekly_report_recipients: Optional[List[EmailStr]] = Field(None, max_length=20)
     sources: Optional[List[Literal["meta", "website"]]] = None
 
@@ -13419,6 +13420,56 @@ async def cron_daily_push_health(request: Request):
     return {"ok": True, "queued": True}
 
 
+async def _send_staff_overdue_pushes(triggered_by: str = "cron", force: bool = False) -> dict:
+    """Morning phone push to each staff member listing THEIR OWN overdue follow-ups (only staff with a registered phone); once per day."""
+    r = await _lead_routing()
+    if not r.get("staff_overdue_push_enabled", True) and not force:
+        return {"sent": False, "reason": "disabled"}
+    now = _ist_now()
+    today = now.date().isoformat()
+    day_key = f"staff-overdue-push-{today}"
+    if not force and await db.cron_runs.find_one({"job": "staff_overdue_push_done", "run_id": day_key}):
+        return {"sent": False, "reason": "already sent today"}
+    with_phone = set(await db.push_subscriptions.distinct("user_id"))
+    per_user: dict = {}
+    async for f in db.follow_ups.find({"status": {"$in": list(FU_OPEN)}, "follow_up_date": {"$lt": today}, "assigned_to": {"$in": list(with_phone)}}).sort([("follow_up_date", 1), ("follow_up_time", 1)]).limit(5000):
+        per_user.setdefault(f["assigned_to"], []).append(f)
+    base = (r.get("app_base_url") or os.environ.get("APP_PUBLIC_URL") or "").rstrip("/")
+    results, staff_hit = [], 0
+    for uid, items in per_user.items():
+        n = len(items)
+        names = ", ".join(f"{x.get('lead_name') or x.get('lead_code') or 'Lead'} ({x.get('follow_up_date', '')[5:]})" for x in items[:3])
+        body = f"{names}{' +' + str(n - 3) + ' more' if n > 3 else ''} · please clear them before 12:00 noon"
+        payload = {"title": f"You have {n} overdue follow-up{'s' if n != 1 else ''}", "body": body, "tag": f"overdue-followups-{today}", "url": f"{base}/admin/follow-ups?scope=overdue" if base else "/admin/follow-ups", "phone": "", "kind": "overdue_followups"}
+        ctx = {"alert_id": f"overdue-{today}-{uid}", "lead_id": "", "lead_code": "", "lead_name": f"{n} overdue follow-ups"}
+        sent = await _push_to_users([uid], payload, ctx)
+        staff_hit += 1 if sent else 0
+        results.append({"user_id": uid, "overdue": n, "delivered": sent})
+    await db.cron_runs.update_one({"job": "staff_overdue_push_done", "run_id": day_key}, {"$set": {"at": now_iso(), "triggered_by": triggered_by, "staff_with_overdue": len(per_user), "staff_delivered": staff_hit}}, upsert=True)
+    await db.settings.update_one({"_id": "lead_routing"}, {"$set": {"staff_overdue_push_last": {"at": now_iso(), "staff_with_overdue": len(per_user), "staff_delivered": staff_hit, "followups": sum(len(v) for v in per_user.values())}}}, upsert=True)
+    return {"sent": staff_hit > 0, "staff_with_overdue": len(per_user), "staff_delivered": staff_hit, "followups": sum(len(v) for v in per_user.values()), "results": results, "reason": None if per_user else "no staff with a registered phone has overdue follow-ups"}
+
+
+@api.post("/cron/staff-overdue-push")
+async def cron_staff_overdue_push(request: Request):
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    auth = request.headers.get("Authorization", "")
+    secret = os.environ.get("WEBHOOK_CRON_SECRET", "")
+    if not secret or not auth.startswith("Bearer ") or not _hmac.compare_digest(auth[7:], secret):
+        raise HTTPException(401, "Unauthorized")
+    run_id = request.headers.get("X-Webhook-Id") or _uuid.uuid4().hex
+    if await db.cron_runs.find_one({"run_id": run_id, "job": "staff_overdue_push"}):
+        return {"ok": True, "duplicate": True}
+    await db.cron_runs.insert_one({"run_id": run_id, "job": "staff_overdue_push", "at": now_iso()})
+    asyncio.create_task(_send_staff_overdue_pushes("cron"))
+    return {"ok": True, "queued": True}
+
+
+@api.post("/push/overdue-followups/send-now")
+async def staff_overdue_push_send_now(user: dict = Depends(require_role("super_admin", "admin"))):
+    return await _send_staff_overdue_pushes(f"manual:{user.get('name', '')}", force=True)
+
+
 @api.get("/push/health-report")
 async def push_health_report(user: dict = Depends(require_role("super_admin", "admin"))):
     return await _daily_health_data()
@@ -13459,6 +13510,7 @@ async def lead_routing_get(request: Request, user: dict = Depends(require_role("
     r["weekly_report_last_status"] = r.get("weekly_report_last_status", "")
     r["daily_health_last_sent_at"] = r.get("daily_health_last_sent_at", "")
     r["daily_health_last_status"] = r.get("daily_health_last_status", "")
+    r["staff_overdue_push_last"] = r.get("staff_overdue_push_last", {})
     for k in ("rr_last", "_id", "last_routed_at", "updated_at", "updated_by", "app_base_url"):
         r.pop(k, None)
     return r
