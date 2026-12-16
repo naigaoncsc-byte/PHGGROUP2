@@ -12964,7 +12964,7 @@ async def _lead_alert_create(lead: dict, platform: str, meta_ad: Optional[dict] 
 
 
 # ---------- LEAD ROUTING (round robin across on-duty staff) ----------
-LEAD_ROUTING_DEFAULTS = {"round_robin_enabled": True, "pool_roles": ["sales_executive", "telecaller", "team_leader"], "fallback_assignee_id": "", "miss_minutes": 30, "escalation_enabled": True, "require_attendance": False, "escalation_transfer_enabled": False, "escalation_transfer_after": 2, "weekly_report_enabled": True, "weekly_report_recipients": ["info.propertyhubgroup@gmail.com"], "sources": ["meta", "website"], "rr_last": {}}
+LEAD_ROUTING_DEFAULTS = {"round_robin_enabled": True, "pool_roles": ["sales_executive", "telecaller", "team_leader"], "fallback_assignee_id": "", "miss_minutes": 30, "escalation_enabled": True, "require_attendance": False, "escalation_transfer_enabled": False, "escalation_transfer_after": 2, "weekly_report_enabled": True, "weekly_report_recipients": ["info.propertyhubgroup@gmail.com"], "daily_health_enabled": True, "sources": ["meta", "website"], "rr_last": {}}
 ATTENDANCE_PRESENT = ("present", "late", "half_day", "wfh", "work_from_home", "field")
 ROUTING_POOL_ROLES = ("sales_executive", "telecaller", "team_leader", "reception")
 
@@ -12979,6 +12979,7 @@ class LeadRoutingIn(BaseModel):
     escalation_transfer_enabled: Optional[bool] = None
     escalation_transfer_after: Optional[Literal[1, 2, 3]] = None
     weekly_report_enabled: Optional[bool] = None
+    daily_health_enabled: Optional[bool] = None
     weekly_report_recipients: Optional[List[EmailStr]] = Field(None, max_length=20)
     sources: Optional[List[Literal["meta", "website"]]] = None
 
@@ -13321,6 +13322,113 @@ async def cron_weekly_lead_report(request: Request):
     return {"ok": True, "queued": True}
 
 
+async def _daily_health_data() -> dict:
+    """Facts for the morning push-health email: staff with no registered phone, yesterday's unreached leads, overdue (missed) follow-ups."""
+    now = _ist_now()
+    today, yesterday = now.date().isoformat(), (now.date() - timedelta(days=1)).isoformat()
+    r = await _lead_routing()
+    roles = list(set(r["pool_roles"]) | {"manager", "senior_manager", "team_leader"})
+    with_phone = set(await db.push_subscriptions.distinct("user_id"))
+    staff = await db.users.find({"role": {"$in": roles}, "active": {"$ne": False}}, {"name": 1, "role": 1, "phone": 1}).sort("name", 1).to_list(500)
+    no_phone = [{"id": str(u["_id"]), "name": u.get("name", ""), "role": u.get("role", ""), "phone": u.get("phone", "")} for u in staff if str(u["_id"]) not in with_phone]
+    unreached = []
+    async for a in db.lead_alerts.find({"phone_unreached": True, "date_ist": yesterday}).sort("created_at", 1).limit(200):
+        responded = any(x.get("action") in ("called", "whatsapp", "opened") for x in (a.get("responses") or []))
+        unreached.append({"lead_id": a.get("lead_id", ""), "name": a.get("name", ""), "phone": a.get("phone", ""), "assigned_to_name": a.get("assigned_to_name") or "Unassigned", "kind": a.get("kind", ""), "at": a.get("created_at", ""), "responded": responded})
+    missed = []
+    async for f in db.follow_ups.find({"status": {"$in": list(FU_OPEN)}, "follow_up_date": {"$lt": today}}).sort([("follow_up_date", 1), ("follow_up_time", 1)]).limit(2000):
+        missed.append({"lead_id": f.get("lead_id", ""), "lead_name": f.get("lead_name", ""), "lead_code": f.get("lead_code", ""), "phone": f.get("phone", ""), "assigned_to_name": f.get("assigned_to_name") or "Unassigned", "due": f.get("follow_up_date", ""), "time": f.get("follow_up_time") or "", "type": f.get("type", ""), "stage": f.get("stage", ""), "days_late": (now.date() - date.fromisoformat(f["follow_up_date"][:10])).days if f.get("follow_up_date") else 0})
+    missed_by_staff: dict = {}
+    for m in missed:
+        missed_by_staff[m["assigned_to_name"]] = missed_by_staff.get(m["assigned_to_name"], 0) + 1
+    return {"date": today, "yesterday": yesterday, "staff_without_phone": no_phone, "staff_total": len(staff), "unreached_leads": unreached, "missed_followups": missed, "missed_by_staff": sorted(missed_by_staff.items(), key=lambda kv: -kv[1])}
+
+
+async def _send_daily_push_health(triggered_by: str = "cron", force: bool = False) -> dict:
+    """Morning email to admins: staff without a registered phone, yesterday's unreached leads, and overdue follow-ups; idempotent per day."""
+    r = await _lead_routing()
+    if not r.get("daily_health_enabled", True) and not force:
+        return {"sent": False, "reason": "disabled"}
+    data = await _daily_health_data()
+    day_key = f"daily-push-health-{data['date']}"
+    if not force and await db.email_log.find_one({"key": day_key, "status": "sent"}):
+        return {"sent": False, "reason": "already sent today"}
+    recipients = await _weekly_report_recipients()
+    if not recipients:
+        return {"sent": False, "reason": "no admin recipients"}
+    e = _html_escape
+    base = (r.get("app_base_url") or os.environ.get("APP_PUBLIC_URL") or "").rstrip("/")
+    lead_link = (lambda lid, txt: f'<a href="{base}/admin/leads/{e(lid)}" style="color:#062750;font-weight:bold">{e(txt)}</a>') if base.startswith("https://") else (lambda lid, txt: f"<b>{e(txt)}</b>")
+    h3 = lambda t: f'<h3 style="font-family:Arial,sans-serif;font-size:13px;letter-spacing:2px;color:#062750;margin:18px 0 6px">{t}</h3>'
+    np_, un, mf = data["staff_without_phone"], data["unreached_leads"], data["missed_followups"]
+    t_np, t_un, t_mf = f"STAFF WITHOUT A REGISTERED PHONE ({len(np_)} of {data['staff_total']})", f"YESTERDAY'S UNREACHED LEADS ({len(un)})", f"MISSED FOLLOW-UPS ({len(mf)})"
+    intro = f"Good morning. Here is today's lead-alert health check (IST). Yesterday = <strong>{e(data['yesterday'])}</strong>."
+    cards = "".join(f'<td style="padding:10px;background:#EAF3FC;border-radius:6px;text-align:center;font-family:Arial,sans-serif"><div style="font-size:10px;letter-spacing:2px;color:#475569">{l}</div><div style="font-size:22px;font-weight:bold;color:{c}">{v}</div></td>'
+                    for l, v, c in [("NO PHONE", len(np_), "#b45309" if np_ else "#15803d"), ("UNREACHED", len(un), "#b91c1c" if un else "#15803d"), ("MISSED F/U", len(mf), "#b91c1c" if mf else "#15803d")])
+    np_rows = "".join(_email_row([u["name"], u["role"].replace("_", " ").title(), u["phone"] or "-"]) for u in np_) or _email_row(["Every on-duty staff member has a registered phone", "", ""])
+    un_rows = "".join("<tr>" + _email_cell(_to_ist_str(x["at"]), 0) + f'<td style="padding:6px 10px;border-bottom:1px solid #e5e7eb;font-family:Arial,sans-serif;font-size:13px">{lead_link(x["lead_id"], x["name"] or "Lead")}<div style="color:#475569;font-size:12px">{e(x["phone"])}</div></td>' + _email_cell(x["assigned_to_name"], 0) + _email_cell("Answered later" if x["responded"] else "STILL NOT CALLED", 0, bold=not x["responded"]) + "</tr>" for x in un) or _email_row(["No lead went unreached yesterday", "", "", ""])
+    mf_rows = "".join("<tr>" + _email_cell(f'{x["due"]} {x["time"]}'.strip(), 0) + f'<td style="padding:6px 10px;border-bottom:1px solid #e5e7eb;font-family:Arial,sans-serif;font-size:13px">{lead_link(x["lead_id"], x["lead_name"] or x["lead_code"] or "Lead")}<div style="color:#475569;font-size:12px">{e(x["phone"])}</div></td>' + _email_cell(x["assigned_to_name"], 0) + _email_cell(x["type"], 0) + _email_cell(f'{x["days_late"]}d', 1, bold=x["days_late"] >= 3) + "</tr>" for x in mf[:40]) or _email_row(["No overdue follow-ups", "", "", "", ""])
+    mf_more = f'<p style="font-family:Arial,sans-serif;font-size:12px;color:#475569">Showing 40 of {len(mf)} overdue follow-ups. ' + "".join(f"{e(n)}: {c} · " for n, c in data["missed_by_staff"][:8]).rstrip(" ·") + "</p>" if len(mf) > 40 else ("".join(f'<span style="display:inline-block;margin:4px 6px 0 0;padding:3px 8px;border-radius:999px;background:#fef2f2;color:#b91c1c;font-family:Arial,sans-serif;font-size:12px">{e(n)}: {c}</span>' for n, c in data["missed_by_staff"]) if mf else "")
+    link = f'<p style="font-family:Arial,sans-serif;font-size:13px;margin-top:16px"><a href="{base}/admin/lead-response" style="color:#062750;font-weight:bold">Open the Push Delivery Log</a> · <a href="{base}/admin/follow-ups" style="color:#062750;font-weight:bold">Open Follow-ups</a> (sign-in required)</p>' if base.startswith("https://") else ""
+    html = (
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6fa;padding:24px 0"><tr><td align="center">'
+        '<table role="presentation" width="640" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:10px;overflow:hidden">'
+        f'<tr><td style="background:#062750;padding:14px 24px;border-bottom:3px solid #F4C542"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td><img src="{BRAND_LOGO_URL}" alt="" height="36" style="display:block;height:36px"/></td><td style="padding-left:12px;font-family:Georgia,serif;color:#ffffff;font-size:18px">Morning Push Health &middot; {e(data["date"])}</td></tr></table></td></tr>'
+        '<tr><td style="padding:20px 24px;font-family:Arial,sans-serif;color:#111827;font-size:14px">'
+        f'<p style="margin:0 0 12px">{intro}</p>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="6"><tr>{cards}</tr></table>'
+        f'{h3(t_np)}'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{_email_row(["Staff", "Role", "Mobile"], True)}{np_rows}</table>'
+        '<p style="font-family:Arial,sans-serif;font-size:12px;color:#475569;margin:6px 0 0">Ask them to tap the bell icon in the CRM header (or the on-duty banner) once on their phone.</p>'
+        f'{h3(t_un)}'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{_email_row(["When", "Lead", "Assigned to", "Status"], True)}{un_rows}</table>'
+        f'{h3(t_mf)}'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{_email_row(["Due", "Lead", "Staff", "Type", "Late"], True)}{mf_rows}</table>{mf_more}{link}'
+        '<p style="font-size:12px;color:#888;font-family:Arial,sans-serif;margin-top:20px">Sent every morning by Property Hub Group CRM to Admin &amp; Super Admin accounts. We never ask for your password or card details by email.</p>'
+        '</td></tr></table></td></tr></table>'
+    )
+    subject = f"Push health {data['date']}: {len(np_)} without phone · {len(un)} unreached · {len(mf)} missed follow-ups"
+    results = []
+    for u in recipients:
+        log = {"key": day_key, "kind": "daily_push_health", "recipient": u["email"], "triggered_by": triggered_by, "at": now_iso()}
+        try:
+            eid = await send_email(to=[u["email"]], subject=subject, html=html, idempotency_key=None if force else f"{day_key}-{u['email']}")
+            await db.email_log.insert_one({**log, "status": "sent", "email_id": eid})
+            results.append({"email": u["email"], "sent": True})
+        except HTTPException as ex:
+            await db.email_log.insert_one({**log, "status": "failed", "error": str(ex.detail)})
+            results.append({"email": u["email"], "sent": False, "error": str(ex.detail)})
+    ok = [x for x in results if x["sent"]]
+    status = "sent" if len(ok) == len(results) else (f"partly sent ({len(ok)}/{len(results)}): " + "; ".join(f"{x['email']} – {x['error']}" for x in results if not x["sent"]) if ok else "failed: " + "; ".join(f"{x['email']} – {x['error']}" for x in results))
+    await db.settings.update_one({"_id": "lead_routing"}, {"$set": {"daily_health_last_status": status, **({"daily_health_last_sent_at": now_iso()} if ok else {})}}, upsert=True)
+    return {"sent": bool(ok), "recipients": len(ok), "results": results, "counts": {"no_phone": len(np_), "unreached": len(un), "missed_followups": len(mf)}, "reason": None if ok else status}
+
+
+@api.post("/cron/daily-push-health")
+async def cron_daily_push_health(request: Request):
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    auth = request.headers.get("Authorization", "")
+    secret = os.environ.get("WEBHOOK_CRON_SECRET", "")
+    if not secret or not auth.startswith("Bearer ") or not _hmac.compare_digest(auth[7:], secret):
+        raise HTTPException(401, "Unauthorized")
+    run_id = request.headers.get("X-Webhook-Id") or _uuid.uuid4().hex
+    if await db.cron_runs.find_one({"run_id": run_id, "job": "daily_push_health"}):
+        return {"ok": True, "duplicate": True}
+    await db.cron_runs.insert_one({"run_id": run_id, "job": "daily_push_health", "at": now_iso()})
+    asyncio.create_task(_send_daily_push_health("cron"))
+    return {"ok": True, "queued": True}
+
+
+@api.get("/push/health-report")
+async def push_health_report(user: dict = Depends(require_role("super_admin", "admin"))):
+    return await _daily_health_data()
+
+
+@api.post("/push/health-report/send-now")
+async def push_health_send_now(user: dict = Depends(require_role("super_admin", "admin"))):
+    return await _send_daily_push_health(f"manual:{user.get('name', '')}", force=True)
+
+
 @api.post("/lead-response-report/send-weekly")
 async def send_weekly_now(user: dict = Depends(require_role("super_admin", "admin"))):
     """Admin-triggered send of the current weekly report (recipients come from server-side admin records)."""
@@ -13349,6 +13457,8 @@ async def lead_routing_get(request: Request, user: dict = Depends(require_role("
     r["weekly_report_recipients"] = [u["email"] for u in await _weekly_report_recipients()]
     r["weekly_report_last_sent_at"] = r.get("weekly_report_last_sent_at", "")
     r["weekly_report_last_status"] = r.get("weekly_report_last_status", "")
+    r["daily_health_last_sent_at"] = r.get("daily_health_last_sent_at", "")
+    r["daily_health_last_status"] = r.get("daily_health_last_status", "")
     for k in ("rr_last", "_id", "last_routed_at", "updated_at", "updated_by", "app_base_url"):
         r.pop(k, None)
     return r

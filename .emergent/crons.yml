@@ -28,3 +28,11 @@ crons:
     method: POST
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
     enabled: true
+  - name: daily-push-health
+    description: "Emails admins the morning push-health check (staff without a registered phone, yesterday's unreached leads, missed follow-ups) daily 08:30 IST"
+    cron: "30 8 * * *"
+    timezone: "Asia/Kolkata"
+    endpoint: "{{BASE_URL}}/api/cron/daily-push-health"
+    method: POST
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    enabled: true
