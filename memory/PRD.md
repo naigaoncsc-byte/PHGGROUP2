@@ -329,3 +329,6 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 
 ## 2026-12 — Retention: automatic email copy alongside WhatsApp (DONE, self-tested: compose "Send now" → email_status sent; invalid email → 422)
 - Customer fields `email` (validated) + `email_enabled` (default true); settings.retention.email_enabled (global). `_ret_email_copy()` sends the rendered message as a branded HTML email via emailer (idempotent per message, consent/DNC respected) when a message becomes pending_manual (dispatcher) / sent_api, and immediately on manual "Send now"; stores email_status/email_to/email_error on the message. UI: Email field + "Also email" checkbox in customer dialog, ✉ emailed / email failed badge in Messages + compose result, Settings toggle.
+
+## 2026-12 — Website enquiry receipt email (DONE, self-tested: POST /inquiries with email → receipt sent, logged on lead receipt_email_status + email_log kind inquiry_receipt)
+- `OFFICES` constant (Naigaon/Palghar address, phone, Google Maps link) + `_send_inquiry_receipt()` fired as background task from POST /inquiries for new and repeat enquiries when the enquirer typed an email: branded HTML (reference lead_code, property, visit date, message, advisor name, both offices with tel + "Navigate with Google Maps" buttons); idempotent per lead.

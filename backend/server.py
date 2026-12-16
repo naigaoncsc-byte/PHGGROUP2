@@ -14,6 +14,7 @@ from typing import List, Optional, Annotated, Literal, Any
 import re
 import httpx
 from html import escape as _html_escape
+from urllib.parse import quote
 from emailer import send_email
 
 import bcrypt
@@ -990,6 +991,7 @@ async def create_inquiry(inq: InquiryIn):
         await db.leads.update_one({"_id": existing["_id"]}, {"$set": {"updated_at": now_iso(), "last_website_inquiry_at": now_iso()}, "$push": {"website_inquiries": {"property_id": inq.property_id, "property_title": inq.property_title, "message": inq.message, "visit_date": inq.visit_date, "at": now_iso()}}})
         await _log_timeline(str(existing["_id"]), "comm", "New website enquiry (existing lead)", f"{inq.property_title or ''} · {inq.message or ''}".strip(" ·"), sys_user)
         await _lead_alert_create(existing, "website", {"property_title": inq.property_title or ""}, repeat=True)
+        asyncio.create_task(_send_inquiry_receipt(str(existing["_id"]), inq, existing.get("lead_code", ""), existing.get("assigned_to_name", "")))
         return {"ok": True}
     doc = await _apply_routing(doc, "website", "Website")
     res = await db.leads.insert_one(doc)
@@ -998,6 +1000,7 @@ async def create_inquiry(inq: InquiryIn):
     if doc.get("assigned_to"):
         await _log_timeline(lid, "transfer", f"Auto-assigned to {doc.get('assigned_to_name', '')}", "Round robin · on-duty staff" if doc.get("assignment_type") == "round_robin" else "Fallback assignee (nobody on duty)", sys_user)
     await _lead_alert_create({**doc, "_id": res.inserted_id}, "website", {"property_title": inq.property_title or ""})
+    asyncio.create_task(_send_inquiry_receipt(lid, inq, doc["lead_code"], doc.get("assigned_to_name", "")))
     return {"ok": True}
 
 
@@ -12644,6 +12647,51 @@ async def _meta_lead_ingest(value: dict, platform: str = "facebook", details: Op
     asyncio.create_task(_lead_ai_auto(lid))
     await _lead_alert_create({**doc, "_id": res.inserted_id}, platform, meta_ad)
     return {"ok": True, "leadgen_id": leadgen_id, "lead_id": lid, "created": True, "auto_contact": bool((conn.get("lead_rules") or {}).get("auto_contact")) and (consent["consent_given"] or not (conn.get("lead_rules") or {}).get("require_consent_for_auto_contact", True))}
+
+
+OFFICES = [
+    {"name": "Naigaon Office", "address": "Office No. 03, Woodland Complex Bldg, W-1 Wing, Opp. Don Bosco School, Naigaon East, Maharashtra - 401208", "phone": "+91 92094 63396", "phone_raw": "919209463396",
+     "maps": "https://www.google.com/maps/search/?api=1&query=" + quote("Office No. 03, Woodland Complex, W-1 Wing, Opp. Don Bosco School, Naigaon East, Maharashtra 401208")},
+    {"name": "Palghar Office", "address": "Office No. 09, Park View Bldg, Near ISKCON Temple, Palghar East, Maharashtra - 401404", "phone": "+91 92253 90911", "phone_raw": "919225390911",
+     "maps": "https://www.google.com/maps/search/?api=1&query=" + quote("Office No. 09, Park View Building, Near ISKCON Temple, Palghar East, Maharashtra 401404")},
+]
+
+
+async def _send_inquiry_receipt(lead_id: str, inq: "InquiryIn", lead_code: str, assigned_name: str):
+    """Instant branded confirmation to the website enquirer (recipient = the email they typed into our own form; one per enquiry)."""
+    if not inq.email:
+        return
+    e = _html_escape
+    offices = "".join(
+        f'<td width="50%" valign="top" style="padding:12px;background:#EAF3FC;border-radius:8px;font-family:Arial,sans-serif;font-size:13px;color:#111827">'
+        f'<div style="font-size:10px;letter-spacing:2px;color:#062750;font-weight:bold">{e(o["name"]).upper()}</div><div style="margin:6px 0">{e(o["address"])}</div>'
+        f'<div><a href="tel:+{o["phone_raw"]}" style="color:#062750;font-weight:bold;text-decoration:none">{e(o["phone"])}</a></div>'
+        f'<div style="margin-top:8px"><a href="{o["maps"]}" style="display:inline-block;background:#062750;color:#ffffff;padding:7px 12px;border-radius:999px;font-size:12px;text-decoration:none">Navigate with Google Maps</a></div></td>'
+        for o in OFFICES)
+    detail_rows = "".join(f'<tr><td style="padding:5px 10px;color:#475569;font-size:13px;font-family:Arial,sans-serif">{k}</td><td style="padding:5px 10px;font-size:13px;font-family:Arial,sans-serif"><strong>{e(str(v))}</strong></td></tr>'
+                          for k, v in [("Reference", lead_code), ("Property", inq.property_title or "General enquiry"), ("Preferred visit", inq.visit_date or "-"), ("Your message", inq.message or "-"), ("Your advisor", assigned_name or "Property Hub team")] if v)
+    html = (
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6fa;padding:24px 0"><tr><td align="center">'
+        '<table role="presentation" width="620" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:10px;overflow:hidden">'
+        '<tr><td style="background:#062750;padding:18px 24px;border-bottom:3px solid #F4C542;font-family:Georgia,serif;color:#ffffff;font-size:20px">Property Hub Group</td></tr>'
+        '<tr><td style="padding:22px 24px;font-family:Arial,sans-serif;color:#111827;font-size:15px;line-height:1.6">'
+        f'<p style="margin:0 0 10px">Namaste {e(inq.name)} Ji,</p>'
+        '<p style="margin:0 0 14px">Thank you for your enquiry. We have received it and one of our property advisors will call you shortly on the number you shared.</p>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e5e7eb;border-radius:8px;margin-bottom:16px">{detail_rows}</table>'
+        '<h3 style="font-family:Arial,sans-serif;font-size:12px;letter-spacing:2px;color:#062750;margin:16px 0 8px">VISIT US</h3>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="8"><tr>{offices}</tr></table>'
+        f'<p style="margin-top:16px;font-size:13px">Email: <a href="mailto:{e(COMPANY_INFO["email"])}" style="color:#062750">{e(COMPANY_INFO["email"])}</a></p>'
+        '<p style="font-size:12px;color:#888;margin-top:20px">Sent by Property Hub Group because you submitted an enquiry on our website. We never ask for your password or card details by email.</p>'
+        '</td></tr></table></td></tr></table>'
+    )
+    try:
+        eid = await send_email(to=[inq.email], subject=f"Property Hub Group: we received your enquiry ({lead_code})", html=html, idempotency_key=f"inquiry-receipt-{lead_id}")
+        await db.email_log.insert_one({"kind": "inquiry_receipt", "lead_id": lead_id, "recipient": inq.email, "status": "sent", "email_id": eid, "at": now_iso()})
+        await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": {"receipt_email_status": "sent", "receipt_email_at": now_iso()}})
+    except (HTTPException, ValueError) as ex:
+        err = str(getattr(ex, "detail", ex))
+        await db.email_log.insert_one({"kind": "inquiry_receipt", "lead_id": lead_id, "recipient": inq.email, "status": "failed", "error": err, "at": now_iso()})
+        await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": {"receipt_email_status": f"failed: {err}"}})
 
 
 async def _lead_alert_create(lead: dict, platform: str, meta_ad: Optional[dict] = None, repeat: bool = False):
