@@ -21,7 +21,7 @@ import bcrypt
 import jwt
 from bson import ObjectId
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, Query
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import StreamingResponse, JSONResponse, HTMLResponse
 import io
 import json
 import base64
@@ -12677,9 +12677,46 @@ async def push_unsubscribe(endpoint: str, user: dict = Depends(get_current_user)
     return {"ok": True}
 
 
+PUSH_MANAGER_ROLES = ("super_admin", "admin", "senior_manager", "manager", "team_leader")
+
+
+class QuietHoursIn(BaseModel):
+    enabled: bool = False
+    start: str = "22:00"
+    end: str = "07:00"
+
+    @field_validator("start", "end")
+    @classmethod
+    def _hhmm(cls, v):
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v or ""):
+            raise ValueError("Use HH:MM (24h)")
+        return v
+
+
+def _quiet_hours_of(u: dict) -> dict:
+    q = (u or {}).get("quiet_hours") or {}
+    return {"enabled": bool(q.get("enabled")), "start": q.get("start") or "22:00", "end": q.get("end") or "07:00"}
+
+
+def _in_quiet_hours(q: dict, hhmm: str) -> bool:
+    if not q.get("enabled"):
+        return False
+    s, e = q["start"], q["end"]
+    return (s <= hhmm < e) if s <= e else (hhmm >= s or hhmm < e)
+
+
 @api.get("/push/status")
 async def push_status(endpoint: Optional[str] = None, user: dict = Depends(get_current_user)):
-    return {"this_device": bool(endpoint and await db.push_subscriptions.find_one({"endpoint": endpoint, "user_id": user["id"]})), "devices": await db.push_subscriptions.count_documents({"user_id": user["id"]})}
+    me = await db.users.find_one({"_id": ObjectId(user["id"])}, {"quiet_hours": 1})
+    return {"this_device": bool(endpoint and await db.push_subscriptions.find_one({"endpoint": endpoint, "user_id": user["id"]})), "devices": await db.push_subscriptions.count_documents({"user_id": user["id"]}),
+            "quiet_hours": _quiet_hours_of(me), "escalations_always": user["role"] in PUSH_MANAGER_ROLES}
+
+
+@api.put("/push/quiet-hours")
+async def push_quiet_hours_put(p: QuietHoursIn, user: dict = Depends(get_current_user)):
+    """Per-user night silence for phone alerts. Managers/admins still get escalation pushes inside quiet hours."""
+    await db.users.update_one({"_id": ObjectId(user["id"])}, {"$set": {"quiet_hours": p.model_dump()}})
+    return {"quiet_hours": p.model_dump(), "escalations_always": user["role"] in PUSH_MANAGER_ROLES}
 
 
 def _webpush_send(sub: dict, payload: dict) -> Optional[int]:
@@ -12696,8 +12733,13 @@ async def _push_to_users(user_ids: List[str], payload: dict) -> int:
     if not ids or not os.environ.get("VAPID_PRIVATE_KEY"):
         return 0
     subs = await db.push_subscriptions.find({"user_id": {"$in": ids}}).to_list(500)
+    hhmm = _ist_now().strftime("%H:%M")
+    users = {str(u["_id"]): u for u in await db.users.find({"_id": {"$in": [o for o in map(_oid_or_none, ids) if o]}}, {"quiet_hours": 1, "role": 1}).to_list(600)}
     sent = 0
     for sub in subs:
+        u = users.get(sub["user_id"]) or {}
+        if _in_quiet_hours(_quiet_hours_of(u), hhmm) and not (payload.get("kind") == "escalation" and u.get("role") in PUSH_MANAGER_ROLES):
+            continue
         code = await run_in_threadpool(_webpush_send, sub, payload)
         if code in (404, 410):
             await db.push_subscriptions.delete_one({"_id": sub["_id"]})
@@ -12775,6 +12817,32 @@ async def _send_inquiry_receipt(lead_id: str, inq: "InquiryIn", lead_code: str, 
         err = str(getattr(ex, "detail", ex))
         await db.email_log.insert_one({"kind": "inquiry_receipt", "lead_id": lead_id, "recipient": inq.email, "status": "failed", "error": err, "at": now_iso()})
         await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": {"receipt_email_status": f"failed: {err}"}})
+
+
+class LeadEmailIn(BaseModel):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def _shape(cls, v):
+        v = (v or "").strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[a-z]{2,}", v):
+            raise ValueError("Enter a valid email address")
+        return v
+
+
+@api.post("/leads/{lid}/add-email")
+async def lead_add_email_and_receipt(lid: str, p: LeadEmailIn, user: dict = Depends(get_current_user)):
+    """Staff one-tap: save a missing customer email on the lead and send the enquiry receipt right away."""
+    lead = await _get_lead_or_403(lid, user)
+    if lead.get("email"):
+        raise HTTPException(400, "This lead already has an email address")
+    await db.leads.update_one({"_id": lead["_id"]}, {"$set": {"email": p.email, "updated_at": now_iso()}, "$unset": {"receipt_email_status": "", "receipt_email_at": ""}})
+    inq = InquiryIn(name=lead.get("name", ""), email=p.email, phone=lead.get("phone", ""), property_title=lead.get("interest") or lead.get("property_title") or "", message=(lead.get("notes") or "").split(" | Visit:")[0], visit_date=None)
+    await _send_inquiry_receipt(lid, inq, lead.get("lead_code", ""), lead.get("assigned_to_name", ""), force=True)
+    fresh = await db.leads.find_one({"_id": lead["_id"]}, {"receipt_email_status": 1, "receipt_email_at": 1})
+    await _log_timeline(lid, "comm", "Email added & enquiry receipt sent", f"to {p.email} · {fresh.get('receipt_email_status', '')}", user)
+    return {"email": p.email, "receipt_email_status": fresh.get("receipt_email_status", ""), "receipt_email_at": fresh.get("receipt_email_at", "")}
 
 
 @api.post("/leads/{lid}/receipt-email")
@@ -14064,7 +14132,7 @@ def _ret_render(body: str, cust: dict, settings: dict, extra: Optional[dict] = N
 
 async def _ret_template(key: str) -> dict:
     t = await db.retention_templates.find_one({"key": key})
-    return t or {"key": key, "name": RET_EVENTS.get(key, (key,))[0], "body": RET_DEFAULT_TEMPLATES.get(key, ""), "enabled": True, "api_template_name": ""}
+    return {"email_subject": "", "email_hero_url": "", **(t or {"key": key, "name": RET_EVENTS.get(key, (key,))[0], "body": RET_DEFAULT_TEMPLATES.get(key, ""), "enabled": True, "api_template_name": ""})}
 
 
 def _ret_next_yearly(date_str: str, today: date) -> Optional[str]:
@@ -14460,22 +14528,59 @@ def _ret_email_ok(c: dict, settings: dict) -> bool:
     return bool(settings.get("email_enabled", True) and c.get("email") and c.get("email_enabled", True) and c.get("consent") == "granted" and not c.get("do_not_contact"))
 
 
-async def _ret_send_email(m: dict, c: dict, settings: dict) -> dict:
-    """Email copy of a retention message (same rendered text; image attached inline as https link only)."""
-    body_html = _html_escape(m.get("body", "")).replace("\n", "<br/>")
-    img = m.get("image_url") or ""
-    img_html = f'<p><img src="{_html_escape(img)}" alt="" width="560" style="max-width:100%;border-radius:8px"/></p>' if img.startswith("https://") else ""
+async def _ret_property_photo(c: dict) -> str:
+    """Photo of the customer's own property: listing linked to their lead, else a listing whose title matches the property name."""
+    lead = await db.leads.find_one({"_id": _oid_or_none(c.get("lead_id"))}, {"property_id": 1}) if _oid_or_none(c.get("lead_id")) else None
+    listing = await db.listings.find_one({"_id": _oid_or_none((lead or {}).get("property_id"))}, {"images": 1}) if _oid_or_none((lead or {}).get("property_id")) else None
+    if not listing and c.get("property_name"):
+        listing = await db.listings.find_one({"title": {"$regex": re.escape(c["property_name"][:60]), "$options": "i"}}, {"images": 1})
+    for img in (listing or {}).get("images") or []:
+        if isinstance(img, str) and img.startswith("https://"):
+            return img
+    return ""
+
+
+async def _ret_email_build(m: dict, c: dict, settings: dict, tpl: dict, extra: Optional[dict] = None) -> tuple:
+    """Branded retention email: custom subject, property photo (or template hero), message, property card, offices with map links."""
+    e = _html_escape
+    company = settings.get("company_name") or "Property Hub Group"
+    wa_digits = re.sub(r"\D", "", settings.get("company_mobile") or "")[-10:]
+    subject = _ret_render(tpl.get("email_subject") or "", c, settings, extra).strip() or f"{company}: {m.get('event_label') or 'Update'}"
+    hero = (m.get("image_url") or "") if (m.get("image_url") or "").startswith("https://") else (await _ret_property_photo(c) or tpl.get("email_hero_url") or "")
+    hero_html = f'<tr><td><img src="{e(hero)}" alt="{e(c.get("property_name") or "")}" width="600" style="display:block;width:100%;max-height:300px;object-fit:cover"/></td></tr>' if hero else ""
+    body_html = e(m.get("body", "")).replace("\n", "<br/>")
+    prop_rows = "".join(f'<tr><td style="padding:4px 10px;color:#475569;font-size:12px;font-family:Arial,sans-serif">{k}</td><td style="padding:4px 10px;font-size:13px;font-family:Arial,sans-serif"><strong>{e(str(v))}</strong></td></tr>'
+                        for k, v in [("Property", c.get("property_name")), ("Flat / Unit", c.get("flat_number")), ("Possession", c.get("possession_date")), ("Your advisor", c.get("assigned_staff_name"))] if v)
+    prop_html = f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e5e7eb;border-radius:8px;margin:16px 0;background:#fafbfd">{prop_rows}</table>' if prop_rows else ""
+    offices = "".join(
+        f'<td width="50%" valign="top" style="padding:12px;background:#EAF3FC;border-radius:8px;font-family:Arial,sans-serif;font-size:12px;color:#111827">'
+        f'<div style="font-size:10px;letter-spacing:2px;color:#062750;font-weight:bold">{e(o["name"]).upper()}</div><div style="margin:6px 0">{e(o["address"])}</div>'
+        f'<div><a href="tel:+{o["phone_raw"]}" style="color:#062750;font-weight:bold;text-decoration:none">{e(o["phone"])}</a></div>'
+        f'<div style="margin-top:8px"><a href="{o["maps"]}" style="display:inline-block;background:#062750;color:#ffffff;padding:6px 12px;border-radius:999px;font-size:12px;text-decoration:none">Navigate with Google Maps</a></div></td>'
+        for o in OFFICES)
     html = (
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6fa;padding:24px 0"><tr><td align="center">'
         '<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:10px;overflow:hidden">'
-        f'<tr><td style="background:#062750;padding:16px 24px;border-bottom:3px solid #F4C542;font-family:Georgia,serif;color:#ffffff;font-size:18px">{_html_escape(settings.get("company_name") or "Property Hub Group")}</td></tr>'
-        f'<tr><td style="padding:22px 24px;font-family:Arial,sans-serif;color:#111827;font-size:15px;line-height:1.6">{img_html}{body_html}'
-        f'<p style="margin-top:18px;font-size:13px;color:#475569">Call / WhatsApp: {_html_escape(settings.get("company_mobile") or "")}</p>'
-        f'<p style="font-size:12px;color:#888;margin-top:20px">Sent by {_html_escape(settings.get("company_name") or "Property Hub Group")} because you are a valued customer. Reply to this email or message us on WhatsApp if you prefer not to receive these updates.</p>'
+        f'<tr><td style="background:#062750;padding:14px 24px;border-bottom:3px solid #F4C542"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td><img src="{BRAND_LOGO_URL}" alt="" height="36" style="display:block;height:36px"/></td><td style="padding-left:12px;font-family:Georgia,serif;color:#ffffff;font-size:18px">{e(company)}</td></tr></table></td></tr>'
+        f'{hero_html}'
+        f'<tr><td style="padding:22px 24px;font-family:Arial,sans-serif;color:#111827;font-size:15px;line-height:1.6">'
+        f'<div style="font-size:10px;letter-spacing:2px;color:#F4C542;font-weight:bold;margin-bottom:8px">{e((m.get("event_label") or "").upper())}</div>{body_html}{prop_html}'
+        '<h3 style="font-family:Arial,sans-serif;font-size:12px;letter-spacing:2px;color:#062750;margin:16px 0 8px">VISIT US</h3>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="8"><tr>{offices}</tr></table>'
+        f'<p style="margin-top:16px;font-size:13px;color:#475569">Call / WhatsApp: <a href="https://wa.me/91{wa_digits}" style="color:#062750;font-weight:bold;text-decoration:none">{e(settings.get("company_mobile") or "")}</a> · <a href="mailto:{e(COMPANY_INFO["email"])}" style="color:#062750">{e(COMPANY_INFO["email"])}</a></p>'
+        f'<p style="font-size:12px;color:#888;margin-top:20px">Sent by {e(company)} because you are a valued customer. Reply to this email or message us on WhatsApp if you prefer not to receive these updates.</p>'
         '</td></tr></table></td></tr></table>'
     )
+    return subject, html
+
+
+async def _ret_send_email(m: dict, c: dict, settings: dict) -> dict:
+    """Email copy of a retention message with the event's custom subject and rich layout."""
+    tpl = await _ret_template(m.get("event") or "")
+    extra = {"festival_name": (m.get("event_label") or "").replace("Festival: ", "", 1)} if m.get("event") == "festival" else {}
+    subject, html = await _ret_email_build(m, c, settings, tpl, extra)
     try:
-        eid = await send_email(to=[c["email"]], subject=f"{settings.get('company_name') or 'Property Hub Group'}: {m.get('event_label') or 'Update'}", html=html, idempotency_key=f"ret-{m['_id']}")
+        eid = await send_email(to=[c["email"]], subject=subject, html=html, idempotency_key=f"ret-{m['_id']}")
         return {"ok": True, "email_id": eid}
     except HTTPException as e:
         return {"ok": False, "error": str(e.detail)}
@@ -14580,6 +14685,16 @@ class RetTemplateIn(BaseModel):
     body: str
     enabled: Optional[bool] = True
     api_template_name: Optional[str] = ""
+    email_subject: Optional[str] = ""
+    email_hero_url: Optional[str] = ""
+
+    @field_validator("email_hero_url")
+    @classmethod
+    def _hero(cls, v):
+        v = (v or "").strip()
+        if v and not v.startswith("https://"):
+            raise ValueError("Image link must start with https://")
+        return v
 
 
 @api.post("/retention/assets")
@@ -14606,16 +14721,32 @@ async def ret_templates(user: dict = Depends(get_current_user)):
     for k in RET_DEFAULT_TEMPLATES:
         t = await _ret_template(k)
         items.append(doc_to_out(dict(t)) if "_id" in t else {**t, "id": k})
-    return {"items": items, "variables": ["customer_name", "property_name", "flat_number", "staff_name", "company_name", "company_mobile", "possession_date", "festival_name"]}
+    return {"items": items, "variables": ["customer_name", "property_name", "flat_number", "staff_name", "company_name", "company_mobile", "possession_date", "festival_name"], "default_subject": "{{company_name}}: <event name>"}
 
 
 @api.put("/retention/templates/{key}")
 async def ret_template_put(key: str, p: RetTemplateIn, user: dict = Depends(require_role(*RET_MANAGE_ROLES))):
     if key not in RET_DEFAULT_TEMPLATES:
         raise HTTPException(404, "Unknown template")
-    await db.retention_templates.update_one({"key": key}, {"$set": {"key": key, "name": p.name or RET_EVENTS[key][0], "body": p.body, "enabled": p.enabled, "api_template_name": p.api_template_name, "updated_at": now_iso(), "updated_by": user.get("name", "")}}, upsert=True)
+    await db.retention_templates.update_one({"key": key}, {"$set": {"key": key, "name": p.name or RET_EVENTS[key][0], "body": p.body, "enabled": p.enabled, "api_template_name": p.api_template_name, "email_subject": (p.email_subject or "").strip()[:150], "email_hero_url": p.email_hero_url, "updated_at": now_iso(), "updated_by": user.get("name", "")}}, upsert=True)
     await _ret_audit(user, "template_update", key)
     return doc_to_out(await db.retention_templates.find_one({"key": key}))
+
+
+RET_PREVIEW_CUSTOMER = {"name": "Rahul Sharma", "property_name": "Shree Samarth Residency", "flat_number": "A-402", "assigned_staff_name": "Your advisor", "possession_date": "2026-01-15", "email": "preview@example.com", "whatsapp_mobile": "9999999999"}
+
+
+@api.get("/retention/templates/{key}/email-preview", response_class=HTMLResponse)
+async def ret_template_email_preview(key: str, user: dict = Depends(get_current_user)):
+    _ret_require_view(user)
+    if key not in RET_DEFAULT_TEMPLATES:
+        raise HTTPException(404, "Unknown template")
+    settings = await _ret_settings()
+    tpl = await _ret_template(key)
+    extra = {"festival_name": "Diwali"} if key == "festival" else {}
+    m = {"_id": "preview", "event": key, "event_label": tpl.get("name") or RET_EVENTS[key][0], "body": _ret_render(tpl["body"], RET_PREVIEW_CUSTOMER, settings, extra), "image_url": ""}
+    subject, html = await _ret_email_build(m, RET_PREVIEW_CUSTOMER, settings, tpl, extra)
+    return HTMLResponse(f'<div style="font-family:Arial,sans-serif;font-size:13px;padding:8px 12px;background:#fff;border-bottom:1px solid #e5e7eb"><b>Subject:</b> {_html_escape(subject)}</div>{html}')
 
 
 class RetFestivalIn(BaseModel):

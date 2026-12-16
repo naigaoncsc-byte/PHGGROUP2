@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { api } from "@/lib/api";
+import { AddEmailPrompt } from "@/components/leads/AddEmailPrompt";
 import { confirmDelete } from "@/lib/confirmDelete";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -145,6 +146,7 @@ export default function AdminLeadDetail() {
           <div className="flex flex-wrap items-center gap-3 mt-2 text-sm text-muted-foreground">
             <a href={`tel:${lead.phone}`} className="flex items-center gap-1 hover:text-brand" data-testid="detail-call"><Phone size={13} />{lead.phone}</a>
             {lead.email && <a href={`mailto:${lead.email}`} className="flex items-center gap-1 hover:text-brand" data-testid="detail-email"><Mail size={13} />{lead.email}</a>}
+            {!lead.email && <AddEmailPrompt lead={lead} onDone={(data) => { setLead((l) => ({ ...l, ...data })); loadAll(); }} />}
             {lead.email && (
               <span className="inline-flex items-center gap-1.5" data-testid="receipt-status">
                 {lead.receipt_email_status === "sent" ? (
