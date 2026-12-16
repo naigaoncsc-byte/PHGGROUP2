@@ -15,6 +15,7 @@ export const COMPANY = {
       line3: "Maharashtra - 401208",
       phone: "+91 92094 63396",
       phoneRaw: "919209463396",
+      mapsUrl: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent("Office No. 03, Woodland Complex, W-1 Wing, Opp. Don Bosco School, Naigaon East, Maharashtra 401208"),
     },
     {
       name: "Palghar Office",
@@ -23,6 +24,7 @@ export const COMPANY = {
       line3: "Maharashtra - 401404",
       phone: "+91 92253 90911",
       phoneRaw: "919225390911",
+      mapsUrl: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent("Office No. 09, Park View Building, Near ISKCON Temple, Palghar East, Maharashtra 401404"),
     },
   ],
   address: {

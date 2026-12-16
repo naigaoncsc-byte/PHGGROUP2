@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 from typing import List, Optional, Annotated, Literal, Any
 import re
 import httpx
+from html import escape as _html_escape
+from emailer import send_email
 
 import bcrypt
 import jwt
@@ -12655,7 +12657,7 @@ async def _lead_alert_create(lead: dict, platform: str, meta_ad: Optional[dict] 
 
 
 # ---------- LEAD ROUTING (round robin across on-duty staff) ----------
-LEAD_ROUTING_DEFAULTS = {"round_robin_enabled": True, "pool_roles": ["sales_executive", "telecaller", "team_leader"], "fallback_assignee_id": "", "miss_minutes": 30, "escalation_enabled": True, "require_attendance": False, "escalation_transfer_enabled": False, "escalation_transfer_after": 2, "sources": ["meta", "website"], "rr_last": {}}
+LEAD_ROUTING_DEFAULTS = {"round_robin_enabled": True, "pool_roles": ["sales_executive", "telecaller", "team_leader"], "fallback_assignee_id": "", "miss_minutes": 30, "escalation_enabled": True, "require_attendance": False, "escalation_transfer_enabled": False, "escalation_transfer_after": 2, "weekly_report_enabled": True, "weekly_report_recipients": ["info.propertyhubgroup@gmail.com"], "sources": ["meta", "website"], "rr_last": {}}
 ATTENDANCE_PRESENT = ("present", "late", "half_day", "wfh", "work_from_home", "field")
 ROUTING_POOL_ROLES = ("sales_executive", "telecaller", "team_leader", "reception")
 
@@ -12669,6 +12671,8 @@ class LeadRoutingIn(BaseModel):
     require_attendance: Optional[bool] = None
     escalation_transfer_enabled: Optional[bool] = None
     escalation_transfer_after: Optional[Literal[1, 2, 3]] = None
+    weekly_report_enabled: Optional[bool] = None
+    weekly_report_recipients: Optional[List[EmailStr]] = Field(None, max_length=20)
     sources: Optional[List[Literal["meta", "website"]]] = None
 
 
@@ -12911,6 +12915,104 @@ async def lead_response_report_export(date_from: Optional[str] = None, date_to: 
     ], f"lead-response-report_{R['from']}_to_{R['to']}.xlsx")
 
 
+async def _weekly_report_recipients() -> List[dict]:
+    """Admin-configured recipient list (server-side setting, editable by Admin/Super Admin only — G4/G5)."""
+    r = await _lead_routing()
+    seen, out = set(), []
+    for e in r.get("weekly_report_recipients") or []:
+        e = (e or "").strip().lower()
+        if e and "@" in e and e not in seen:
+            seen.add(e); out.append({"email": e})
+    return out
+
+
+def _email_cell(c, i: int, bold: bool = False) -> str:
+    style = "padding:6px 10px;border-bottom:1px solid #e5e7eb;font-family:Arial,sans-serif;font-size:13px;" + ("font-weight:bold;" if bold else "") + ("text-align:right;" if i else "")
+    return f'<td style="{style}">{_html_escape(str(c))}</td>'
+
+
+def _email_row(cells, bold: bool = False) -> str:
+    return "<tr>" + "".join(_email_cell(c, i, bold) for i, c in enumerate(cells)) + "</tr>"
+
+
+async def _send_weekly_report(triggered_by: str = "cron", force: bool = False) -> dict:
+    """Last 7 days (IST) response + transfer report -> Excel attachment + HTML summary to admins; idempotent per week."""
+    r = await _lead_routing()
+    if not r.get("weekly_report_enabled", True) and not force:
+        return {"sent": False, "reason": "disabled"}
+    today = _ist_now().date()
+    d_from, d_to = (today - timedelta(days=7)).isoformat(), (today - timedelta(days=1)).isoformat()
+    week_key = f"weekly-lead-report-{d_to}"
+    if not force and await db.email_log.find_one({"key": week_key, "status": "sent"}):
+        return {"sent": False, "reason": "already sent this week"}
+    recipients = await _weekly_report_recipients()
+    if not recipients:
+        return {"sent": False, "reason": "no admin recipients"}
+    sys_admin = {"id": "system", "name": "Weekly report", "role": "super_admin"}
+    rep_ = await lead_response_report(d_from, d_to, None, sys_admin)
+    tr = await lead_transfer_report(d_from, d_to, None, sys_admin)
+    xlsx = await lead_response_report_export(d_from, d_to, None, sys_admin)
+    T = rep_["totals"]
+    base = (r.get("app_base_url") or os.environ.get("APP_PUBLIC_URL") or "").rstrip("/")
+    cards = "".join(f'<td style="padding:10px;background:#EAF3FC;border-radius:6px;text-align:center;font-family:Arial,sans-serif"><div style="font-size:10px;letter-spacing:2px;color:#475569">{l}</div><div style="font-size:20px;font-weight:bold;color:{c}">{_html_escape(str(v))}</div></td>'
+                    for l, v, c in [("LEADS", T["leads"], "#062750"), ("ANSWERED", T["answered"], "#15803d"), ("LATE", T["late"], "#b45309"), ("MISSED", T["missed"], "#b91c1c"), ("AVG", _fmt_secs(T["avg_seconds"]) or "-", "#062750")])
+    staff_rows = "".join(_email_row([s_["assigned_to_name"], s_["leads"], s_["answered"], s_["late"], s_["missed"], _fmt_secs(s_["avg_seconds"]) or "-", f"{s_['answer_rate']}%"]) for s_ in rep_["by_staff"][:25]) or _email_row(["No lead alerts this week", "", "", "", "", "", ""])
+    tr_rows = "".join(_email_row([s_["staff_name"], s_["escalations"], s_["escalation_transfers"], s_["auto_transfers"], s_["received"]]) for s_ in tr["by_staff"][:25]) or _email_row(["No transfers this week", "", "", "", ""])
+    link = (f'<p style="font-family:Arial,sans-serif;font-size:13px"><a href="{base}/admin/lead-response" style="color:#062750;font-weight:bold">Open the Lead Response report in the CRM</a> (sign-in required) to filter by staff or download Excel again.</p>'
+            if base.startswith("https://") else "")
+    html = (
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6fa;padding:24px 0"><tr><td align="center">'
+        '<table role="presentation" width="640" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:10px;overflow:hidden">'
+        '<tr><td style="background:#062750;padding:18px 24px;border-bottom:3px solid #F4C542;font-family:Georgia,serif;color:#ffffff;font-size:20px">Property Hub Group &middot; Weekly Lead Response Report</td></tr>'
+        '<tr><td style="padding:20px 24px;font-family:Arial,sans-serif;color:#111827;font-size:14px">'
+        f'<p style="margin:0 0 12px">Week <strong>{_html_escape(d_from)} to {_html_escape(d_to)}</strong> (IST). Miss window: {int(rep_["miss_minutes"])} min.</p>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 16px"><tr>{cards}</tr></table>'
+        '<h3 style="font-family:Arial,sans-serif;font-size:13px;letter-spacing:2px;color:#062750;margin:16px 0 6px">RESPONSE BY STAFF</h3>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{_email_row(["Staff", "Leads", "Answered", "Late", "Missed", "Avg", "Rate"], True)}{staff_rows}</table>'
+        '<h3 style="font-family:Arial,sans-serif;font-size:13px;letter-spacing:2px;color:#062750;margin:16px 0 6px">TRANSFERS BY STAFF</h3>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{_email_row(["Staff", "Escalations", "Lost (escalation)", "Lost (timer)", "Received"], True)}{tr_rows}</table>'
+        f'<p style="font-family:Arial,sans-serif;font-size:13px;margin-top:16px">The full report (6 sheets) is attached as Excel.</p>{link}'
+        '<p style="font-size:12px;color:#888;font-family:Arial,sans-serif;margin-top:20px">Sent by Property Hub Group CRM to Admin &amp; Super Admin accounts. We never ask for your password or card details by email.</p>'
+        '</td></tr></table></td></tr></table>'
+    )
+    attachment = {"filename": f"lead-response-report_{d_from}_to_{d_to}.xlsx", "content": xlsx.body}
+    results = []
+    for u in recipients:  # one send per recipient so a single undeliverable address cannot block the rest
+        log = {"key": week_key, "kind": "weekly_lead_report", "range": {"from": d_from, "to": d_to}, "recipient": u["email"], "triggered_by": triggered_by, "at": now_iso()}
+        try:
+            eid = await send_email(to=[u["email"]], subject=f"Weekly Lead Response Report: {d_from} to {d_to}", html=html, idempotency_key=None if force else f"{week_key}-{u['email']}", attachments=[attachment])
+            await db.email_log.insert_one({**log, "status": "sent", "email_id": eid})
+            results.append({"email": u["email"], "sent": True})
+        except HTTPException as e:
+            await db.email_log.insert_one({**log, "status": "failed", "error": str(e.detail)})
+            results.append({"email": u["email"], "sent": False, "error": str(e.detail)})
+    ok = [x for x in results if x["sent"]]
+    status = "sent" if len(ok) == len(results) else (f"partly sent ({len(ok)}/{len(results)}): " + "; ".join(f"{x['email']} – {x['error']}" for x in results if not x["sent"]) if ok else "failed: " + "; ".join(f"{x['email']} – {x['error']}" for x in results))
+    await db.settings.update_one({"_id": "lead_routing"}, {"$set": {"weekly_report_last_status": status, **({"weekly_report_last_sent_at": now_iso()} if ok else {})}}, upsert=True)
+    return {"sent": bool(ok), "recipients": len(ok), "results": results, "range": {"from": d_from, "to": d_to}, "reason": None if ok else status}
+
+
+@api.post("/cron/weekly-lead-report")
+async def cron_weekly_lead_report(request: Request):
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    auth = request.headers.get("Authorization", "")
+    secret = os.environ.get("WEBHOOK_CRON_SECRET", "")
+    if not secret or not auth.startswith("Bearer ") or not _hmac.compare_digest(auth[7:], secret):
+        raise HTTPException(401, "Unauthorized")
+    run_id = request.headers.get("X-Webhook-Id") or _uuid.uuid4().hex
+    if await db.cron_runs.find_one({"run_id": run_id, "job": "weekly_lead_report"}):
+        return {"ok": True, "duplicate": True}
+    await db.cron_runs.insert_one({"run_id": run_id, "job": "weekly_lead_report", "at": now_iso()})
+    asyncio.create_task(_send_weekly_report("cron"))
+    return {"ok": True, "queued": True}
+
+
+@api.post("/lead-response-report/send-weekly")
+async def send_weekly_now(user: dict = Depends(require_role("super_admin", "admin"))):
+    """Admin-triggered send of the current weekly report (recipients come from server-side admin records)."""
+    return await _send_weekly_report(f"manual:{user.get('name', '')}", force=True)
+
+
 def _to_ist_str(iso_: str) -> str:
     try:
         return datetime.fromisoformat(iso_.replace("Z", "+00:00")).astimezone(IST).strftime("%d %b %Y %H:%M")
@@ -12919,7 +13021,10 @@ def _to_ist_str(iso_: str) -> str:
 
 
 @api.get("/settings/lead-routing")
-async def lead_routing_get(user: dict = Depends(require_role("super_admin", "admin"))):
+async def lead_routing_get(request: Request, user: dict = Depends(require_role("super_admin", "admin"))):
+    base = _public_base_url(request)
+    if base.startswith("https://"):
+        await db.settings.update_one({"_id": "lead_routing"}, {"$set": {"app_base_url": base}}, upsert=True)
     r = await _lead_routing()
     r["on_duty"] = await _on_duty_pool(r["pool_roles"], bool(r.get("require_attendance")))
     r["logged_in_not_checked_in"] = [u for u in await _on_duty_pool(r["pool_roles"], False) if u["id"] not in {x["id"] for x in r["on_duty"]}] if r.get("require_attendance") else []
@@ -12927,18 +13032,21 @@ async def lead_routing_get(user: dict = Depends(require_role("super_admin", "adm
     r["fallback_assignee_name"] = (fb or {}).get("name", "")
     r["routed_today"] = await db.lead_alerts.count_documents({"date_ist": _ist_now().date().isoformat(), "assignment_type": {"$in": ["round_robin", "fallback"]}})
     r["escalated_today"] = await db.lead_alerts.count_documents({"date_ist": _ist_now().date().isoformat(), "kind": "escalation"})
-    for k in ("rr_last", "_id", "last_routed_at", "updated_at", "updated_by"):
+    r["weekly_report_recipients"] = [u["email"] for u in await _weekly_report_recipients()]
+    r["weekly_report_last_sent_at"] = r.get("weekly_report_last_sent_at", "")
+    r["weekly_report_last_status"] = r.get("weekly_report_last_status", "")
+    for k in ("rr_last", "_id", "last_routed_at", "updated_at", "updated_by", "app_base_url"):
         r.pop(k, None)
     return r
 
 
 @api.put("/settings/lead-routing")
-async def lead_routing_put(p: LeadRoutingIn, user: dict = Depends(require_role("super_admin", "admin"))):
+async def lead_routing_put(p: LeadRoutingIn, request: Request, user: dict = Depends(require_role("super_admin", "admin"))):
     upd = {k: v for k, v in p.model_dump().items() if v is not None}
     if upd.get("fallback_assignee_id") and not await db.users.find_one({"_id": _oid_or_none(upd["fallback_assignee_id"])}):
         raise HTTPException(400, "Fallback assignee not found")
     await db.settings.update_one({"_id": "lead_routing"}, {"$set": {**upd, "updated_at": now_iso(), "updated_by": user.get("name", "")}}, upsert=True)
-    return await lead_routing_get(user)
+    return await lead_routing_get(request, user)
 
 
 @api.get("/lead-response-report")

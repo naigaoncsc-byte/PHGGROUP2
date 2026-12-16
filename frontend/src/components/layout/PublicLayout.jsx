@@ -1,6 +1,6 @@
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
-import { Menu, X, Phone, Mail } from "lucide-react";
+import { Menu, X, Phone, MapPin, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { COMPANY, telLink } from "@/lib/company";
 
@@ -134,7 +134,10 @@ export default function PublicLayout() {
                 <li key={o.name} className="pt-2" data-testid={`footer-office-${o.name.split(" ")[0].toLowerCase()}`}>
                   <div className="text-gold-light text-xs uppercase tracking-widest">{o.name}</div>
                   <div>{o.line1},<br/>{o.line2},<br/>{o.line3}</div>
-                  <a href={`tel:+${o.phoneRaw}`} className="inline-flex items-center gap-2 mt-1 hover:text-white"><Phone size={14} /> {o.phone}</a>
+                  <div className="flex flex-wrap items-center gap-3 mt-1">
+                    <a href={`tel:+${o.phoneRaw}`} className="inline-flex items-center gap-2 hover:text-white"><Phone size={14} /> {o.phone}</a>
+                    <a href={o.mapsUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-full border border-gold-light/50 px-2.5 py-0.5 text-[11px] uppercase tracking-widest text-gold-light hover:bg-gold-light hover:text-brand-900 transition-colors" data-testid={`footer-map-${o.name.split(" ")[0].toLowerCase()}`}><MapPin size={12} /> Navigate</a>
+                  </div>
                 </li>
               ))}
             </ul>

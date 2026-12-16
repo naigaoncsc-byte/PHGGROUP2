@@ -1,7 +1,7 @@
 crons:
   - name: lead-auto-transfer
     description: "Transfers leads with no qualifying contact within the admin-set window (5/10/15/30/60 min) to the reporting manager"
-    cron: "*/5 * * * *"
+    cron: "*/15 * * * *"
     endpoint: "{{BASE_URL}}/api/cron/lead-auto-transfer"
     method: POST
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
@@ -15,8 +15,16 @@ crons:
     enabled: true
   - name: lead-escalation
     description: "Escalates lead alerts unanswered within the admin-set miss window to the assignee's logged-in reporting manager (beep), every 5 minutes"
-    cron: "*/5 * * * *"
+    cron: "*/15 * * * *"
     endpoint: "{{BASE_URL}}/api/cron/lead-escalation"
+    method: POST
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    enabled: true
+  - name: weekly-lead-report
+    description: "Emails admins the weekly lead response & transfer report (Excel) every Monday 09:00 IST"
+    cron: "0 9 * * 1"
+    timezone: "Asia/Kolkata"
+    endpoint: "{{BASE_URL}}/api/cron/weekly-lead-report"
     method: POST
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
     enabled: true

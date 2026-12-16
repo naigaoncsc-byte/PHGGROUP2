@@ -5,7 +5,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { COMPANY, telLink, waLink } from "@/lib/company";
-import { Phone, Mail, MapPin, MessageCircle, CheckCircle2 } from "lucide-react";
+import { Phone, Mail, MapPin, Navigation, MessageCircle, CheckCircle2 } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import PhoneInput from "@/components/PhoneInput";
 
@@ -40,7 +40,7 @@ export default function Contact() {
             <div className="flex items-start gap-4"><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><MessageCircle size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">WhatsApp</div><a href={waLink()} className="font-display text-xl" target="_blank" rel="noreferrer">Chat instantly</a></div></div>
             <div className="flex items-start gap-4"><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><Mail size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">Email</div><a href={`mailto:${COMPANY.email}`} className="font-display text-xl">{COMPANY.email}</a></div></div>
             {COMPANY.offices.map((o) => (
-              <div key={o.name} className="flex items-start gap-4" data-testid={`contact-office-${o.name.split(" ")[0].toLowerCase()}`}><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><MapPin size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">{o.name}</div><div className="text-base">{o.line1},<br/>{o.line2},<br/>{o.line3}</div><a href={`tel:+${o.phoneRaw}`} className="text-sm text-brand font-medium">{o.phone}</a></div></div>
+              <div key={o.name} className="flex items-start gap-4" data-testid={`contact-office-${o.name.split(" ")[0].toLowerCase()}`}><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><MapPin size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">{o.name}</div><div className="text-base">{o.line1},<br/>{o.line2},<br/>{o.line3}</div><div className="flex flex-wrap items-center gap-3 mt-1"><a href={`tel:+${o.phoneRaw}`} className="text-sm text-brand font-medium">{o.phone}</a><a href={o.mapsUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-full bg-brand text-white px-3 py-1 text-xs font-medium hover:bg-brand/90 transition-colors" data-testid={`contact-map-${o.name.split(" ")[0].toLowerCase()}`}><Navigation size={12} /> Navigate with Google Maps</a></div></div></div>
             ))}
           </div>
         </div>
