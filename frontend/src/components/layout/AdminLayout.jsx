@@ -12,6 +12,7 @@ import { DailyAgendaPopup } from "@/components/agenda/DailyAgendaPopup";
 import { ChatBadge } from "@/components/chat/ChatBadge";
 import { LeadAlertListener } from "@/components/leads/LeadAlertListener";
 import { DutyBadge } from "@/components/leads/DutyBadge";
+import { InstallBanner } from "@/components/layout/InstallBanner";
 import { LocationGuard } from "@/components/location/LocationGuard";
 import { VoiceMicButton } from "@/components/voice/VoiceMicButton";
 import { DeleteConfirmHost } from "@/components/perms/DeleteConfirmHost";
@@ -183,6 +184,7 @@ export default function AdminLayout() {
           <Outlet />
         </main>
       </div>
+      <InstallBanner />
     </div>
   );
 }

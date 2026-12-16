@@ -335,3 +335,6 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 
 ## 2026-12 — Favicon / home-screen icons from new logo (DONE, verified served 200 + index.html links)
 - Emblem (roof + PH + buildings) cropped from the new logo → public/brand/favicon.ico (16–64), favicon-32.png, favicon-64.png, icon-192.png, apple-touch-icon.png (180), icon.png (512). index.html: icon links, apple-touch-icon, theme-color #062750, manifest link; manifest.json rewritten (name, icons, standalone, theme/background).
+
+## 2026-12 — PWA install banner (DONE, self-tested on mobile viewport: iOS instructions variant shown, dismiss hides for 7 days)
+- public/sw.js (installability; network-first, never caches /api; caches /brand + manifest; offline.html fallback for navigations), registered in src/index.js in production only. manifest.json start_url /admin, scope /, standalone. `components/layout/InstallBanner.jsx` in AdminLayout: Android/Chrome → captures beforeinstallprompt and shows one-tap Install; iOS Safari → Share → Add to Home Screen hint; hidden when already standalone; dismissal stored 7 days (phg_install_dismissed_at); positioned above the voice mic button.

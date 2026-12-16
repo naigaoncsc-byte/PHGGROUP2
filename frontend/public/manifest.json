@@ -19,8 +19,10 @@
       "purpose": "any maskable"
     }
   ],
-  "start_url": ".",
+  "start_url": "/admin",
   "display": "standalone",
   "theme_color": "#062750",
-  "background_color": "#ffffff"
+  "background_color": "#ffffff",
+  "scope": "/",
+  "description": "Property Hub Group CRM for staff"
 }
