@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
+import { PropertyPhotoField } from "@/components/retention/PropertyPhotoField";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -14,7 +15,7 @@ const TABS = [["dashboard", "Dashboard", CalendarClock], ["customers", "Customer
 const STATUS = { scheduled: "bg-sky-100 text-sky-800", needs_review: "bg-amber-100 text-amber-800", pending_manual: "bg-orange-100 text-orange-800", sent_manual: "bg-emerald-100 text-emerald-800", sent_api: "bg-emerald-100 text-emerald-800", delivered: "bg-emerald-200 text-emerald-900", read: "bg-emerald-200 text-emerald-900", failed: "bg-red-100 text-red-800", cancelled: "bg-muted text-muted-foreground", expired: "bg-muted text-muted-foreground", skipped_consent: "bg-muted text-muted-foreground" };
 const Pill = ({ s }) => <span className={`text-[10px] uppercase tracking-widest px-2 py-0.5 rounded ${STATUS[s] || "bg-muted"}`} data-testid={`ret-status-${s}`}>{(s || "").replace(/_/g, " ")}</span>;
 const err = (e) => { const d = e.response?.data?.detail; toast.error(typeof d === "string" ? d : d?.message || "Request failed"); };
-const EMPTY_C = { name: "", whatsapp_mobile: "", email: "", email_enabled: true, property_name: "", flat_number: "", assigned_staff_id: "", booking_date: "", registration_date: "", possession_date: "", date_of_birth: "", marriage_anniversary: "", preferred_language: "hindi", preferred_festivals: [], consent: "not_asked", do_not_contact: false, branch: "", feedback: "", feedback_rating: null, referral_status: "not_asked", next_contact_date: "", notes: "" };
+const EMPTY_C = { name: "", whatsapp_mobile: "", email: "", email_enabled: true, property_name: "", property_image_url: "", flat_number: "", assigned_staff_id: "", booking_date: "", registration_date: "", possession_date: "", date_of_birth: "", marriage_anniversary: "", preferred_language: "hindi", preferred_festivals: [], consent: "not_asked", do_not_contact: false, branch: "", feedback: "", feedback_rating: null, referral_status: "not_asked", next_contact_date: "", notes: "" };
 
 export default function Retention() {
   const { user } = useAuth();
@@ -53,7 +54,7 @@ function Dashboard() {
   );
 }
 
-function CustomerDialog({ open, item, onClose, onSaved, staff, festivals }) {
+function CustomerDialog({ open, item, onClose, onSaved, staff, festivals, manage }) {
   const [f, setF] = useState(item || EMPTY_C);
   useEffect(() => { setF(item || EMPTY_C); }, [item, open]);
   const set = (k, v) => setF({ ...f, [k]: v });
@@ -70,6 +71,7 @@ function CustomerDialog({ open, item, onClose, onSaved, staff, festivals }) {
         <div><Label className="text-xs">Property name</Label><Input value={f.property_name || ""} onChange={(e) => set("property_name", e.target.value)} data-testid="ret-c-property" /></div>
         <div><Label className="text-xs">Flat number</Label><Input value={f.flat_number || ""} onChange={(e) => set("flat_number", e.target.value)} data-testid="ret-c-flat" /></div>
         <div><Label className="text-xs">Branch</Label><Input value={f.branch || ""} onChange={(e) => set("branch", e.target.value)} data-testid="ret-c-branch" /></div>
+        {manage && <PropertyPhotoField value={f.property_image_url || ""} onChange={(v) => set("property_image_url", v)} customerId={f.id} propertyName={f.property_name} />}
         {[["booking_date", "Booking date"], ["registration_date", "Registration date"], ["possession_date", "Possession date"], ["date_of_birth", "Date of birth"], ["marriage_anniversary", "Marriage anniversary (voluntary)"], ["next_contact_date", "Next contact date"]].map(D)}
         <div><Label className="text-xs">Preferred language</Label><select className="mt-1 h-9 w-full rounded-md border border-border bg-background px-2 text-sm" value={f.preferred_language} onChange={(e) => set("preferred_language", e.target.value)} data-testid="ret-c-lang"><option value="hindi">Hindi</option><option value="marathi">Marathi</option><option value="english">English</option></select></div>
         <div><Label className="text-xs">WhatsApp consent</Label><select className="mt-1 h-9 w-full rounded-md border border-border bg-background px-2 text-sm" value={f.consent} onChange={(e) => set("consent", e.target.value)} data-testid="ret-c-consent"><option value="not_asked">Not asked</option><option value="granted">Granted</option><option value="opted_out">Opted out</option></select></div>
@@ -106,7 +108,7 @@ function Customers({ manage }) {
           <Button size="sm" variant="ghost" onClick={() => setEdit(c)} data-testid={`ret-edit-${c.id}`}><Pencil size={13} /></Button>
         </div>)}
       </div>
-      <CustomerDialog open={!!edit} item={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} staff={staff} festivals={fests} />
+      <CustomerDialog open={!!edit} item={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} staff={staff} festivals={fests} manage={manage} />
       <ComposeDialog cust={compose} onClose={() => setCompose(null)} />
     </div>
   );

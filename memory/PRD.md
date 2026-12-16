@@ -369,3 +369,8 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 ## 2026-12 — Staff morning overdue follow-up push (DONE; mocked-push unit test + cron + settings UI)
 - `_send_staff_overdue_pushes()` → for each staff with a push subscription and overdue follow-ups (status pending/in_progress, follow_up_date < today IST, assigned_to = user): push "You have N overdue follow-ups" + first 3 lead names/dates + "clear them before 12:00 noon", url `/admin/follow-ups?scope=overdue` (FollowUps page now reads ?scope). Kind `overdue_followups` (respects quiet hours), logged in push_delivery_log with alert_id `overdue-<date>-<uid>`. Once per day (cron_runs job staff_overdue_push_done).
 - Cron `staff-overdue-push` 09:00 IST → `POST /api/cron/staff-overdue-push`. Admin `POST /push/overdue-followups/send-now`. Setting `staff_overdue_push_enabled` + `staff_overdue_push_last` shown in SystemSettingsCard row. sw.js action label "Open follow-ups" for this kind.
+
+## 2026-12 — Retention property photo picker (DONE; API + UI verified)
+- `retention_customers.property_image_url` (https-validated) — admin override used first by `_ret_property_photo()`; then lead.property_id in db.properties(images)/db.listings(photos); then title match in both; then template hero.
+- `GET /retention/property-photos?q=` (Admin/Super Admin) lists properties + website listings with photos. `GET /retention/customers/{cid}/email-preview?event=` renders the real email for that customer with a "Photo: Admin-picked / Auto / none" note.
+- UI: `components/retention/PropertyPhotoField.jsx` inside CustomerDialog (manage only): thumbnail, Pick from properties (searchable photo grid dialog), Upload (object storage via /retention/assets), Use automatic, Email preview.

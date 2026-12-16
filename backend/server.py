@@ -14491,6 +14491,15 @@ class RetCustomerIn(BaseModel):
     email: Optional[str] = ""
     email_enabled: Optional[bool] = True
     property_name: Optional[str] = ""
+    property_image_url: Optional[str] = ""
+
+    @field_validator("property_image_url")
+    @classmethod
+    def _img_shape(cls, v):
+        v = (v or "").strip()
+        if v and not v.startswith("https://"):
+            raise ValueError("Photo link must start with https://")
+        return v
 
     @field_validator("email")
     @classmethod
@@ -14789,16 +14798,64 @@ def _ret_email_ok(c: dict, settings: dict) -> bool:
     return bool(settings.get("email_enabled", True) and c.get("email") and c.get("email_enabled", True) and c.get("consent") == "granted" and not c.get("do_not_contact"))
 
 
+def _first_https(imgs) -> str:
+    return next((i for i in (imgs or []) if isinstance(i, str) and i.startswith("https://")), "")
+
+
 async def _ret_property_photo(c: dict) -> str:
-    """Photo of the customer's own property: listing linked to their lead, else a listing whose title matches the property name."""
+    """Photo of the customer's own property: admin-picked photo → property/listing linked to their lead → title match on the property name."""
+    if (c.get("property_image_url") or "").startswith("https://"):
+        return c["property_image_url"]
     lead = await db.leads.find_one({"_id": _oid_or_none(c.get("lead_id"))}, {"property_id": 1}) if _oid_or_none(c.get("lead_id")) else None
-    listing = await db.listings.find_one({"_id": _oid_or_none((lead or {}).get("property_id"))}, {"images": 1}) if _oid_or_none((lead or {}).get("property_id")) else None
-    if not listing and c.get("property_name"):
-        listing = await db.listings.find_one({"title": {"$regex": re.escape(c["property_name"][:60]), "$options": "i"}}, {"images": 1})
-    for img in (listing or {}).get("images") or []:
-        if isinstance(img, str) and img.startswith("https://"):
-            return img
+    pid = _oid_or_none((lead or {}).get("property_id"))
+    if pid:
+        p = await db.properties.find_one({"_id": pid}, {"images": 1})
+        if p and _first_https(p.get("images")):
+            return _first_https(p["images"])
+        l_ = await db.listings.find_one({"_id": pid}, {"photos": 1})
+        if l_ and _first_https(l_.get("photos")):
+            return _first_https(l_["photos"])
+    if c.get("property_name"):
+        rx = {"$regex": re.escape(c["property_name"][:60]), "$options": "i"}
+        p = await db.properties.find_one({"title": rx}, {"images": 1})
+        if p and _first_https(p.get("images")):
+            return _first_https(p["images"])
+        l_ = await db.listings.find_one({"title": rx}, {"photos": 1})
+        if l_ and _first_https(l_.get("photos")):
+            return _first_https(l_["photos"])
     return ""
+
+
+@api.get("/retention/property-photos")
+async def ret_property_photos(q: Optional[str] = None, user: dict = Depends(require_role(*RET_MANAGE_ROLES))):
+    """Photo picker source: every property / website listing with its photos (optionally filtered by title)."""
+    flt = {"title": {"$regex": re.escape(q.strip()[:60]), "$options": "i"}} if q and q.strip() else {}
+    out = []
+    for d in await db.properties.find(flt, {"title": 1, "images": 1, "location": 1, "city": 1}).sort("title", 1).limit(60).to_list(60):
+        photos = [i for i in d.get("images") or [] if isinstance(i, str) and i.startswith("https://")]
+        if photos:
+            out.append({"source": "property", "id": str(d["_id"]), "title": d.get("title", ""), "subtitle": d.get("location") or d.get("city") or "", "photos": photos[:12]})
+    for d in await db.listings.find(flt, {"title": 1, "photos": 1, "locality": 1, "city": 1}).sort("title", 1).limit(60).to_list(60):
+        photos = [i for i in d.get("photos") or [] if isinstance(i, str) and i.startswith("https://")]
+        if photos:
+            out.append({"source": "listing", "id": str(d["_id"]), "title": d.get("title", ""), "subtitle": d.get("locality") or d.get("city") or "", "photos": photos[:12]})
+    return {"items": out}
+
+
+@api.get("/retention/customers/{cid}/email-preview", response_class=HTMLResponse)
+async def ret_customer_email_preview(cid: str, event: str = "possession", user: dict = Depends(get_current_user)):
+    _ret_require_view(user)
+    c = await _ret_customer_in_scope(cid, user)
+    if event not in RET_DEFAULT_TEMPLATES:
+        raise HTTPException(404, "Unknown template")
+    settings = await _ret_settings()
+    tpl = await _ret_template(event)
+    extra = {"festival_name": "Diwali"} if event == "festival" else {}
+    m = {"_id": "preview", "event": event, "event_label": tpl.get("name") or RET_EVENTS[event][0], "body": _ret_render(tpl["body"], c, settings, extra), "image_url": ""}
+    subject, html = await _ret_email_build(m, c, settings, tpl, extra)
+    photo = await _ret_property_photo(c)
+    note = "Admin-picked photo" if (c.get("property_image_url") or "").startswith("https://") else ("Auto from linked property / listing" if photo else "No property photo found — template fallback image (if any)")
+    return HTMLResponse(f'<div style="font-family:Arial,sans-serif;font-size:13px;padding:8px 12px;background:#fff;border-bottom:1px solid #e5e7eb"><b>To:</b> {_html_escape(c.get("email") or "(no email)")} &nbsp; <b>Subject:</b> {_html_escape(subject)}<div style="color:#475569;font-size:12px">Photo: {note}</div></div>{html}')
 
 
 async def _ret_email_build(m: dict, c: dict, settings: dict, tpl: dict, extra: Optional[dict] = None) -> tuple:
