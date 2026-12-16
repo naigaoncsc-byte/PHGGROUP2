@@ -4196,6 +4196,60 @@ class QuotationStatusIn(BaseModel):
     status: Literal["draft", "sent", "accepted", "rejected", "converted"]
 
 
+class QuotationPayEntry(BaseModel):
+    amount: float = 0
+    date: Optional[str] = ""
+    mode: Optional[str] = ""
+    reference: Optional[str] = ""
+
+    @field_validator("amount")
+    @classmethod
+    def _non_negative(cls, v):
+        if v is None or v < 0:
+            raise ValueError("Amount cannot be negative")
+        return round(float(v), 2)
+
+
+class QuotationPaymentIn(BaseModel):
+    payment_due_date: Optional[str] = ""
+    advance: QuotationPayEntry = QuotationPayEntry()
+    balance: QuotationPayEntry = QuotationPayEntry()
+    payment_notes: Optional[str] = ""
+
+
+QUOTATION_PAY_ROLES = ("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive", "accountant")
+
+
+def _quotation_payment_summary(d: dict) -> dict:
+    """Derived payment state: paid / partially_paid / pending / overdue (IST date vs payment_due_date)."""
+    total = round(float(d.get("quotation_total") or 0), 2)
+    adv = float(((d.get("advance") or {}).get("amount")) or 0)
+    bal = float(((d.get("balance") or {}).get("amount")) or 0)
+    received = round(adv + bal, 2)
+    due_amt = round(max(total - received, 0), 2)
+    due_date = d.get("payment_due_date") or ""
+    today = _ist_now().date().isoformat()
+    if total > 0 and received >= total:
+        status = "paid"
+    elif due_amt > 0 and due_date and due_date < today:
+        status = "overdue"
+    elif received > 0:
+        status = "partially_paid"
+    else:
+        status = "pending"
+    return {"total": total, "received": received, "balance_due": due_amt, "status": status, "payment_due_date": due_date,
+            "days_overdue": max((date.fromisoformat(today) - date.fromisoformat(due_date)).days, 0) if status == "overdue" else 0}
+
+
+def _quotation_out(d: dict) -> dict:
+    d["id"] = str(d.pop("_id"))
+    for k in ("created_at", "updated_at", "deleted_at", "payment_updated_at"):
+        if isinstance(d.get(k), datetime):
+            d[k] = d[k].isoformat()
+    d["payment"] = _quotation_payment_summary(d)
+    return d
+
+
 @api.post("/legal/quotations")
 async def create_quotation(
     payload: AgreementIn,
@@ -4233,14 +4287,7 @@ async def list_quotations(
     if status and status in QUOTATION_STATUSES:
         q["status"] = status
     docs = await db.quotations.find(q).sort("created_at", -1).to_list(500)
-    out = []
-    for d in docs:
-        d["id"] = str(d.pop("_id"))
-        for k in ("created_at", "updated_at", "deleted_at"):
-            if isinstance(d.get(k), datetime):
-                d[k] = d[k].isoformat()
-        out.append(d)
-    return out
+    return [_quotation_out(d) for d in docs]
 
 
 @api.get("/legal/quotations/trash")
@@ -4279,11 +4326,7 @@ async def get_quotation(qid: str, user: dict = Depends(require_role("super_admin
         raise HTTPException(404, "Not found")
     if not d:
         raise HTTPException(404, "Not found")
-    d["id"] = str(d.pop("_id"))
-    for k in ("created_at", "updated_at"):
-        if isinstance(d.get(k), datetime):
-            d[k] = d[k].isoformat()
-    return d
+    return _quotation_out(d)
 
 
 @api.patch("/legal/quotations/{qid}")
@@ -4304,12 +4347,40 @@ async def update_quotation(
         raise HTTPException(404, "Not found")
     if r.matched_count == 0:
         raise HTTPException(404, "Not found")
-    doc = await db.quotations.find_one({"_id": ObjectId(qid)})
-    doc["id"] = str(doc.pop("_id"))
-    for k in ("created_at", "updated_at"):
-        if isinstance(doc.get(k), datetime):
-            doc[k] = doc[k].isoformat()
-    return doc
+    return _quotation_out(await db.quotations.find_one({"_id": ObjectId(qid)}))
+
+
+@api.patch("/legal/quotations/{qid}/payment")
+async def update_quotation_payment(qid: str, payload: QuotationPaymentIn, user: dict = Depends(require_role(*QUOTATION_PAY_ROLES))):
+    """Single advance + single balance payment per quotation; status derived server-side."""
+    oid = _oid_or_none(qid)
+    d = await db.quotations.find_one({"_id": oid, "deleted_at": None}) if oid else None
+    if not d:
+        raise HTTPException(404, "Not found")
+    total = round(float(d.get("quotation_total") or 0), 2)
+    body = payload.model_dump()
+    for key in ("advance", "balance"):
+        e = body[key]
+        if e["amount"] > 0 and not e.get("date"):
+            raise HTTPException(400, f"{key.title()} payment date is required when an amount is entered")
+        for f in ("date",):
+            if e.get(f):
+                try:
+                    date.fromisoformat(e[f][:10])
+                except ValueError:
+                    raise HTTPException(400, f"Invalid {key} payment date")
+    if body["payment_due_date"]:
+        try:
+            date.fromisoformat(body["payment_due_date"][:10])
+        except ValueError:
+            raise HTTPException(400, "Invalid payment due date")
+    received = round(body["advance"]["amount"] + body["balance"]["amount"], 2)
+    if total > 0 and received > total + 0.009:
+        raise HTTPException(400, f"Received amount ({_inr(received)}) exceeds the quotation total ({_inr(total)})")
+    hist = list(d.get("payment_history") or [])
+    hist.append({"by": user.get("id"), "by_name": user.get("name") or user.get("full_name") or user.get("email"), "at": now_iso(), "advance": body["advance"]["amount"], "balance": body["balance"]["amount"], "payment_due_date": body["payment_due_date"]})
+    await db.quotations.update_one({"_id": oid}, {"$set": {**body, "payment_history": hist[-50:], "payment_updated_at": datetime.now(timezone.utc), "payment_updated_by": user.get("name") or user.get("email")}})
+    return _quotation_out(await db.quotations.find_one({"_id": oid}))
 
 
 @api.patch("/legal/quotations/{qid}/status")
@@ -6862,144 +6933,127 @@ def _bill_clean_bank(b: Optional[dict]) -> dict:
 
 
 def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
+    """Sale Bill / Invoice PDF — navy & gold theme shared with the Shree Samarth quotation."""
     company = bill.get("company") or company
     from reportlab.lib.pagesizes import A4
     from reportlab.lib import colors
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image as _RLImage
     from reportlab.lib.units import mm
-    from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+    from reportlab.lib.enums import TA_CENTER
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
 
-    _F = "PHG"
-    _FB = "PHG-Bold"
+    _F, _FB = "PHGQ", "PHGQ-Bold"  # DejaVu Sans has the ₹ glyph (same family as the quotation)
     try:
         pdfmetrics.getFont(_F)
     except Exception:
         try:
-            pdfmetrics.registerFont(TTFont(_F, "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"))
-            pdfmetrics.registerFont(TTFont(_FB, "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"))
+            pdfmetrics.registerFont(TTFont(_F, "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
+            pdfmetrics.registerFont(TTFont(_FB, "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"))
+            from reportlab.pdfbase.pdfmetrics import registerFontFamily
+            registerFontFamily(_F, normal=_F, bold=_FB, italic=_F, boldItalic=_FB)
         except Exception:
-            _F = "Helvetica"; _FB = "Helvetica-Bold"
+            _F, _FB = "Helvetica", "Helvetica-Bold"
 
-    NAVY = colors.HexColor("#0F4C81")
-    GOLD = colors.HexColor("#D4AF37")
-    SOFT = colors.HexColor("#F5F9FC")
-    LINE = colors.HexColor("#CBD8E4")
-    DARK = colors.HexColor("#0f172a")
-    GREY = colors.HexColor("#64748b")
+    NAVY = colors.HexColor("#062750"); GOLD = colors.HexColor("#F4C542"); DGOLD = colors.HexColor("#D4A017")
+    LBLUE = colors.HexColor("#EAF3FC"); TEXT = colors.HexColor("#111827"); GREY = colors.HexColor("#475569"); WHITE = colors.white
+    W, H = A4
+
+    def _decor(canvas, _doc):
+        canvas.saveState()
+        for i, wdt in ((0, 2.2), (6, 1.2), (11, 0.6)):
+            canvas.setStrokeColor(DGOLD if i == 0 else GOLD); canvas.setLineWidth(wdt)
+            p = canvas.beginPath(); p.moveTo(W * 0.55 + i, H); p.curveTo(W * 0.75 + i, H - 14 * mm, W * 0.9 + i, H - 4 * mm, W, H - 22 * mm - i); canvas.drawPath(p, stroke=1, fill=0)
+            p2 = canvas.beginPath(); p2.moveTo(0, 30 * mm + i); p2.curveTo(W * 0.12, 18 * mm + i, W * 0.3, 26 * mm + i, W * 0.48 - i, 12 * mm); canvas.drawPath(p2, stroke=1, fill=0)
+        canvas.setFillColor(NAVY); canvas.rect(0, 0, W, 9 * mm, stroke=0, fill=1)
+        canvas.setFillColor(GOLD); canvas.rect(0, 9 * mm, W, 1.2 * mm, stroke=0, fill=1)
+        canvas.setFillColor(WHITE); canvas.setFont(_F, 7.5)
+        foot = "  ·  ".join(x for x in [company.get("company_name") or "PROPERTY HUB", f"MahaRERA {company.get('rera_number')}" if company.get("rera_number") else "", company.get("website") or "", f"Page {_doc.page}"] if x)
+        canvas.drawCentredString(W / 2, 3.4 * mm, foot)
+        canvas.restoreState()
 
     stream = io.BytesIO()
-    doc = SimpleDocTemplate(stream, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=10*mm, bottomMargin=10*mm)
+    doc = SimpleDocTemplate(stream, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=10*mm, bottomMargin=16*mm)
     styles = getSampleStyleSheet()
-
-    co_name = ParagraphStyle("cn", parent=styles["Normal"], fontName=_FB, fontSize=20, textColor=colors.white, alignment=TA_CENTER, leading=23)
-    co_sub = ParagraphStyle("cs", parent=styles["Normal"], fontName=_F, fontSize=9.5, textColor=GOLD, alignment=TA_CENTER, leading=12)
-    co_small = ParagraphStyle("csm", parent=styles["Normal"], fontName=_F, fontSize=8, textColor=colors.white, alignment=TA_CENTER, leading=10)
-    bill_title = ParagraphStyle("bt", parent=styles["Normal"], fontName=_FB, fontSize=15, textColor=NAVY, alignment=TA_CENTER, leading=18)
-    lbl = ParagraphStyle("l", parent=styles["Normal"], fontName=_FB, fontSize=9, textColor=NAVY, leading=11)
-    val = ParagraphStyle("v", parent=styles["Normal"], fontName=_F, fontSize=9, textColor=DARK, leading=11)
-    sect = ParagraphStyle("s", parent=styles["Normal"], fontName=_FB, fontSize=9, textColor=colors.white, leading=11)
+    co_name = ParagraphStyle("cn", parent=styles["Normal"], fontName=_FB, fontSize=21, textColor=WHITE, alignment=TA_CENTER, leading=25)
+    co_sub = ParagraphStyle("cs", parent=styles["Normal"], fontName=_FB, fontSize=9.5, textColor=GOLD, alignment=TA_CENTER, leading=12)
+    co_small = ParagraphStyle("csm", parent=styles["Normal"], fontName=_F, fontSize=8, textColor=WHITE, alignment=TA_CENTER, leading=10)
+    title_style = ParagraphStyle("bt", parent=styles["Normal"], fontName=_FB, fontSize=12, textColor=WHITE, alignment=TA_CENTER, leading=15)
+    lbl = ParagraphStyle("l", parent=styles["Normal"], fontName=_FB, fontSize=9, textColor=NAVY, leading=11.5)
+    val = ParagraphStyle("v", parent=styles["Normal"], fontName=_F, fontSize=9, textColor=TEXT, leading=11.5)
+    sect = ParagraphStyle("s", parent=styles["Normal"], fontName=_FB, fontSize=9.5, textColor=WHITE, leading=12)
     small_g = ParagraphStyle("sg", parent=styles["Normal"], fontName=_F, fontSize=8, textColor=GREY, leading=10)
-    term = ParagraphStyle("t", parent=styles["Normal"], fontName=_F, fontSize=8.5, textColor=DARK, leading=12)
+    term = ParagraphStyle("t", parent=styles["Normal"], fontName=_F, fontSize=8.5, textColor=TEXT, leading=12)
 
-    def fmt_inr(v):
-        try:
-            return f"Rs. {float(v or 0):,.2f}"
-        except Exception:
-            return "Rs. 0.00"
+    def inr(v):
+        """Accepts numbers or legacy 'Rs. 1,234.00' strings → ₹ with Indian grouping."""
+        if isinstance(v, str):
+            m = re.fullmatch(r"\s*(-?)\s*Rs\.\s*([\d,]+(?:\.\d+)?)\s*", v)
+            if not m:
+                return v
+            return ("-" if m.group(1) else "") + _inr(m.group(2).replace(",", ""))
+        return _inr(v)
 
     # ---------- HEADER ----------
     R = _bill_rows(bill, company)
-    hdr_rows = [[Paragraph(company.get("company_name") or "PROPERTY HUB", co_name)], [Paragraph("Real Estate & Legal Consultancy", co_sub)]]
+    hdr_rows = [[Paragraph(company.get("company_name") or "PROPERTY HUB", co_name)], [Paragraph("Real Estate &amp; Legal Consultancy", co_sub)]]
     ids_line = "    |    ".join(f"{k}: {v}" for k, v in R["company"])
     if ids_line:
         hdr_rows.append([Paragraph(ids_line, co_small)])
     contact = "  ·  ".join(x for x in [company.get("office_address"), f"Mob: {company.get('mobile')}" if company.get("mobile") else "", company.get("email"), company.get("website")] if x)
     if contact:
         hdr_rows.append([Paragraph(contact, co_small)])
-    hdr_text = Table(hdr_rows, colWidths=[146*mm])
-    hdr_text.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1)]))
-    from reportlab.platypus import Image as _RLImage
+    hdr_rows.append([Paragraph("SALE BILL  ·  TAX INVOICE", title_style)])
+    hdr_text = Table(hdr_rows, colWidths=[152*mm])
+    hdr_text.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1), ("TOPPADDING", (0, -1), (-1, -1), 4)]))
     logo_cell = Paragraph("", co_small)
     _logo_bytes = _bill_image_bytes_sync(company.get("logo_url") or "")
     if _logo_bytes:
         try:
-            logo_cell = _RLImage(io.BytesIO(_logo_bytes), width=34*mm, height=22.6*mm, kind="proportional")
+            logo_cell = _RLImage(io.BytesIO(_logo_bytes), width=24*mm, height=24*mm, kind="proportional")
         except Exception:  # noqa: BLE001
             _logo_bytes = None
     if not _logo_bytes and os.path.exists(BRAND_LOGO_PATH):
-        logo_cell = _RLImage(BRAND_LOGO_PATH, width=34*mm, height=22.6*mm)
-    hdr = Table([[logo_cell, hdr_text]], colWidths=[36*mm, 146*mm])
-    hdr.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), NAVY),
-        ("BACKGROUND", (0, 0), (0, 0), colors.white),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, 0), 10),
-        ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
-        ("LINEABOVE", (0, 0), (-1, 0), 3, GOLD),
-        ("LINEBELOW", (0, -1), (-1, -1), 3, GOLD),
-    ]))
+        logo_cell = _RLImage(BRAND_LOGO_PATH, width=24*mm, height=24*mm, kind="proportional")
+    hdr = Table([[logo_cell, hdr_text]], colWidths=[30*mm, 152*mm])
+    hdr.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), NAVY), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 8), ("LINEABOVE", (0, 0), (-1, 0), 3, GOLD), ("LINEBELOW", (0, -1), (-1, -1), 3, GOLD)]))
 
-    # ---------- BILL / INVOICE TITLE + META ----------
-    meta_extra = "<br/>".join(f"<b>{k}:</b> {v}" for k, v in R["meta"] if k in ("Due Date", "Reference No"))
-    meta = Table([[
-        Paragraph("<b>BILL / INVOICE</b>", bill_title),
-        Paragraph(f"<b>Invoice No:</b> {bill.get('bill_no', '')}" + (f"<br/>{meta_extra}" if meta_extra else ""), val),
-        Paragraph(f"<b>Invoice Date:</b> {bill.get('bill_date', '')}", val),
-    ]], colWidths=[82*mm, 55*mm, 45*mm])
-    meta.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), SOFT),
-        ("BOX", (0, 0), (-1, -1), 0.8, NAVY),
-        ("INNERGRID", (0, 0), (-1, -1), 0.4, LINE),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 8),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-        ("LEFTPADDING", (0, 0), (-1, -1), 10),
-    ]))
+    # ---------- META ----------
+    meta_map = dict(R["meta"])
+    meta_cells = [Paragraph(f"<b>INVOICE NO.</b><br/><font size=10.5 color='#062750'><b>{bill.get('bill_no', '')}</b></font>", val), Paragraph(f"<b>INVOICE DATE</b><br/><font size=10.5>{bill.get('bill_date', '')}</font>", val),
+                  Paragraph(f"<b>DUE DATE</b><br/><font size=10.5>{meta_map.get('Due Date') or '—'}</font>", val), Paragraph(f"<b>REFERENCE NO.</b><br/><font size=10.5>{meta_map.get('Reference No') or '—'}</font>", val)]
+    meta = Table([meta_cells], colWidths=[52*mm, 42*mm, 42*mm, 46*mm])
+    meta.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, NAVY), ("INNERGRID", (0, 0), (-1, -1), 0.4, NAVY), ("BACKGROUND", (0, 0), (-1, -1), WHITE), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7), ("LEFTPADDING", (0, 0), (-1, -1), 8)]))
 
     def section_table(title, rows, widths=(45*mm, 45.5*mm, 45*mm, 46.5*mm)):
-        """rows = list of 2-tuples or 4-tuples (label, value) pairs."""
+        """rows = list of 2-tuples or 4-tuples (label, value) pairs; empty values are dropped."""
+        empty = (None, "", "—", 0, 0.0, "Rs. 0.00", "₹0.00")
         cleaned = []
         for r in rows:
             if len(r) == 2:
-                if r[1] not in (None, "", "—", 0, 0.0, "Rs. 0.00"):
+                if r[1] not in empty:
                     cleaned.append(r)
             else:
-                l_ok = r[1] not in (None, "", "—", 0, 0.0, "Rs. 0.00")
-                r_ok = r[3] not in (None, "", "—", 0, 0.0, "Rs. 0.00")
+                l_ok, r_ok = r[1] not in empty, r[3] not in empty
                 if l_ok and r_ok:
                     cleaned.append(r)
                 elif l_ok:
                     cleaned.append((r[0], r[1]))
                 elif r_ok:
                     cleaned.append((r[2], r[3]))
-        rows = cleaned
-        if not rows:
-            return Spacer(1, 0)
+        if not cleaned:
+            return None
         data = [[Paragraph(f"<b>{title}</b>", sect), "", "", ""]]
-        for r in rows:
+        for r in cleaned:
             if len(r) == 2:
-                data.append([Paragraph(f"<b>{r[0]}</b>", lbl), Paragraph(str(r[1] or "—"), val), "", ""])
+                data.append([Paragraph(f"<b>{r[0]}</b>", lbl), Paragraph(str(r[1]), val), "", ""])
             else:
-                data.append([
-                    Paragraph(f"<b>{r[0]}</b>", lbl), Paragraph(str(r[1] or "—"), val),
-                    Paragraph(f"<b>{r[2]}</b>", lbl), Paragraph(str(r[3] or "—"), val),
-                ])
+                data.append([Paragraph(f"<b>{r[0]}</b>", lbl), Paragraph(str(r[1]), val), Paragraph(f"<b>{r[2]}</b>", lbl), Paragraph(str(r[3]), val)])
         t = Table(data, colWidths=list(widths))
-        st = [
-            ("BACKGROUND", (0, 0), (-1, 0), NAVY),
-            ("SPAN", (0, 0), (-1, 0)),
-            ("GRID", (0, 1), (-1, -1), 0.4, LINE),
-            ("BOX", (0, 0), (-1, -1), 0.8, NAVY),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("TOPPADDING", (0, 0), (-1, -1), 5),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ]
-        # merge for 2-tuple rows
-        for i, r in enumerate(rows, start=1):
+        st = [("BACKGROUND", (0, 0), (-1, 0), NAVY), ("SPAN", (0, 0), (-1, 0)), ("LINEBELOW", (0, 0), (-1, 0), 1.2, GOLD), ("GRID", (0, 1), (-1, -1), 0.4, NAVY), ("BOX", (0, 0), (-1, -1), 0.8, NAVY),
+              ("BACKGROUND", (0, 1), (0, -1), LBLUE), ("BACKGROUND", (2, 1), (2, -1), LBLUE), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5), ("LEFTPADDING", (0, 0), (-1, -1), 8)]
+        for i, r in enumerate(cleaned, start=1):
             if len(r) == 2:
                 st.append(("SPAN", (1, i), (3, i)))
         t.setStyle(TableStyle(st))
@@ -7011,112 +7065,86 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
         ("PAN", bill.get("customer_pan"), "GSTIN", bill.get("customer_gstin")),
         ("Billing Address", bill.get("customer_address")),
     ])
-
     build_tbl = section_table("BUILDER / DEVELOPER DETAILS", [
         ("Builder Name", bill.get("builder_name"), "Company", bill.get("builder_company")),
         ("Project Name", bill.get("project_name"), "Builder RERA", bill.get("builder_rera")),
         ("Mobile", bill.get("builder_mobile"), "Email", bill.get("builder_email")),
         ("GST No.", bill.get("builder_gst"), "Office Address", bill.get("builder_address")),
     ])
-
     prop_tbl = section_table("PROPERTY DETAILS", [
         ("Project", bill.get("project_name"), "Building / Wing", bill.get("building_wing")),
         ("Flat Number", bill.get("flat_number"), "Floor", bill.get("floor")),
         ("Flat Type", bill.get("flat_type"), "Carpet Area", f"{_num(bill.get('carpet_area')):g} sq. mtr" if _num(bill.get("carpet_area")) else "—"),
-        ("Agreement Value", f"{fmt_inr(bill.get('total_agreement_value'))}", "Project RERA", bill.get("project_rera")),
+        ("Agreement Value", inr(bill.get("total_agreement_value")) if _num(bill.get("total_agreement_value")) else "—", "Project RERA", bill.get("project_rera")),
         ("Property Address", bill.get("property_address")),
     ])
-
+    money = lambda k: inr(bill.get(k)) if _num(bill.get(k)) else "—"  # noqa: E731
     txn_tbl = section_table("TRANSACTION DETAILS", [
         ("Sale / Booking Date", bill.get("sale_booking_date"), "Agreement Date", bill.get("agreement_date")),
         ("Agreement Regn. No.", bill.get("agreement_regn_number"), "Bank / Loan Provider", bill.get("bank_name")),
-        ("Total Agreement Value", f"{fmt_inr(bill.get('total_agreement_value'))}", "Booking Amount", f"{fmt_inr(bill.get('booking_amount'))}"),
-        ("Down Payment", f"{fmt_inr(bill.get('down_payment'))}", "Loan Amount", f"{fmt_inr(bill.get('loan_amount'))}"),
-        ("Balance (Agreement)", f"{fmt_inr(bill.get('balance_amount'))}", "", ""),
+        ("Total Agreement Value", money("total_agreement_value"), "Booking Amount", money("booking_amount")),
+        ("Down Payment", money("down_payment"), "Loan Amount", money("loan_amount")),
+        ("Balance (Agreement)", money("balance_amount"), "", ""),
     ])
 
-    # ---------- CHARGES SUMMARY ----------
+    # ---------- CHARGES ----------
+    totals = [(k, inr(v)) for k, v in R["totals"]]
     if bill.get("items"):
-        charges_rows = [["DESCRIPTION", "QTY", "RATE (Rs.)", "DISC.", "TAX", "AMOUNT (Rs.)"]]
-        for it in bill["items"]:
-            charges_rows.append([Paragraph(it.get("description") or "Service", val), f"{_num(it.get('qty')):g}", f"{_num(it.get('rate')):,.2f}", f"{_num(it.get('discount')):,.2f}" if _num(it.get("discount")) else "", f"{_num(it.get('tax_rate')):g}%" if _num(it.get("tax_rate")) else "", f"{_num(it.get('total')):,.2f}"])
-        for k, v in R["totals"]:
-            charges_rows.append([k, "", "", "", "", v])
-        ch_tbl = Table(charges_rows, colWidths=[74*mm, 14*mm, 28*mm, 22*mm, 14*mm, 30*mm])
-        _extra_style = [("SPAN", (0, i), (4, i)) for i in range(len(charges_rows) - len(R["totals"]), len(charges_rows))] + [("ALIGN", (1, 0), (-1, -1), "RIGHT"), ("FONTNAME", (0, len(charges_rows) - len(R["totals"])), (-1, -1), _FB)]
+        charges_rows = [["#", "DESCRIPTION", "QTY", "RATE", "DISC.", "TAX", "AMOUNT"]]
+        for i, it in enumerate(bill["items"], start=1):
+            charges_rows.append([str(i), Paragraph(it.get("description") or "Service", val), f"{_num(it.get('qty')):g}", _inr(it.get("rate")), _inr(it.get("discount")) if _num(it.get("discount")) else "", f"{_num(it.get('tax_rate')):g}%" if _num(it.get("tax_rate")) else "", _inr(it.get("total"))])
+        for k, v in totals:
+            charges_rows.append([k, "", "", "", "", "", v])
+        ch_tbl = Table(charges_rows, colWidths=[10*mm, 62*mm, 12*mm, 30*mm, 24*mm, 14*mm, 30*mm])
+        n_items = len(charges_rows) - len(totals)
+        extra = [("SPAN", (0, i), (5, i)) for i in range(n_items, len(charges_rows))] + [("ALIGN", (2, 0), (-1, -1), "RIGHT"), ("ALIGN", (0, 0), (0, n_items - 1), "CENTER"), ("ALIGN", (0, n_items), (5, -1), "RIGHT"), ("FONTNAME", (0, n_items), (-1, -1), _FB)]
     else:
-        charges_rows = [["PARTICULARS", "AMOUNT (Rs.)"]] + [[k, v] for k, v in R["charges"]] + [[k, v] for k, v in R["totals"]]
-        ch_tbl = Table(charges_rows, colWidths=[122*mm, 60*mm])
-        _extra_style = []
-    ch_tbl.setStyle(TableStyle(_extra_style + [
-        ("BACKGROUND", (0, 0), (-1, 0), NAVY),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONTNAME", (0, 0), (-1, 0), _FB),
-        ("FONTNAME", (0, 1), (-1, -2), _F),
-        ("FONTSIZE", (0, 0), (-1, -1), 9),
-        ("ALIGN", (1, 0), (1, -1), "RIGHT"),
-        ("GRID", (0, 0), (-1, -1), 0.4, LINE),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, SOFT]),
-        ("BACKGROUND", (0, -1), (-1, -1), GOLD),
-        ("FONTNAME", (0, -1), (-1, -1), _FB),
-        ("TEXTCOLOR", (0, -1), (-1, -1), NAVY),
-        ("FONTSIZE", (0, -1), (-1, -1), 11),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-        ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-    ]))
+        charges_rows = [["#", "PARTICULARS", "AMOUNT"]] + [[str(i), k, inr(v)] for i, (k, v) in enumerate(R["charges"], start=1)] + [[k, "", v] for k, v in totals]
+        ch_tbl = Table(charges_rows, colWidths=[12*mm, 118*mm, 52*mm])
+        n_items = len(charges_rows) - len(totals)
+        extra = [("SPAN", (0, i), (1, i)) for i in range(n_items, len(charges_rows))] + [("ALIGN", (0, 0), (0, n_items - 1), "CENTER"), ("ALIGN", (0, n_items), (1, -1), "RIGHT"), ("ALIGN", (2, 0), (2, -1), "RIGHT"), ("FONTNAME", (0, n_items), (-1, -1), _FB)]
+    ch_tbl.setStyle(TableStyle(extra + [("BACKGROUND", (0, 0), (-1, 0), NAVY), ("TEXTCOLOR", (0, 0), (-1, 0), WHITE), ("FONTNAME", (0, 0), (-1, 0), _FB), ("FONTNAME", (0, 1), (-1, n_items - 1), _F), ("TEXTCOLOR", (0, 1), (-1, -2), TEXT), ("FONTSIZE", (0, 0), (-1, -1), 9.5),
+                                         ("GRID", (0, 0), (-1, -1), 0.5, NAVY), ("ROWBACKGROUNDS", (0, 1), (-1, -2), [WHITE, LBLUE]), ("BACKGROUND", (0, -1), (-1, -1), GOLD), ("FONTNAME", (0, -1), (-1, -1), _FB), ("TEXTCOLOR", (0, -1), (-1, -1), colors.black), ("FONTSIZE", (0, -1), (-1, -1), 11.5),
+                                         ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5), ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6)]))
+    words_tbl = Table([[Paragraph(f"<font color='#062750'><b>Amount in words:</b></font> {R['amount_in_words']}", val)]], colWidths=[182*mm])
+    words_tbl.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, NAVY), ("BACKGROUND", (0, 0), (-1, -1), LBLUE), ("LEFTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
 
     # ---------- PAYMENT ----------
     pay_status_lbl = {"paid": "PAID", "partially_paid": "PARTIALLY PAID", "unpaid": "UNPAID"}.get(bill.get("payment_status"), "UNPAID")
+    pay_colour = {"PAID": "#15803d", "PARTIALLY PAID": "#b45309"}.get(pay_status_lbl, "#b91c1c")
     pay_tbl = section_table("PAYMENT DETAILS", [
-        ("Amount Received", f"{fmt_inr(bill.get('amount_received'))}", "Payment Date", bill.get("payment_date")),
+        ("Amount Received", inr(bill.get("amount_received")), "Payment Date", bill.get("payment_date")),
         ("Payment Mode", bill.get("payment_mode"), "Transaction / UTR / Cheque No.", bill.get("transaction_ref")),
-        ("Balance Due", f"{fmt_inr(bill.get('balance_due'))}", "Payment Status", pay_status_lbl),
+        ("Balance Due", inr(bill.get("balance_due")), "Payment Status", f"<font color='{pay_colour}'><b>{pay_status_lbl}</b></font>"),
     ])
 
-    words_tbl = Table([[Paragraph(f"<b>Amount in words:</b> {R['amount_in_words']}", val)]], colWidths=[182*mm])
-    words_tbl.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, LINE), ("BACKGROUND", (0, 0), (-1, -1), SOFT), ("LEFTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+    # ---------- BANK (rounded gold box, QR right) ----------
     bank_tbl = None
     if R["bank"] or bill.get("qr_data_url"):
-        bank_inner = section_table("COMPANY BANK / PAYMENT DETAILS", [(k, v) for k, v in R["bank"]], widths=(45*mm, 45.5*mm, 45*mm, 46.5*mm) if not bill.get("qr_data_url") else (36*mm, 36*mm, 36*mm, 38*mm))
+        body = Paragraph("<br/>".join(f"<font color='#062750'><b>{k}:</b></font> {v}" for k, v in R["bank"]) or "—", val)
+        qr_cell = Paragraph("", small_g)
         qr_bytes = _bill_image_bytes_sync(bill.get("qr_data_url") or "")
         if qr_bytes:
-            qr_cell = Table([[_RLImage(io.BytesIO(qr_bytes), width=28*mm, height=28*mm)], [Paragraph("Scan to pay via UPI", small_g)]], colWidths=[34*mm])
-            qr_cell.setStyle(TableStyle([("ALIGN", (0, 0), (-1, -1), "CENTER"), ("BOX", (0, 0), (-1, -1), 0.6, LINE)]))
-            bank_tbl = Table([[bank_inner, qr_cell]], colWidths=[146*mm, 36*mm])
-            bank_tbl.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
-        else:
-            bank_tbl = bank_inner
+            try:
+                qr_cell = Table([[_RLImage(io.BytesIO(qr_bytes), width=30*mm, height=30*mm, kind="proportional")], [Paragraph("<font color='#062750'><b>Scan to pay via UPI</b></font>", ParagraphStyle("qrl", parent=small_g, alignment=TA_CENTER))]])
+                qr_cell.setStyle(TableStyle([("ALIGN", (0, 0), (-1, -1), "CENTER"), ("BOX", (0, 0), (-1, -1), 0.8, DGOLD), ("BACKGROUND", (0, 0), (-1, -1), WHITE)]))
+            except Exception:  # noqa: BLE001
+                qr_cell = Paragraph("", small_g)
+        bank_tbl = Table([[Paragraph("<b>COMPANY BANK / PAYMENT DETAILS</b>", sect), ""], [body, qr_cell]], colWidths=[138*mm, 44*mm])
+        bank_tbl.setStyle(TableStyle([("SPAN", (0, 0), (1, 0)), ("BACKGROUND", (0, 0), (-1, 0), NAVY), ("BACKGROUND", (0, 1), (-1, 1), LBLUE), ("ROUNDEDCORNERS", [6, 6, 6, 6]), ("BOX", (0, 0), (-1, -1), 1.2, DGOLD), ("VALIGN", (0, 1), (-1, 1), "MIDDLE"),
+                                      ("LEFTPADDING", (0, 0), (-1, -1), 10), ("RIGHTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7)]))
 
-    # ---------- RERA INFO ----------
-    rera_tbl = Table([[Paragraph(
-        f"<b>MahaRERA Reg. No.:</b> {company.get('rera_number', '')}    |    "
-        f"<b>Project RERA No.:</b> {bill.get('project_rera') or '—'}    |    "
-        f"<b>Builder RERA No.:</b> {bill.get('builder_rera') or '—'}", val)]], colWidths=[182*mm])
-    rera_tbl.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), SOFT),
-        ("BOX", (0, 0), (-1, -1), 0.6, NAVY),
-        ("TOPPADDING", (0, 0), (-1, -1), 7),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-        ("LEFTPADDING", (0, 0), (-1, -1), 10),
-    ]))
+    # ---------- RERA ----------
+    rera_tbl = Table([[Paragraph(f"<font color='#062750'><b>MahaRERA Reg. No.:</b></font> {company.get('rera_number') or '—'}    |    <font color='#062750'><b>Project RERA No.:</b></font> {bill.get('project_rera') or '—'}    |    <font color='#062750'><b>Builder RERA No.:</b></font> {bill.get('builder_rera') or '—'}", val)]], colWidths=[182*mm])
+    rera_tbl.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), WHITE), ("BOX", (0, 0), (-1, -1), 0.6, NAVY), ("LINEBELOW", (0, 0), (-1, -1), 2, GOLD), ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7), ("LEFTPADDING", (0, 0), (-1, -1), 10)]))
 
-    # ---------- TERMS ----------
+    def text_block(title, text):
+        t = Table([[Paragraph(f"<b>{title}</b>", sect)], [Paragraph(text, term)]], colWidths=[182*mm])
+        t.setStyle(TableStyle([("BACKGROUND", (0, 0), (0, 0), NAVY), ("LINEBELOW", (0, 0), (0, 0), 1.2, GOLD), ("BACKGROUND", (0, 1), (0, 1), WHITE), ("BOX", (0, 0), (-1, -1), 0.6, NAVY), ("LEFTPADDING", (0, 0), (-1, -1), 10), ("RIGHTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 8)]))
+        return t
+
     terms_lines = [ln.strip() for ln in (bill.get("terms") or "").split("\n") if ln.strip()]
-    terms_tbl = Table([
-        [Paragraph("<b>TERMS & CONDITIONS</b>", sect)],
-        [Paragraph("<br/>".join(terms_lines) or "—", term)],
-    ], colWidths=[182*mm])
-    terms_tbl.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (0, 0), NAVY),
-        ("BACKGROUND", (0, 1), (0, 1), colors.white),
-        ("BOX", (0, 0), (-1, -1), 0.6, NAVY),
-        ("LEFTPADDING", (0, 0), (-1, -1), 10),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-    ]))
+    terms_tbl = text_block("TERMS &amp; CONDITIONS", "<br/>".join(f"<font color='#D4A017'><b>»</b></font>  {x}" for x in terms_lines) or "—")
 
     # ---------- SIGNATURE ----------
     _stamp = _bill_image_bytes_sync(company.get("stamp_url") or "")
@@ -7124,39 +7152,24 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
     stamp_cell = Table([[_RLImage(io.BytesIO(_stamp), width=26*mm, height=26*mm, kind="proportional")], [Paragraph("<b>Company Stamp</b>", small_g)]]) if _stamp else Paragraph("<b>Company Stamp</b><br/><br/><br/>", small_g)
     sign_img = Table([[_RLImage(io.BytesIO(_sign), width=34*mm, height=14*mm, kind="proportional")]]) if _sign else Paragraph("<br/><br/>", small_g)
     signatory = (company.get("signatory_name") or bill.get("signatory_name") or "")
-    sig_tbl = Table([[
-        Paragraph("<b>Customer Signature</b><br/><br/><br/>___________________<br/>" + (bill.get("customer_name") or ""), small_g),
-        stamp_cell,
-        Table([[Paragraph("<b>Authorized Signatory</b>", small_g)], [sign_img], [Paragraph("___________________<br/>" + (f"{signatory}<br/>" if signatory else "") + "For " + (company.get("company_name") or "PROPERTY HUB"), small_g)]]),
-    ]], colWidths=[60.6*mm, 60.6*mm, 60.6*mm])
-    sig_tbl.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
-        ("ALIGN", (1, 0), (1, 0), "CENTER"),
-        ("TOPPADDING", (0, 0), (-1, -1), 14),
-        ("LEFTPADDING", (0, 0), (-1, -1), 8),
-    ]))
+    sig_tbl = Table([[Paragraph("<b>Customer Signature</b><br/><br/><br/>___________________<br/>" + (bill.get("customer_name") or ""), small_g), stamp_cell,
+                      Table([[Paragraph("<font color='#062750'><b>Authorised Signatory</b></font>", small_g)], [sign_img], [Paragraph("___________________<br/>" + (f"{signatory}<br/>" if signatory else "") + "For " + (company.get("company_name") or "PROPERTY HUB"), small_g)]])]], colWidths=[60.6*mm, 60.6*mm, 60.6*mm])
+    sig_tbl.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "BOTTOM"), ("ALIGN", (1, 0), (1, 0), "CENTER"), ("TOPPADDING", (0, 0), (-1, -1), 14), ("LEFTPADDING", (0, 0), (-1, -1), 8)]))
 
-    elements = [
-        hdr, Spacer(1, 6),
-        meta, Spacer(1, 6),
-        cust_tbl, Spacer(1, 6),
-        build_tbl, Spacer(1, 6),
-        prop_tbl, Spacer(1, 6),
-        txn_tbl, Spacer(1, 8),
-        ch_tbl, Spacer(1, 4),
-        words_tbl, Spacer(1, 8),
-        pay_tbl, Spacer(1, 6),
-        *([bank_tbl, Spacer(1, 6)] if bank_tbl is not None else []),
-        rera_tbl, Spacer(1, 8),
-        terms_tbl, Spacer(1, 10),
-        sig_tbl,
-    ]
+    elements = [hdr, Spacer(1, 6), meta, Spacer(1, 6)]
+    for t in (cust_tbl, build_tbl, prop_tbl, txn_tbl):
+        if t is not None:
+            elements += [t, Spacer(1, 6)]
+    elements += [Spacer(1, 2), ch_tbl, Spacer(1, 4), words_tbl, Spacer(1, 8)]
+    if pay_tbl is not None:
+        elements += [pay_tbl, Spacer(1, 6)]
+    if bank_tbl is not None:
+        elements += [bank_tbl, Spacer(1, 6)]
+    elements += [rera_tbl, Spacer(1, 8)]
     if bill.get("remarks"):
-        notes_tbl = Table([[Paragraph("<b>NOTES</b>", sect)], [Paragraph(str(bill.get("remarks")).replace("\n", "<br/>"), term)]], colWidths=[182*mm])
-        notes_tbl.setStyle(TableStyle([("BACKGROUND", (0, 0), (0, 0), NAVY), ("BOX", (0, 0), (-1, -1), 0.6, NAVY), ("LEFTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 8)]))
-        elements[-3:-3] = [notes_tbl, Spacer(1, 6)]
-    elements = [e for e in elements if not (isinstance(e, Spacer) and e.height == 0)]
-    doc.build(elements)
+        elements += [text_block("NOTES", str(bill.get("remarks")).replace("\n", "<br/>")), Spacer(1, 6)]
+    elements += [terms_tbl, Spacer(1, 10), sig_tbl]
+    doc.build(elements, onFirstPage=_decor, onLaterPages=_decor)
     stream.seek(0)
     return stream.getvalue()
 

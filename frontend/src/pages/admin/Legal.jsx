@@ -8,11 +8,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { Plus, Download, Eye, Trash2, ShieldAlert, ScrollText, FileSignature, Clock, User, FileText, MessageCircle, RotateCcw } from "lucide-react";
+import { Plus, Download, Eye, Trash2, ShieldAlert, ScrollText, FileSignature, Clock, User, FileText, MessageCircle, RotateCcw, IndianRupee } from "lucide-react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { QuotationBankPicker } from "@/components/legal/QuotationBankPicker";
+import { QuotationPaymentDialog, PaymentBadge, PAY_STATUS } from "@/components/legal/QuotationPaymentDialog";
 import { API } from "@/lib/api";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 import { ExportImportBar } from "@/components/ExportImportBar";
@@ -63,6 +64,8 @@ export default function AdminLegal() {
   const [open, setOpen] = useState(false);
   const [quotationMode, setQuotationMode] = useState(false);
   const [editingQuotationId, setEditingQuotationId] = useState(null); // null = new, id = editing saved
+  const [payQuotation, setPayQuotation] = useState(null);
+  const [payFilter, setPayFilter] = useState("");
   const [dialogDirty, setDialogDirty] = useState(false); // becomes true when form changes after save
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
@@ -618,15 +621,30 @@ export default function AdminLegal() {
       </div>
       )}
 
-      {tab === "quotations" && (
+      {tab === "quotations" && (<>
+      <div className="flex flex-wrap gap-2 mb-3" data-testid="q-pay-filters">
+        {[["", "All"], ["pending", "Pending"], ["partially_paid", "Advance received"], ["overdue", "Overdue"], ["paid", "Paid"]].map(([k, l]) => {
+          const n = k ? quotations.filter((q) => q.payment?.status === k).length : quotations.length;
+          const amt = quotations.filter((q) => !k || q.payment?.status === k).reduce((a, q) => a + (k === "paid" ? (q.payment?.received || 0) : (q.payment?.balance_due || 0)), 0);
+          return (
+            <button key={k} type="button" onClick={() => setPayFilter(k)} data-testid={`q-pay-filter-${k || "all"}`}
+              className={`rounded-lg border px-3 py-2 text-left transition ${payFilter === k ? "border-brand bg-brand/5" : "border-border bg-card hover:border-brand/40"}`}>
+              <div className="text-[10px] uppercase tracking-widest text-muted-foreground">{l}</div>
+              <div className="font-display text-lg leading-tight">{n}</div>
+              <div className="text-[10px] text-muted-foreground">{k === "paid" ? "received" : "balance due"} ₹ {amt.toLocaleString("en-IN", { maximumFractionDigits: 0 })}</div>
+            </button>
+          );
+        })}
+      </div>
       <div className="rounded-xl border border-border bg-card overflow-x-auto" data-testid="quotations-table">
-        <table className="w-full text-sm min-w-[820px]">
+        <table className="w-full text-sm min-w-[980px]">
           <thead className="bg-muted/50 text-xs uppercase tracking-widest text-muted-foreground">
             <tr>
               <th className="text-left px-4 py-3">Quotation No.</th>
               <th className="text-left px-4 py-3">Client</th>
               <th className="text-left px-4 py-3">Property</th>
               <th className="text-right px-4 py-3">Total (₹)</th>
+              <th className="text-left px-4 py-3">Payment</th>
               <th className="text-left px-4 py-3">Date</th>
               <th className="text-left px-4 py-3">Status</th>
               <th className="text-right px-4 py-3">Actions</th>
@@ -634,11 +652,11 @@ export default function AdminLegal() {
           </thead>
           <tbody>
             {quotations.length === 0 && (
-              <tr><td colSpan={7} className="text-center py-10 text-muted-foreground">
+              <tr><td colSpan={8} className="text-center py-10 text-muted-foreground">
                 No quotations saved yet. Click <b>New quotation</b> then <b>Save quotation</b> to persist one.
               </td></tr>
             )}
-            {quotations.map((q) => {
+            {quotations.filter((q) => !payFilter || q.payment?.status === payFilter).map((q) => {
               const created = q.created_at ? new Date(q.created_at) : null;
               const statusColor = {
                 draft: "bg-slate-100 text-slate-700 border-slate-200",
@@ -653,6 +671,12 @@ export default function AdminLegal() {
                   <td className="px-4 py-3">{q.party_second_name}<div className="text-[10px] text-muted-foreground">{q.party_second_mobile}</div></td>
                   <td className="px-4 py-3 text-xs text-muted-foreground">{q.property_address}</td>
                   <td className="px-4 py-3 text-right font-semibold">₹ {(q.quotation_total || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
+                  <td className="px-4 py-3" data-testid={`q-pay-cell-${q.id}`}>
+                    <PaymentBadge payment={q.payment} />
+                    <div className="text-[10px] text-muted-foreground mt-1">
+                      Recd ₹ {(q.payment?.received || 0).toLocaleString("en-IN")} · Due ₹ {(q.payment?.balance_due || 0).toLocaleString("en-IN")}{q.payment?.payment_due_date ? ` · by ${q.payment.payment_due_date}` : ""}
+                    </div>
+                  </td>
                   <td className="px-4 py-3 text-xs text-muted-foreground">{created ? created.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—"}</td>
                   <td className="px-4 py-3">
                     <Select value={q.status} onValueChange={(v) => updateQuotationStatus(q.id, v)}>
@@ -669,6 +693,7 @@ export default function AdminLegal() {
                     </Select>
                   </td>
                   <td className="px-4 py-3 text-right">
+                    <Button variant="ghost" size="sm" onClick={() => setPayQuotation(q)} data-testid={`q-payment-${q.id}`} title="Record payment"><IndianRupee size={14} className={PAY_STATUS[q.payment?.status]?.cls.includes("red") ? "text-red-600" : "text-amber-600"} /></Button>
                     <Button variant="ghost" size="sm" onClick={() => openEditQuotation(q)} data-testid={`q-edit-${q.id}`} title="Edit quotation"><FileSignature size={14} className="text-brand" /></Button>
                     <Button variant="ghost" size="sm" onClick={() => downloadSavedQuotationPdf(q)} data-testid={`q-download-${q.id}`} title="Download PDF"><Download size={14} /></Button>
                     <Button variant="ghost" size="sm" onClick={() => shareSavedQuotationWhatsApp(q)} data-testid={`q-whatsapp-${q.id}`} title="Send on WhatsApp"><MessageCircle size={14} className="text-emerald-600" /></Button>
@@ -680,7 +705,8 @@ export default function AdminLegal() {
           </tbody>
         </table>
       </div>
-      )}
+      <QuotationPaymentDialog quotation={payQuotation} onClose={() => setPayQuotation(null)} onSaved={(d) => { setQuotations((qs) => qs.map((x) => (x.id === d.id ? d : x))); setPayQuotation(null); }} />
+      </>)}
 
       {tab === "trash" && isSuperAdmin && (
       <div className="rounded-xl border border-destructive/30 bg-red-50/30 overflow-x-auto" data-testid="trash-table">
