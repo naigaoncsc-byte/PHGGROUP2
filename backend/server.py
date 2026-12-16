@@ -12728,24 +12728,91 @@ def _webpush_send(sub: dict, payload: dict) -> Optional[int]:
         return getattr(e.response, "status_code", None) or 500
 
 
-async def _push_to_users(user_ids: List[str], payload: dict) -> int:
+def _device_label(ua: str) -> str:
+    ua = ua or ""
+    os_ = "iPhone" if "iPhone" in ua else "iPad" if "iPad" in ua else "Android" if "Android" in ua else "Windows" if "Windows" in ua else "Mac" if "Macintosh" in ua else "Linux" if "Linux" in ua else "Device"
+    br = "Edge" if "Edg/" in ua else "Samsung Internet" if "SamsungBrowser" in ua else "Chrome" if "Chrome/" in ua else "Firefox" if "Firefox/" in ua else "Safari" if "Safari/" in ua else ""
+    return f"{os_} · {br}".strip(" ·")
+
+
+PUSH_STATUS_REASON = {"delivered": "Delivered to phone", "quiet_hours": "Silenced by staff quiet hours", "no_device": "No phone has alerts turned on", "expired": "Phone registration expired · removed", "failed": "Push service rejected the message"}
+
+
+async def _push_to_users(user_ids: List[str], payload: dict, ctx: Optional[dict] = None) -> int:
     ids = [u for u in set(user_ids) if u]
     if not ids or not os.environ.get("VAPID_PRIVATE_KEY"):
         return 0
     subs = await db.push_subscriptions.find({"user_id": {"$in": ids}}).to_list(500)
-    hhmm = _ist_now().strftime("%H:%M")
-    users = {str(u["_id"]): u for u in await db.users.find({"_id": {"$in": [o for o in map(_oid_or_none, ids) if o]}}, {"quiet_hours": 1, "role": 1}).to_list(600)}
-    sent = 0
+    now = _ist_now()
+    hhmm = now.strftime("%H:%M")
+    users = {str(u["_id"]): u for u in await db.users.find({"_id": {"$in": [o for o in map(_oid_or_none, ids) if o]}}, {"quiet_hours": 1, "role": 1, "name": 1}).to_list(600)}
+    sent, logs = 0, []
+    base = {**(ctx or {}), "at": now_iso(), "date_ist": now.date().isoformat(), "kind": payload.get("kind", "")}
+
+    def _log(uid: str, status: str, device: str = "", code: Optional[int] = None):
+        u = users.get(uid) or {}
+        logs.append({**base, "user_id": uid, "user_name": u.get("name", ""), "role": u.get("role", ""), "device": device, "status": status, "reason": PUSH_STATUS_REASON[status] + (f" (HTTP {code})" if status == "failed" and code else ""), "code": code})
+
+    for uid in ids:
+        if not any(sub["user_id"] == uid for sub in subs):
+            _log(uid, "no_device")
     for sub in subs:
         u = users.get(sub["user_id"]) or {}
+        dev = _device_label(sub.get("user_agent", ""))
         if _in_quiet_hours(_quiet_hours_of(u), hhmm) and not (payload.get("kind") == "escalation" and u.get("role") in PUSH_MANAGER_ROLES):
+            _log(sub["user_id"], "quiet_hours", dev)
             continue
         code = await run_in_threadpool(_webpush_send, sub, payload)
         if code in (404, 410):
             await db.push_subscriptions.delete_one({"_id": sub["_id"]})
+            _log(sub["user_id"], "expired", dev, code)
         elif code == 201:
             sent += 1
+            _log(sub["user_id"], "delivered", dev, code)
+        else:
+            _log(sub["user_id"], "failed", dev, code)
+    if logs and ctx:
+        await db.push_delivery_log.insert_many(logs)
     return sent
+
+
+PUSH_LOG_STATUSES = ["delivered", "quiet_hours", "no_device", "expired", "failed"]
+
+
+async def _push_delivery_by_staff(d_from: str, d_to: str) -> List[dict]:
+    """Per-staff counts of phone-alert outcomes in an IST date range (used by the daily log and the weekly Excel)."""
+    rows = await db.push_delivery_log.aggregate([{"$match": {"date_ist": {"$gte": d_from, "$lte": d_to}}}, {"$group": {"_id": {"u": "$user_id", "s": "$status"}, "n": {"$sum": 1}, "name": {"$last": "$user_name"}, "role": {"$last": "$role"}}}]).to_list(5000)
+    out: dict = {}
+    for r_ in rows:
+        g = out.setdefault(r_["_id"]["u"], {"staff_id": r_["_id"]["u"], "staff_name": r_["name"] or "", "role": r_["role"] or "", **{k: 0 for k in PUSH_LOG_STATUSES}, "total": 0})
+        g[r_["_id"]["s"]] = g.get(r_["_id"]["s"], 0) + r_["n"]
+        g["total"] += r_["n"]
+    return sorted(out.values(), key=lambda g: (-g["quiet_hours"], -g["no_device"], -g["failed"], g["staff_name"]))
+
+
+@api.get("/push/delivery-log")
+async def push_delivery_log(date: Optional[str] = None, date_to: Optional[str] = None, user: dict = Depends(require_role("super_admin", "admin"))):
+    """Admin daily report: for each lead alert, which staff phones got the push, were silenced, had no device, or failed — and why."""
+    d_from = date or _ist_now().date().isoformat()
+    d_to = date_to or d_from
+    docs = await db.push_delivery_log.find({"date_ist": {"$gte": d_from, "$lte": d_to}}).sort("at", -1).limit(5000).to_list(5000)
+    alerts: dict = {}
+    for d in docs:
+        a = alerts.setdefault(str(d.get("alert_id") or d["_id"]), {"alert_id": str(d.get("alert_id") or ""), "lead_id": d.get("lead_id", ""), "lead_code": d.get("lead_code", ""), "lead_name": d.get("lead_name", ""), "kind": d.get("kind", ""), "at": d["at"], "date_ist": d["date_ist"], "recipients": [], **{k: 0 for k in PUSH_LOG_STATUSES}})
+        a["recipients"].append({"user_id": d.get("user_id", ""), "user_name": d.get("user_name", ""), "role": d.get("role", ""), "device": d.get("device", ""), "status": d["status"], "reason": d.get("reason", "")})
+        a[d["status"]] += 1
+    totals = {k: sum(1 for d in docs if d["status"] == k) for k in PUSH_LOG_STATUSES}
+    return {"range": {"from": d_from, "to": d_to}, "totals": {**totals, "alerts": len(alerts)}, "by_staff": await _push_delivery_by_staff(d_from, d_to), "alerts": sorted(alerts.values(), key=lambda a: a["at"], reverse=True)[:200]}
+
+
+@api.get("/push/delivery-log/export")
+async def push_delivery_log_export(date: Optional[str] = None, date_to: Optional[str] = None, user: dict = Depends(require_role("super_admin", "admin"))):
+    rep_ = await push_delivery_log(date, date_to, user)
+    R = rep_["range"]
+    staff = [(s_["staff_name"], s_["role"], s_["delivered"], s_["quiet_hours"], s_["no_device"], s_["expired"], s_["failed"]) for s_ in rep_["by_staff"]]
+    rows = [(a["date_ist"], _to_ist_str(a["at"]), a["lead_name"], a["lead_code"], a["kind"], r_["user_name"], r_["role"], r_["device"], r_["status"], r_["reason"]) for a in rep_["alerts"] for r_ in a["recipients"]]
+    return _xlsx_response([("Phone alerts by staff", ["Staff", "Role", "Delivered", "Silenced (quiet hours)", "No device", "Expired", "Failed"], staff),
+                           ("Alert by alert", ["Date", "When (IST)", "Lead", "Lead code", "Alert", "Staff", "Role", "Device", "Status", "Reason"], rows)], f"push-delivery-log_{R['from']}_to_{R['to']}.xlsx")
 
 
 async def _push_alert_recipients(alert: dict) -> List[str]:
@@ -12768,8 +12835,9 @@ async def _push_alert(alert: dict):
     if alert.get("assigned_to_name"):
         body += f" · {alert['assigned_to_name']}"
     payload = {"title": title, "body": body, "tag": f"lead-alert-{alert.get('lead_id', '')}", "url": f"{base}/admin/leads/{alert.get('lead_id', '')}" if base else "/admin", "phone": alert.get("phone", ""), "kind": kind}
+    ctx = {"alert_id": str(alert.get("_id") or ""), "lead_id": alert.get("lead_id", ""), "lead_code": alert.get("lead_code", ""), "lead_name": alert.get("name", "")}
     try:
-        await _push_to_users(await _push_alert_recipients(alert), payload)
+        await _push_to_users(await _push_alert_recipients(alert), payload, ctx)
     except Exception as e:  # noqa: BLE001
         logging.warning("push failed: %s", e)
 
@@ -13120,6 +13188,8 @@ async def lead_response_report_export(date_from: Optional[str] = None, date_to: 
     leads = [(x["date_ist"], _to_ist_str(x["created_at"]), x["name"], x["phone"], x["platform"], x["assigned_to_name"], x["assignment_type"], x["responded_by"], _fmt_secs(x["response_seconds"]), x["status"]) for x in rep_["leads"]]
     tr_staff = [(s_["staff_name"], s_["escalations"], s_["escalation_transfers"], s_["auto_transfers"], s_["received"]) for s_ in tr["by_staff"]]
     tr_items = [(x["date_ist"], _to_ist_str(x["at"]), x["lead_name"], "Auto-transfer" if x["type"] == "auto_transfer" else "Escalation transfer", x["from_name"], x["to_name"] or "Admin pool", x["reason"]) for x in tr["items"]]
+    push_staff = [(s_["staff_name"], s_["role"], s_["delivered"], s_["quiet_hours"], s_["no_device"], s_["expired"], s_["failed"]) for s_ in await _push_delivery_by_staff(R["from"], R["to"])] if user["role"] in ("super_admin", "admin") else []
+    summary.insert(11, ("Phone alerts silenced by quiet hours", sum(x[3] for x in push_staff)))
     return _xlsx_response([
         ("Summary", ["Metric", "Value"], summary),
         ("Response by staff", ["Staff", "Leads", "Answered", "Late", "Missed", "Pending", "Avg response", "Answer rate"], by_staff),
@@ -13127,7 +13197,7 @@ async def lead_response_report_export(date_from: Optional[str] = None, date_to: 
         ("Lead by lead", ["Date", "Received (IST)", "Lead", "Phone", "Source", "Assigned to", "Assignment", "Responded by", "Response time", "Status"], leads),
         ("Transfers by staff", ["Staff", "Escalations", "Lost (escalation)", "Lost (timer)", "Received"], tr_staff),
         ("Transfer log", ["Date", "When (IST)", "Lead", "Type", "From", "To", "Reason"], tr_items),
-    ], f"lead-response-report_{R['from']}_to_{R['to']}.xlsx")
+    ] + ([("Phone alerts by staff", ["Staff", "Role", "Delivered", "Silenced (quiet hours)", "No device", "Expired", "Failed"], push_staff)] if user["role"] in ("super_admin", "admin") else []), f"lead-response-report_{R['from']}_to_{R['to']}.xlsx")
 
 
 async def _weekly_report_recipients() -> List[dict]:
@@ -13173,6 +13243,8 @@ async def _send_weekly_report(triggered_by: str = "cron", force: bool = False) -
                     for l, v, c in [("LEADS", T["leads"], "#062750"), ("ANSWERED", T["answered"], "#15803d"), ("LATE", T["late"], "#b45309"), ("MISSED", T["missed"], "#b91c1c"), ("AVG", _fmt_secs(T["avg_seconds"]) or "-", "#062750")])
     staff_rows = "".join(_email_row([s_["assigned_to_name"], s_["leads"], s_["answered"], s_["late"], s_["missed"], _fmt_secs(s_["avg_seconds"]) or "-", f"{s_['answer_rate']}%"]) for s_ in rep_["by_staff"][:25]) or _email_row(["No lead alerts this week", "", "", "", "", "", ""])
     tr_rows = "".join(_email_row([s_["staff_name"], s_["escalations"], s_["escalation_transfers"], s_["auto_transfers"], s_["received"]]) for s_ in tr["by_staff"][:25]) or _email_row(["No transfers this week", "", "", "", ""])
+    push_staff = await _push_delivery_by_staff(d_from, d_to)
+    push_rows = "".join(_email_row([s_["staff_name"], s_["delivered"], s_["quiet_hours"], s_["no_device"], s_["failed"] + s_["expired"]]) for s_ in push_staff[:25]) or _email_row(["No phone alerts this week", "", "", "", ""])
     link = (f'<p style="font-family:Arial,sans-serif;font-size:13px"><a href="{base}/admin/lead-response" style="color:#062750;font-weight:bold">Open the Lead Response report in the CRM</a> (sign-in required) to filter by staff or download Excel again.</p>'
             if base.startswith("https://") else "")
     html = (
@@ -13186,7 +13258,9 @@ async def _send_weekly_report(triggered_by: str = "cron", force: bool = False) -
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{_email_row(["Staff", "Leads", "Answered", "Late", "Missed", "Avg", "Rate"], True)}{staff_rows}</table>'
         '<h3 style="font-family:Arial,sans-serif;font-size:13px;letter-spacing:2px;color:#062750;margin:16px 0 6px">TRANSFERS BY STAFF</h3>'
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{_email_row(["Staff", "Escalations", "Lost (escalation)", "Lost (timer)", "Received"], True)}{tr_rows}</table>'
-        f'<p style="font-family:Arial,sans-serif;font-size:13px;margin-top:16px">The full report (6 sheets) is attached as Excel.</p>{link}'
+        '<h3 style="font-family:Arial,sans-serif;font-size:13px;letter-spacing:2px;color:#062750;margin:16px 0 6px">PHONE ALERTS BY STAFF</h3>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{_email_row(["Staff", "Delivered", "Silenced (quiet hrs)", "No device", "Failed"], True)}{push_rows}</table>'
+        f'<p style="font-family:Arial,sans-serif;font-size:13px;margin-top:16px">The full report (7 sheets) is attached as Excel.</p>{link}'
         '<p style="font-size:12px;color:#888;font-family:Arial,sans-serif;margin-top:20px">Sent by Property Hub Group CRM to Admin &amp; Super Admin accounts. We never ask for your password or card details by email.</p>'
         '</td></tr></table></td></tr></table>'
     )

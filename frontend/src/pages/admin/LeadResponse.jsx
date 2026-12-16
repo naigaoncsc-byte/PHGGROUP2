@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Timer, PhoneCall, AlertTriangle, CheckCircle2, Hourglass, FileSpreadsheet } from "lucide-react";
 import { TransferReport } from "@/components/leads/TransferReport";
+import { PushDeliveryLog } from "@/components/leads/PushDeliveryLog";
 
 const fmt = (s) => (s == null ? "—" : s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`);
 const STATUS = { answered: "bg-emerald-100 text-emerald-800", late: "bg-amber-100 text-amber-800", missed: "bg-red-100 text-red-800", pending: "bg-sky-100 text-sky-800" };
@@ -59,6 +60,7 @@ export default function LeadResponse() {
           <tbody>{d.leads.map((x) => <tr key={x.id} className="border-t border-border" data-testid={`lr-lead-${x.id}`}><td className="px-4 py-2 text-xs text-muted-foreground">{new Date(x.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</td><td className="px-2 py-2"><Link to={`/admin/leads/${x.lead_id}`} className="text-brand hover:underline">{x.name}</Link><div className="text-[10px] text-muted-foreground">{x.phone}</div></td><td className="px-2 py-2 text-xs capitalize">{x.platform}</td><td className="px-2 py-2 text-xs">{x.assigned_to_name}{x.assignment_type ? <span className="text-muted-foreground"> · {x.assignment_type.replace("_", " ")}</span> : ""}</td><td className="px-2 py-2 text-xs">{x.responded_by || "—"}</td><td className="px-2 py-2 text-right">{fmt(x.response_seconds)}</td><td className="px-4 py-2"><span className={`text-[10px] uppercase tracking-widest px-2 py-0.5 rounded ${STATUS[x.status]}`}>{x.status}</span></td></tr>)}</tbody></table>
       </div>
       <TransferReport filters={f} />
+      <PushDeliveryLog />
     </div>
   );
 }
