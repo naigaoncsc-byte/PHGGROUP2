@@ -13877,7 +13877,7 @@ def _ret_require_view(user: dict):
 
 async def _ret_settings() -> dict:
     d = await db.settings.find_one({"_id": "retention"}) or {}
-    base = {"automation_enabled": True, "paused": False, "send_start": "09:30", "send_end": "20:00", "min_gap_days": 2, "company_name": "Property Hub Group", "company_mobile": COMPANY_INFO.get("phone", ""), "api": {"phone_number_id": "", "waba_id": "", "template_map": {}}, "referral_requires_feedback": True}
+    base = {"automation_enabled": True, "paused": False, "email_enabled": True, "send_start": "09:30", "send_end": "20:00", "min_gap_days": 2, "company_name": "Property Hub Group", "company_mobile": COMPANY_INFO.get("phone", ""), "api": {"phone_number_id": "", "waba_id": "", "template_map": {}}, "referral_requires_feedback": True}
     return {**base, **{k: v for k, v in d.items() if k in base}}
 
 
@@ -14012,7 +14012,17 @@ def _ret_customer_out(d: dict) -> dict:
 class RetCustomerIn(BaseModel):
     name: str
     whatsapp_mobile: Mobile
+    email: Optional[str] = ""
+    email_enabled: Optional[bool] = True
     property_name: Optional[str] = ""
+
+    @field_validator("email")
+    @classmethod
+    def _email_shape(cls, v):
+        v = (v or "").strip().lower()
+        if v and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[a-z]{2,}", v):
+            raise ValueError("Enter a valid email address")
+        return v
     flat_number: Optional[str] = ""
     assigned_staff_id: Optional[str] = ""
     booking_date: Optional[str] = ""
@@ -14204,6 +14214,8 @@ async def ret_message_create(p: RetMsgIn, user: dict = Depends(get_current_user)
            "status": "scheduled" if p.date and p.date > today else "pending_manual", "manual": True, "channel": None, "assigned_staff_id": c.get("assigned_staff_id", ""), "assigned_staff_name": c.get("assigned_staff_name", ""), "property_name": c.get("property_name", ""), "branch": c.get("branch", ""), "created_at": now_iso(), "created_by": user["id"], "attempts": 0}
     res = await db.retention_messages.insert_one(doc)
     await _ret_audit(user, "message_create", str(res.inserted_id), f"{doc['status']} {doc['date']}")
+    if doc["status"] == "pending_manual":
+        await _ret_email_copy({**doc, "_id": res.inserted_id}, c, settings)
     o = doc_to_out(await db.retention_messages.find_one({"_id": res.inserted_id}))
     o["wa_link"] = _ret_wa_link(o["mobile"], o["body"])
     return o
@@ -14297,6 +14309,40 @@ async def ret_message_action(mid: str, p: RetMsgAction, user: dict = Depends(get
     return o
 
 
+def _ret_email_ok(c: dict, settings: dict) -> bool:
+    return bool(settings.get("email_enabled", True) and c.get("email") and c.get("email_enabled", True) and c.get("consent") == "granted" and not c.get("do_not_contact"))
+
+
+async def _ret_send_email(m: dict, c: dict, settings: dict) -> dict:
+    """Email copy of a retention message (same rendered text; image attached inline as https link only)."""
+    body_html = _html_escape(m.get("body", "")).replace("\n", "<br/>")
+    img = m.get("image_url") or ""
+    img_html = f'<p><img src="{_html_escape(img)}" alt="" width="560" style="max-width:100%;border-radius:8px"/></p>' if img.startswith("https://") else ""
+    html = (
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6fa;padding:24px 0"><tr><td align="center">'
+        '<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:10px;overflow:hidden">'
+        f'<tr><td style="background:#062750;padding:16px 24px;border-bottom:3px solid #F4C542;font-family:Georgia,serif;color:#ffffff;font-size:18px">{_html_escape(settings.get("company_name") or "Property Hub Group")}</td></tr>'
+        f'<tr><td style="padding:22px 24px;font-family:Arial,sans-serif;color:#111827;font-size:15px;line-height:1.6">{img_html}{body_html}'
+        f'<p style="margin-top:18px;font-size:13px;color:#475569">Call / WhatsApp: {_html_escape(settings.get("company_mobile") or "")}</p>'
+        f'<p style="font-size:12px;color:#888;margin-top:20px">Sent by {_html_escape(settings.get("company_name") or "Property Hub Group")} because you are a valued customer. Reply to this email or message us on WhatsApp if you prefer not to receive these updates.</p>'
+        '</td></tr></table></td></tr></table>'
+    )
+    try:
+        eid = await send_email(to=[c["email"]], subject=f"{settings.get('company_name') or 'Property Hub Group'}: {m.get('event_label') or 'Update'}", html=html, idempotency_key=f"ret-{m['_id']}")
+        return {"ok": True, "email_id": eid}
+    except HTTPException as e:
+        return {"ok": False, "error": str(e.detail)}
+    except ValueError as e:  # content guard
+        return {"ok": False, "error": str(e)}
+
+
+async def _ret_email_copy(m: dict, c: dict, settings: dict):
+    if not _ret_email_ok(c, settings) or m.get("email_status") == "sent":
+        return
+    res = await _ret_send_email(m, c, settings)
+    await db.retention_messages.update_one({"_id": m["_id"]}, {"$set": ({"email_status": "sent", "email_sent_at": now_iso(), "email_to": c["email"]} if res["ok"] else {"email_status": "failed", "email_error": res["error"], "email_to": c["email"]})})
+
+
 async def _ret_dispatch_due(run_id: str):
     """Background dispatcher: due messages → API send (if configured) or staff task + pending_manual."""
     settings = await _ret_settings()
@@ -14334,6 +14380,8 @@ async def _ret_dispatch_due(run_id: str):
                 tid = str(r.inserted_id)
             sets = {"status": "pending_manual", "task_id": m.get("task_id") or tid, "run_id": run_id}
         await db.retention_messages.update_one({"_id": m["_id"]}, {"$set": sets})
+        if sets.get("status") in ("sent_api", "pending_manual"):
+            await _ret_email_copy(m, c, settings)
         if sets.get("status") in ("sent_api",) and m.get("event") in RET_YEARLY:
             await _ret_build_schedule({**c, "id": str(c["_id"])})
     # retry eligible failures (max 3 attempts, 1h apart)
@@ -14472,6 +14520,7 @@ async def ret_festival_delete(fid: str, user: dict = Depends(require_role(*RET_M
 class RetSettingsIn(BaseModel):
     automation_enabled: Optional[bool] = None
     paused: Optional[bool] = None
+    email_enabled: Optional[bool] = None
     send_start: Optional[str] = None
     send_end: Optional[str] = None
     min_gap_days: Optional[int] = None
