@@ -12,6 +12,7 @@ import { DailyAgendaPopup } from "@/components/agenda/DailyAgendaPopup";
 import { ChatBadge } from "@/components/chat/ChatBadge";
 import { LeadAlertListener } from "@/components/leads/LeadAlertListener";
 import { DutyBadge } from "@/components/leads/DutyBadge";
+import { PushToggle } from "@/components/leads/PushToggle";
 import { InstallBanner } from "@/components/layout/InstallBanner";
 import { LocationGuard } from "@/components/location/LocationGuard";
 import { VoiceMicButton } from "@/components/voice/VoiceMicButton";
@@ -166,6 +167,7 @@ export default function AdminLayout() {
               </Button>
               <DutyBadge />
               <LeadAlertListener />
+              <PushToggle />
               <ChatBadge />
               <ReminderBell user={user} />
               <div className="md:hidden">

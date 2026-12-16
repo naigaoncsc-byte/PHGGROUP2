@@ -13,3 +13,24 @@ self.addEventListener("fetch", (e) => {
     e.respondWith(caches.open(SHELL).then(async (c) => (await c.match(e.request)) || fetch(e.request).then((r) => { if (r.ok) c.put(e.request, r.clone()); return r; })));
   }
 });
+
+self.addEventListener("push", (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (_) { d = { title: "Property Hub CRM", body: e.data ? e.data.text() : "" }; }
+  const title = d.title || "New lead";
+  const opts = { body: d.body || "", icon: "/brand/icon-192.png", badge: "/brand/favicon-64.png", tag: d.tag || "lead-alert", renotify: true, requireInteraction: d.kind !== "meta_lead_repeat", vibrate: [300, 100, 300, 100, 300], data: { url: d.url || "/admin", phone: d.phone || "" },
+    actions: d.phone ? [{ action: "call", title: "Call now" }, { action: "open", title: "Open lead" }] : [{ action: "open", title: "Open lead" }] };
+  e.waitUntil(self.registration.showNotification(title, opts));
+});
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const data = e.notification.data || {};
+  const target = e.action === "call" && data.phone ? `tel:+91${data.phone}` : (data.url || "/admin");
+  e.waitUntil((async () => {
+    if (e.action === "call") { await self.clients.openWindow(target); return; }
+    const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const same = all.find((c) => c.url.includes("/admin"));
+    if (same) { await same.focus(); if ("navigate" in same) { try { await same.navigate(target); } catch (_) {} } }
+    else await self.clients.openWindow(target);
+  })());
+});

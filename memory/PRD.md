@@ -341,3 +341,8 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 
 ## 2026-12 — Receipt status badge + admin resend (DONE, self-tested: badge "Receipt sent", resend 200 for admin / 403 for sales)
 - /leads/{id}/detail adds can_resend_receipt (super_admin/admin with email); POST /leads/{id}/receipt-email re-sends the enquiry confirmation (force, no idempotency key) and logs a timeline entry. LeadDetail header shows Receipt sent / Receipt failed / No receipt sent pill (hover for time/error) + Resend / Send receipt link for admins.
+
+## 2026-12 — Web push for lead alerts (DONE; signing path verified against push provider (410 for fake endpoint), UI toggle present; real subscription cannot be tested headless/incognito)
+- VAPID keys generated and stored in backend/.env (VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT) — must also be set as production secrets on publish. pywebpush added to requirements.
+- Endpoints: GET /push/vapid-public-key, POST /push/subscribe, DELETE /push/subscribe?endpoint=, GET /push/status. db.push_subscriptions per device. `_push_alert()` fires on every lead alert + escalation to assignee, their reporting chain and all Admin/Super Admin; stale subs (404/410) auto-removed.
+- sw.js: push → notification (icon, vibrate, requireInteraction, actions Call now / Open lead), notificationclick → focus/open lead or tel:. SW now registered in dev too. Header `PushToggle` (BellRing/BellOff) asks permission, subscribes, stores; per-device.

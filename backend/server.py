@@ -12650,6 +12650,88 @@ async def _meta_lead_ingest(value: dict, platform: str = "facebook", details: Op
     return {"ok": True, "leadgen_id": leadgen_id, "lead_id": lid, "created": True, "auto_contact": bool((conn.get("lead_rules") or {}).get("auto_contact")) and (consent["consent_given"] or not (conn.get("lead_rules") or {}).get("require_consent_for_auto_contact", True))}
 
 
+# ---------- WEB PUSH (lead alerts on installed phones, even when the CRM is closed) ----------
+class PushSubIn(BaseModel):
+    endpoint: str
+    keys: dict
+    user_agent: Optional[str] = ""
+
+
+@api.get("/push/vapid-public-key")
+async def push_public_key(user: dict = Depends(get_current_user)):
+    key = os.environ.get("VAPID_PUBLIC_KEY", "")
+    return {"public_key": key, "enabled": bool(key and os.environ.get("VAPID_PRIVATE_KEY"))}
+
+
+@api.post("/push/subscribe")
+async def push_subscribe(p: PushSubIn, user: dict = Depends(get_current_user)):
+    if not p.endpoint.startswith("https://") or not p.keys.get("p256dh") or not p.keys.get("auth"):
+        raise HTTPException(400, "Invalid push subscription")
+    await db.push_subscriptions.update_one({"endpoint": p.endpoint}, {"$set": {"user_id": user["id"], "user_name": user.get("name", ""), "role": user["role"], "keys": {"p256dh": p.keys["p256dh"], "auth": p.keys["auth"]}, "user_agent": (p.user_agent or "")[:200], "updated_at": now_iso()}, "$setOnInsert": {"created_at": now_iso()}}, upsert=True)
+    return {"ok": True, "devices": await db.push_subscriptions.count_documents({"user_id": user["id"]})}
+
+
+@api.delete("/push/subscribe")
+async def push_unsubscribe(endpoint: str, user: dict = Depends(get_current_user)):
+    await db.push_subscriptions.delete_one({"endpoint": endpoint, "user_id": user["id"]})
+    return {"ok": True}
+
+
+@api.get("/push/status")
+async def push_status(endpoint: Optional[str] = None, user: dict = Depends(get_current_user)):
+    return {"this_device": bool(endpoint and await db.push_subscriptions.find_one({"endpoint": endpoint, "user_id": user["id"]})), "devices": await db.push_subscriptions.count_documents({"user_id": user["id"]})}
+
+
+def _webpush_send(sub: dict, payload: dict) -> Optional[int]:
+    from pywebpush import webpush, WebPushException
+    try:
+        webpush(subscription_info={"endpoint": sub["endpoint"], "keys": sub["keys"]}, data=json.dumps(payload), vapid_private_key=os.environ["VAPID_PRIVATE_KEY"], vapid_claims={"sub": os.environ.get("VAPID_SUBJECT", "mailto:info.propertyhubgroup@gmail.com")}, ttl=600)
+        return 201
+    except WebPushException as e:
+        return getattr(e.response, "status_code", None) or 500
+
+
+async def _push_to_users(user_ids: List[str], payload: dict) -> int:
+    ids = [u for u in set(user_ids) if u]
+    if not ids or not os.environ.get("VAPID_PRIVATE_KEY"):
+        return 0
+    subs = await db.push_subscriptions.find({"user_id": {"$in": ids}}).to_list(500)
+    sent = 0
+    for sub in subs:
+        code = await run_in_threadpool(_webpush_send, sub, payload)
+        if code in (404, 410):
+            await db.push_subscriptions.delete_one({"_id": sub["_id"]})
+        elif code == 201:
+            sent += 1
+    return sent
+
+
+async def _push_alert_recipients(alert: dict) -> List[str]:
+    """Assignee + managers up the chain; Admin/Super Admin always (same people who see the alert in the CRM)."""
+    ids = [str(u["_id"]) for u in await db.users.find({"role": {"$in": ["super_admin", "admin"]}, "active": {"$ne": False}}, {"_id": 1}).to_list(50)]
+    uid = alert.get("assigned_to") or ""
+    hops = 0
+    while uid and hops < 8:
+        ids.append(uid)
+        u = await db.users.find_one({"_id": _oid_or_none(uid)}, {"reports_to": 1}) if _oid_or_none(uid) else None
+        uid, hops = (u or {}).get("reports_to") or "", hops + 1
+    return ids
+
+
+async def _push_alert(alert: dict):
+    base = ((await db.settings.find_one({"_id": "lead_routing"}, {"app_base_url": 1})) or {}).get("app_base_url") or ""
+    kind = alert.get("kind", "")
+    title = f"Escalated lead · unanswered {alert.get('miss_minutes', '')} min" if kind == "escalation" else ("Repeat enquiry" if kind.endswith("_repeat") else f"New {alert.get('platform', 'lead')} lead")
+    body = f"{alert.get('name', '')} · {alert.get('phone', '')} · {alert.get('property_title') or alert.get('campaign_name') or ''}".strip(" ·")
+    if alert.get("assigned_to_name"):
+        body += f" · {alert['assigned_to_name']}"
+    payload = {"title": title, "body": body, "tag": f"lead-alert-{alert.get('lead_id', '')}", "url": f"{base}/admin/leads/{alert.get('lead_id', '')}" if base else "/admin", "phone": alert.get("phone", ""), "kind": kind}
+    try:
+        await _push_to_users(await _push_alert_recipients(alert), payload)
+    except Exception as e:  # noqa: BLE001
+        logging.warning("push failed: %s", e)
+
+
 OFFICES = [
     {"name": "Naigaon Office", "address": "Office No. 03, Woodland Complex Bldg, W-1 Wing, Opp. Don Bosco School, Naigaon East, Maharashtra - 401208", "phone": "+91 92094 63396", "phone_raw": "919209463396",
      "maps": "https://www.google.com/maps/search/?api=1&query=" + quote("Office No. 03, Woodland Complex, W-1 Wing, Opp. Don Bosco School, Naigaon East, Maharashtra 401208")},
@@ -12717,6 +12799,7 @@ async def _lead_alert_create(lead: dict, platform: str, meta_ad: Optional[dict] 
            "campaign_name": meta_ad.get("campaign_name", ""), "property_title": meta_ad.get("property_title", "") or lead.get("interest", ""), "assigned_to": lead.get("assigned_to") or "", "assigned_to_name": lead.get("assigned_to_name") or "",
            "assignment_type": lead.get("assignment_type", ""), "kind": f"{base}_repeat" if repeat else base, "date_ist": _ist_now().date().isoformat(), "created_at": now_iso(), "acked_by": []}
     await db.lead_alerts.insert_one(doc)
+    asyncio.create_task(_push_alert(doc))
 
 
 # ---------- LEAD ROUTING (round robin across on-duty staff) ----------
@@ -12828,6 +12911,7 @@ async def _escalate_missed_alerts() -> dict:
                "original_assignee": a.get("assigned_to") or "", "original_assignee_name": a.get("assigned_to_name") or "Unassigned", "assigned_to": (mgr or {}).get("id", ""), "assigned_to_name": (mgr or {}).get("name", "") or "Admin pool",
                "assignment_type": "escalation", "date_ist": _ist_now().date().isoformat(), "created_at": now_iso(), "acked_by": []}
         esc_res = await db.lead_alerts.insert_one(esc)
+        asyncio.create_task(_push_alert(esc))
         await db.lead_alerts.update_one({"_id": a["_id"]}, {"$set": {"escalated_at": now_iso(), "escalation": "manager" if mgr else "admins", "escalated_to": (mgr or {}).get("id", ""), "escalated_to_name": (mgr or {}).get("name", "")}})
         await _log_timeline(a["lead_id"], "transfer", f"Escalated · no response in {r['miss_minutes']} min", f"{a.get('assigned_to_name') or 'Unassigned'} did not respond → alerted {(mgr or {}).get('name') or 'Admins (no manager online)'}", sys_user)
         done += 1
