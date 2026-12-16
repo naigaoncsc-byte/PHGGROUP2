@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { COMPANY } from "@/lib/company";
 import { NavLink, Outlet, useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { LayoutDashboard, Building2, Users, UserCircle2, Briefcase, BarChart3, Scale, KeyRound, MessageSquareText, MessageSquare, MapPinned, PhoneCall, Mic, Flame, Bot, ShieldCheck, Archive, Settings, LogOut, ExternalLink, CalendarDays, Menu, ListChecks, Video, StickyNote, Flag, MapPin, CalendarCheck, ReceiptText, Globe, Home, Database, Target, Megaphone, Landmark, HeartHandshake, Timer } from "lucide-react";
@@ -10,6 +11,7 @@ import { ReminderBell } from "@/components/followups/ReminderBell";
 import { DailyAgendaPopup } from "@/components/agenda/DailyAgendaPopup";
 import { ChatBadge } from "@/components/chat/ChatBadge";
 import { LeadAlertListener } from "@/components/leads/LeadAlertListener";
+import { DutyBadge } from "@/components/leads/DutyBadge";
 import { LocationGuard } from "@/components/location/LocationGuard";
 import { VoiceMicButton } from "@/components/voice/VoiceMicButton";
 import { DeleteConfirmHost } from "@/components/perms/DeleteConfirmHost";
@@ -84,7 +86,7 @@ export default function AdminLayout() {
     <>
       <div className="px-6 py-6 border-b border-white/10">
         <div className="flex items-center gap-2.5">
-          <div className="grid place-items-center h-11 w-14 rounded-md bg-white overflow-hidden p-0.5"><img src="/brand/logo.png" alt="Property Hub Group" className="h-full w-full object-contain" data-testid="admin-brand-logo" /></div>
+          <div className="grid place-items-center h-11 w-28 rounded-md bg-white overflow-hidden px-1"><img src={COMPANY.logoUrl} alt="Property Hub Group" className="h-full w-full object-contain" data-testid="admin-brand-logo" /></div>
           <div>
             <div className="font-display text-lg leading-none">Property Hub</div>
             <div className="text-[10px] uppercase tracking-[0.28em] text-gold-light">Command Center</div>
@@ -161,6 +163,7 @@ export default function AdminLayout() {
                 <CalendarCheck size={18} />
                 {agendaCount > 0 && <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-brand text-white text-[9px] font-bold grid place-items-center" data-testid="agenda-badge">{agendaCount}</span>}
               </Button>
+              <DutyBadge />
               <LeadAlertListener />
               <ChatBadge />
               <ReminderBell user={user} />

@@ -4,7 +4,7 @@ import { api } from "@/lib/api";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Timer, PhoneCall, AlertTriangle, CheckCircle2, Hourglass } from "lucide-react";
+import { Timer, PhoneCall, AlertTriangle, CheckCircle2, Hourglass, FileSpreadsheet } from "lucide-react";
 import { TransferReport } from "@/components/leads/TransferReport";
 
 const fmt = (s) => (s == null ? "—" : s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`);
@@ -17,6 +17,15 @@ export default function LeadResponse() {
   const [f, setF] = useState({ date_from: iso(new Date(Date.now() - 6 * 86400000)), date_to: iso(new Date()), staff: "" });
   const load = () => api.get("/lead-response-report", { params: Object.fromEntries(Object.entries(f).filter(([, v]) => v)) }).then((r) => setD(r.data)).catch((e) => { setErr(e.response?.status === 403 ? "This report is available to managers and admins only." : "Could not load report"); toast.error(e.response?.data?.detail || "Could not load report"); });
   useEffect(() => { load(); }, [f]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [exporting, setExporting] = useState(false);
+  const exportXlsx = async () => {
+    setExporting(true);
+    try {
+      const res = await api.get("/lead-response-report/export", { params: Object.fromEntries(Object.entries(f).filter(([, v]) => v)), responseType: "blob" });
+      const url = URL.createObjectURL(res.data); const a = document.createElement("a"); a.href = url; a.download = `lead-response-report_${f.date_from}_to_${f.date_to}.xlsx`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+      toast.success("Excel report downloaded");
+    } catch (e) { toast.error("Could not export report"); } finally { setExporting(false); }
+  };
   const preset = (days) => setF({ ...f, date_from: iso(new Date(Date.now() - (days - 1) * 86400000)), date_to: iso(new Date()) });
   if (err) return <div className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground" data-testid="lead-response-forbidden">{err}</div>;
   if (!d) return <div className="text-sm text-muted-foreground">Loading…</div>;
@@ -29,6 +38,7 @@ export default function LeadResponse() {
         {[["Today", 1], ["7 days", 7], ["30 days", 30]].map(([l, n]) => <Button key={l} size="sm" variant="outline" onClick={() => preset(n)} data-testid={`lr-preset-${n}`}>{l}</Button>)}
         <Input type="date" className="w-36" value={f.date_from} onChange={(e) => setF({ ...f, date_from: e.target.value })} data-testid="lr-from" /><Input type="date" className="w-36" value={f.date_to} onChange={(e) => setF({ ...f, date_to: e.target.value })} data-testid="lr-to" />
         <select className="h-9 rounded-md border border-border bg-background px-2 text-sm" value={f.staff} onChange={(e) => setF({ ...f, staff: e.target.value })} data-testid="lr-staff"><option value="">All staff</option>{d.by_staff.filter((s) => s.assigned_to).map((s) => <option key={s.assigned_to} value={s.assigned_to}>{s.assigned_to_name}</option>)}</select>
+        <Button size="sm" className="bg-brand text-white ml-auto" onClick={exportXlsx} disabled={exporting} data-testid="lr-export"><FileSpreadsheet size={13} className="mr-1" />{exporting ? "Preparing…" : "Export Excel"}</Button>
       </div>
       <div className="grid gap-3 grid-cols-2 md:grid-cols-3 xl:grid-cols-6">{cards.map(([l, v, I, c]) => <div key={l} className="rounded-xl border border-border bg-card p-3" data-testid={`lr-card-${l.toLowerCase().replace(/\s+/g, "-")}`}><div className="text-[10px] uppercase tracking-[0.18em] text-muted-foreground flex items-center gap-1"><I size={11} />{l}</div><div className={`font-display text-2xl ${c}`}>{v}</div></div>)}</div>
       <div className="grid gap-4 lg:grid-cols-2">

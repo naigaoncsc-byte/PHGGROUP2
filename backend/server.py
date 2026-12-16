@@ -3421,6 +3421,23 @@ async def calendar_followups(
 
 # ---------- Legal (Sale / Rent / Leave & License Agreements) ----------
 BRAND_LOGO_PATH = str(ROOT_DIR / "brand_logo.png")
+BRAND_LOGO_URL = "https://customer-assets-jai6qajn.emergentagent.net/job_hub-real-estate/artifacts/dd0a086414cf7708_Property_Hub_Group_Logo%20%281%29.png"
+_brand_logo_cache: dict = {}
+
+
+def _brand_logo_bytes() -> Optional[bytes]:
+    """Official Property Hub Group logo for PDFs (fetched once, cached; falls back to the bundled file)."""
+    if "b" not in _brand_logo_cache:
+        data = None
+        try:
+            r = httpx.get(BRAND_LOGO_URL, timeout=8, follow_redirects=True)
+            data = r.content if r.status_code == 200 and r.content[:4] == b"\x89PNG" else None
+        except Exception:  # noqa: BLE001
+            data = None
+        if not data and os.path.exists(BRAND_LOGO_PATH):
+            data = open(BRAND_LOGO_PATH, "rb").read()
+        _brand_logo_cache["b"] = data
+    return _brand_logo_cache["b"]
 COMPANY_INFO = {
     "name": "Property Hub Group",
     "phone": "+91 92094 63396",
@@ -3892,10 +3909,11 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
         return t
 
     # ---------- HEADER ----------
-    logo_cell = _RLImg(BRAND_LOGO_PATH, width=22*mm, height=22*mm, kind="proportional") if os.path.exists(BRAND_LOGO_PATH) else Paragraph("", small)
-    head_inner = Table([[Paragraph(f"<font color='#FFFFFF'>SHREE</font> <font color='#F4C542'>SAMARTH</font> <font color='#FFFFFF'>CONSULTANCY</font>", company_style)], [Paragraph("MahaRERA Registration No. A031242502842", sub_title)], [Paragraph("LEGAL QUOTATION  ·  PARTY DETAILS", title_style)]], colWidths=[152*mm])
+    _lb = _brand_logo_bytes()
+    logo_cell = _RLImg(io.BytesIO(_lb), width=42*mm, height=17*mm, kind="proportional") if _lb else Paragraph("", small)
+    head_inner = Table([[Paragraph(f"<font color='#FFFFFF'>SHREE</font> <font color='#F4C542'>SAMARTH</font> <font color='#FFFFFF'>CONSULTANCY</font>", company_style)], [Paragraph("MahaRERA Registration No. A031242502842", sub_title)], [Paragraph("LEGAL QUOTATION  ·  PARTY DETAILS", title_style)]], colWidths=[134*mm])
     head_inner.setStyle(TableStyle([("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1)]))
-    header_tbl = Table([[logo_cell, head_inner]], colWidths=[30*mm, 152*mm])
+    header_tbl = Table([[logo_cell, head_inner]], colWidths=[48*mm, 134*mm])
     header_tbl.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), NAVY), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 8), ("LINEABOVE", (0, 0), (-1, 0), 3, GOLD), ("LINEBELOW", (0, -1), (-1, -1), 3, GOLD)]))
 
     def _branch_cell(lbl, mobile, email):
@@ -7024,7 +7042,7 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
     if contact:
         hdr_rows.append([Paragraph(contact, co_small)])
     hdr_rows.append([Paragraph("SALE BILL  ·  TAX INVOICE", title_style)])
-    hdr_text = Table(hdr_rows, colWidths=[152*mm])
+    hdr_text = Table(hdr_rows, colWidths=[134*mm])
     hdr_text.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1), ("TOPPADDING", (0, -1), (-1, -1), 4)]))
     logo_cell = Paragraph("", co_small)
     _logo_bytes = _bill_image_bytes_sync(company.get("logo_url") or "")
@@ -7033,9 +7051,9 @@ def _generate_bill_pdf(bill: dict, company: dict) -> bytes:
             logo_cell = _RLImage(io.BytesIO(_logo_bytes), width=24*mm, height=24*mm, kind="proportional")
         except Exception:  # noqa: BLE001
             _logo_bytes = None
-    if not _logo_bytes and os.path.exists(BRAND_LOGO_PATH):
-        logo_cell = _RLImage(BRAND_LOGO_PATH, width=24*mm, height=24*mm, kind="proportional")
-    hdr = Table([[logo_cell, hdr_text]], colWidths=[30*mm, 152*mm])
+    if not _logo_bytes and _brand_logo_bytes():
+        logo_cell = _RLImage(io.BytesIO(_brand_logo_bytes()), width=42*mm, height=17*mm, kind="proportional")
+    hdr = Table([[logo_cell, hdr_text]], colWidths=[48*mm, 134*mm])
     hdr.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), NAVY), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 8), ("LINEABOVE", (0, 0), (-1, 0), 3, GOLD), ("LINEBELOW", (0, -1), (-1, -1), 3, GOLD)]))
 
     # ---------- META ----------
@@ -12833,6 +12851,73 @@ async def lead_transfer_report(date_from: Optional[str] = None, date_to: Optiona
     return {"range": {"from": d_from, "to": d_to}, "totals": totals, "by_staff": by_staff, "by_day": sorted(by_day.values(), key=lambda g: g["date_ist"]), "items": items[:300]}
 
 
+@api.get("/lead-alerts/duty-status")
+async def lead_duty_status(user: dict = Depends(get_current_user)):
+    """Am I in the lead rotation right now? (header badge)"""
+    r = await _lead_routing()
+    in_pool_role = user["role"] in r["pool_roles"]
+    checked_in = user["id"] in await _checked_in_today() if r.get("require_attendance") else True
+    on_duty = in_pool_role and r["round_robin_enabled"] and checked_in
+    reason = "Round robin is switched off" if not r["round_robin_enabled"] else ("Your role is not in the rotation pool" if not in_pool_role else ("Not checked in on Attendance today" if not checked_in else "Logged in · in the lead rotation"))
+    return {"on_duty": on_duty, "in_pool_role": in_pool_role, "checked_in": checked_in, "round_robin_enabled": r["round_robin_enabled"], "require_attendance": bool(r.get("require_attendance")), "reason": reason}
+
+
+def _xlsx_response(sheets: List[tuple], filename: str) -> Response:
+    """sheets = [(title, headers, rows)] → styled .xlsx download."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    wb = Workbook()
+    wb.remove(wb.active)
+    for title, headers, rows in sheets:
+        ws = wb.create_sheet(title[:31])
+        ws.append(headers)
+        for c in ws[1]:
+            c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="062750"); c.alignment = Alignment(vertical="center")
+        for r_ in rows:
+            ws.append(["" if v is None else v for v in r_])
+        for i, h in enumerate(headers, start=1):
+            ws.column_dimensions[get_column_letter(i)].width = max(12, min(48, max([len(str(h))] + [len(str(r_[i - 1])) for r_ in rows if i - 1 < len(r_)]) + 2))
+        ws.freeze_panes = "A2"
+    buf = io.BytesIO(); wb.save(buf)
+    return Response(content=buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _fmt_secs(s_):
+    if s_ is None:
+        return ""
+    return f"{s_ // 60}m {s_ % 60}s" if s_ >= 60 else f"{s_}s"
+
+
+@api.get("/lead-response-report/export")
+async def lead_response_report_export(date_from: Optional[str] = None, date_to: Optional[str] = None, staff: Optional[str] = None, user: dict = Depends(require_role(*REPORT_ROLES))):
+    rep_ = await lead_response_report(date_from, date_to, staff, user)
+    tr = await lead_transfer_report(date_from, date_to, staff, user)
+    T, R = rep_["totals"], rep_["range"]
+    summary = [("Range", f"{R['from']} to {R['to']} (IST)"), ("Miss window (minutes)", rep_["miss_minutes"]), ("Leads alerted", T["leads"]), ("Answered in time", T["answered"]), ("Late", T["late"]), ("Missed", T["missed"]), ("Pending", T["pending"]), ("Average response", _fmt_secs(T["avg_seconds"])),
+               ("Escalations", tr["totals"]["escalations"]), ("Escalation transfers", tr["totals"]["escalation_transfers"]), ("Auto-transfers (timer)", tr["totals"]["auto_transfers"]), ("Generated by", user.get("name", "")), ("Generated at (IST)", _ist_now().strftime("%d %b %Y %H:%M"))]
+    by_staff = [(s_["assigned_to_name"], s_["leads"], s_["answered"], s_["late"], s_["missed"], s_["pending"], _fmt_secs(s_["avg_seconds"]), f"{s_['answer_rate']}%") for s_ in rep_["by_staff"]]
+    by_day = [(d_["date_ist"], d_["leads"], d_["answered"], d_["late"], d_["missed"], d_["pending"], _fmt_secs(d_["avg_seconds"])) for d_ in rep_["by_day"]]
+    leads = [(x["date_ist"], _to_ist_str(x["created_at"]), x["name"], x["phone"], x["platform"], x["assigned_to_name"], x["assignment_type"], x["responded_by"], _fmt_secs(x["response_seconds"]), x["status"]) for x in rep_["leads"]]
+    tr_staff = [(s_["staff_name"], s_["escalations"], s_["escalation_transfers"], s_["auto_transfers"], s_["received"]) for s_ in tr["by_staff"]]
+    tr_items = [(x["date_ist"], _to_ist_str(x["at"]), x["lead_name"], "Auto-transfer" if x["type"] == "auto_transfer" else "Escalation transfer", x["from_name"], x["to_name"] or "Admin pool", x["reason"]) for x in tr["items"]]
+    return _xlsx_response([
+        ("Summary", ["Metric", "Value"], summary),
+        ("Response by staff", ["Staff", "Leads", "Answered", "Late", "Missed", "Pending", "Avg response", "Answer rate"], by_staff),
+        ("Response by day", ["Date", "Leads", "Answered", "Late", "Missed", "Pending", "Avg response"], by_day),
+        ("Lead by lead", ["Date", "Received (IST)", "Lead", "Phone", "Source", "Assigned to", "Assignment", "Responded by", "Response time", "Status"], leads),
+        ("Transfers by staff", ["Staff", "Escalations", "Lost (escalation)", "Lost (timer)", "Received"], tr_staff),
+        ("Transfer log", ["Date", "When (IST)", "Lead", "Type", "From", "To", "Reason"], tr_items),
+    ], f"lead-response-report_{R['from']}_to_{R['to']}.xlsx")
+
+
+def _to_ist_str(iso_: str) -> str:
+    try:
+        return datetime.fromisoformat(iso_.replace("Z", "+00:00")).astimezone(IST).strftime("%d %b %Y %H:%M")
+    except (ValueError, AttributeError):
+        return iso_ or ""
+
+
 @api.get("/settings/lead-routing")
 async def lead_routing_get(user: dict = Depends(require_role("super_admin", "admin"))):
     r = await _lead_routing()
@@ -13443,7 +13528,7 @@ async def _generate_bill_docx(bill: dict, company: dict) -> bytes:
     style = doc.styles["Normal"]; style.font.name = "Calibri"; style.font.size = Pt(9.5)
 
     hdr = doc.add_table(rows=1, cols=2); hdr.alignment = WD_TABLE_ALIGNMENT.CENTER
-    logo = await _bill_image_bytes(company.get("logo_url") or "") or (open(BRAND_LOGO_PATH, "rb").read() if os.path.exists(BRAND_LOGO_PATH) else None)
+    logo = await _bill_image_bytes(company.get("logo_url") or "") or await run_in_threadpool(_brand_logo_bytes)
     if logo:
         try:
             hdr.cell(0, 0).paragraphs[0].add_run().add_picture(io.BytesIO(logo), width=Mm(30))

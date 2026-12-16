@@ -1,6 +1,7 @@
 // Central place to edit company contact details / branding
 export const COMPANY = {
   name: "Property Hub Group",
+  logoUrl: "https://customer-assets-jai6qajn.emergentagent.net/job_hub-real-estate/artifacts/dd0a086414cf7708_Property_Hub_Group_Logo%20%281%29.png",
   tagline: "Estate · Advisory · Investment",
   phone: "+91 92094 63396",
   phoneRaw: "919209463396", // for tel: & wa.me

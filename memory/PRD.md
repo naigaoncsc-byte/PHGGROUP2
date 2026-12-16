@@ -316,3 +316,8 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 
 ## 2026-12 — Transfer Report (DONE, self-tested: endpoint totals/by_staff/by_day/items, 403 for sales; UI section renders under Lead Response)
 - GET /lead-transfer-report?date_from&date_to&staff (REPORT_ROLES; managers scoped to subtree from/to): reads lead_transfer_log (types auto_transfer, escalation_transfer) + escalation alerts → totals, by_staff {escalations, auto_transfers (lost by timer), escalation_transfers (lost by misses), received}, by_day, items[≤300]. Rendered by `components/leads/TransferReport.jsx` below the response report on /admin/lead-response, sharing the same date/staff filters.
+
+## 2026-12 — New logo · Duty badge · Excel report export (DONE, self-tested)
+- Logo: public asset URL in `lib/company.js` COMPANY.logoUrl (used by Login, PublicLayout header/footer, AdminLayout sidebar; containers widened for the 2.5:1 mark); backend BRAND_LOGO_URL + `_brand_logo_bytes()` (httpx fetch, cached, falls back to backend/brand_logo.png) used in quotation PDF, invoice PDF and DOCX; header logo columns widened to 48mm. Favicon (/brand/icon.png) unchanged.
+- GET /lead-alerts/duty-status → header `DutyBadge` (On duty / Off duty, pool-role users only; tooltip reason; polls 60s).
+- GET /lead-response-report/export (REPORT_ROLES) → .xlsx with sheets Summary, Response by staff, Response by day, Lead by lead, Transfers by staff, Transfer log (navy header row); "Export Excel" button on /admin/lead-response (`lr-export`).

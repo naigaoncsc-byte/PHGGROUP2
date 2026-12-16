@@ -40,7 +40,7 @@ export default function PublicLayout() {
       >
         <div className="max-w-7xl mx-auto px-5 lg:px-10 h-16 flex items-center justify-between">
           <Link to="/" className="flex items-center gap-2.5 group" data-testid="brand-link">
-            <div className="grid place-items-center h-11 w-14 rounded-md bg-white overflow-hidden"><img src="/brand/logo.png" alt="Property Hub Group" className="h-full w-full object-contain" data-testid="brand-logo" /></div>
+            <div className="grid place-items-center h-11 w-28 rounded-md bg-white overflow-hidden px-1"><img src={COMPANY.logoUrl} alt="Property Hub Group" className="h-full w-full object-contain" data-testid="brand-logo" /></div>
             <div className="leading-none">
               <div className={`font-display text-lg ${solid ? "text-foreground" : "text-white"} tracking-tight`}>Property Hub</div>
               <div className={`text-[10px] uppercase tracking-[0.28em] ${solid ? "text-brand" : "text-gold-light"}`}>Group</div>
@@ -105,7 +105,7 @@ export default function PublicLayout() {
         <div className="max-w-7xl mx-auto px-5 lg:px-10 py-16 grid md:grid-cols-4 gap-10">
           <div className="md:col-span-2">
             <div className="flex items-center gap-2.5">
-              <div className="grid place-items-center h-14 w-20 rounded-md bg-white overflow-hidden p-1"><img src="/brand/logo.png" alt="Property Hub Group" className="h-full w-full object-contain" /></div>
+              <div className="grid place-items-center h-14 w-36 rounded-md bg-white overflow-hidden p-1"><img src={COMPANY.logoUrl} alt="Property Hub Group" className="h-full w-full object-contain" /></div>
               <div>
                 <div className="font-display text-2xl">Property Hub Group</div>
                 <div className="text-[10px] uppercase tracking-[0.32em] text-gold-light">Estate • Advisory • Investment</div>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { COMPANY } from "@/lib/company";
 import { useNavigate, Link } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
@@ -53,7 +54,7 @@ export default function AdminLogin() {
         <img src="https://images.unsplash.com/photo-1624204386084-dd8c05e32226?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwxfHxsdXh1cnklMjBoaWdocmlzZSUyMGFwYXJ0bWVudCUyMGJ1aWxkaW5nJTIwZXh0ZXJpb3J8ZW58MHx8fHwxNzgxODU2NzQ4fDA&ixlib=rb-4.1.0&q=85" alt="" className="absolute inset-0 w-full h-full object-cover opacity-25" />
         <div className="relative z-10 h-full flex flex-col justify-between p-12 text-white">
           <Link to="/" className="flex items-center gap-2.5">
-            <div className="grid place-items-center h-14 w-20 rounded-md bg-white overflow-hidden p-1"><img src="/brand/logo.png" alt="Property Hub Group" className="h-full w-full object-contain" data-testid="login-brand-logo" /></div>
+            <div className="grid place-items-center h-14 w-36 rounded-md bg-white overflow-hidden p-1"><img src={COMPANY.logoUrl} alt="Property Hub Group" className="h-full w-full object-contain" data-testid="login-brand-logo" /></div>
             <div><div className="font-display text-2xl leading-none">Property Hub</div><div className="text-[10px] uppercase tracking-[0.28em] text-gold-light">Group</div></div>
           </Link>
           <div>
