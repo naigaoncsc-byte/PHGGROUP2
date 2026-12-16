@@ -12789,6 +12789,50 @@ async def lead_escalation_run_now(user: dict = Depends(require_role("super_admin
     return await _escalate_missed_alerts()
 
 
+REPORT_ROLES = ("super_admin", "admin", "senior_manager", "manager", "team_leader")
+
+
+@api.get("/lead-transfer-report")
+async def lead_transfer_report(date_from: Optional[str] = None, date_to: Optional[str] = None, staff: Optional[str] = None, user: dict = Depends(require_role(*REPORT_ROLES))):
+    """Daily list of auto-transfers (timer) and escalation transfers (missed alerts), grouped per staff member who lost the lead."""
+    today = _ist_now().date()
+    d_from, d_to = date_from or (today - timedelta(days=6)).isoformat(), date_to or today.isoformat()
+    q: dict = {"date_ist": {"$gte": d_from, "$lte": d_to}, "type": {"$in": ["auto_transfer", "escalation_transfer"]}}
+    if user["role"] not in LEAD_ADMIN_ROLES:
+        ids = list(set(await _subtree_ids(user["id"])) | {user["id"]})
+        q["$or"] = [{"from": {"$in": ids}}, {"to": {"$in": ids}}]
+    if staff:
+        q["from"] = staff
+    docs = await db.lead_transfer_log.find(q).sort("at", -1).limit(5000).to_list(5000)
+    esc_q = {"kind": "escalation", "date_ist": {"$gte": d_from, "$lte": d_to}}
+    if user["role"] not in LEAD_ADMIN_ROLES:
+        esc_q["original_assignee"] = {"$in": list(set(await _subtree_ids(user["id"])) | {user["id"]})}
+    if staff:
+        esc_q["original_assignee"] = staff
+    escs = await db.lead_alerts.find(esc_q, {"original_assignee": 1, "original_assignee_name": 1, "date_ist": 1, "transferred": 1}).to_list(20000)
+    staff_map: dict = {}
+    for e in escs:
+        g = staff_map.setdefault(e.get("original_assignee") or "", {"staff_id": e.get("original_assignee") or "", "staff_name": e.get("original_assignee_name") or "Unassigned", "escalations": 0, "auto_transfers": 0, "escalation_transfers": 0, "received": 0})
+        g["escalations"] += 1
+    for d in docs:
+        g = staff_map.setdefault(d.get("from") or "", {"staff_id": d.get("from") or "", "staff_name": d.get("from_name") or "Unassigned", "escalations": 0, "auto_transfers": 0, "escalation_transfers": 0, "received": 0})
+        g["auto_transfers" if d["type"] == "auto_transfer" else "escalation_transfers"] += 1
+        if d.get("to"):
+            r_ = staff_map.setdefault(d["to"], {"staff_id": d["to"], "staff_name": d.get("to_name") or "", "escalations": 0, "auto_transfers": 0, "escalation_transfers": 0, "received": 0})
+            r_["received"] += 1
+    by_staff = sorted(staff_map.values(), key=lambda g: (-(g["auto_transfers"] + g["escalation_transfers"]), -g["escalations"], g["staff_name"]))
+    by_day: dict = {}
+    for d in docs:
+        g = by_day.setdefault(d["date_ist"], {"date_ist": d["date_ist"], "auto_transfers": 0, "escalation_transfers": 0})
+        g["auto_transfers" if d["type"] == "auto_transfer" else "escalation_transfers"] += 1
+    for e in escs:
+        by_day.setdefault(e["date_ist"], {"date_ist": e["date_ist"], "auto_transfers": 0, "escalation_transfers": 0}).setdefault("escalations", 0)
+        by_day[e["date_ist"]]["escalations"] = by_day[e["date_ist"]].get("escalations", 0) + 1
+    items = [{"id": str(d["_id"]), "lead_id": d.get("lead_id"), "lead_name": d.get("lead_name"), "type": d["type"], "from_name": d.get("from_name") or "Unassigned", "from": d.get("from") or "", "to_name": d.get("to_name") or "", "reason": d.get("reason", ""), "at": d.get("at"), "date_ist": d.get("date_ist"), "minutes": d.get("minutes")} for d in docs]
+    totals = {"auto_transfers": sum(1 for d in docs if d["type"] == "auto_transfer"), "escalation_transfers": sum(1 for d in docs if d["type"] == "escalation_transfer"), "escalations": len(escs)}
+    return {"range": {"from": d_from, "to": d_to}, "totals": totals, "by_staff": by_staff, "by_day": sorted(by_day.values(), key=lambda g: g["date_ist"]), "items": items[:300]}
+
+
 @api.get("/settings/lead-routing")
 async def lead_routing_get(user: dict = Depends(require_role("super_admin", "admin"))):
     r = await _lead_routing()
@@ -12810,9 +12854,6 @@ async def lead_routing_put(p: LeadRoutingIn, user: dict = Depends(require_role("
         raise HTTPException(400, "Fallback assignee not found")
     await db.settings.update_one({"_id": "lead_routing"}, {"$set": {**upd, "updated_at": now_iso(), "updated_by": user.get("name", "")}}, upsert=True)
     return await lead_routing_get(user)
-
-
-REPORT_ROLES = ("super_admin", "admin", "senior_manager", "manager", "team_leader")
 
 
 @api.get("/lead-response-report")
