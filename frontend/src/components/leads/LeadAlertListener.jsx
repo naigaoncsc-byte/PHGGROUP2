@@ -52,7 +52,7 @@ export function LeadAlertListener() {
               <div className={`text-[10px] uppercase tracking-[0.2em] ${a.kind === "escalation" ? "text-red-700" : "text-brand"}`} data-testid="lead-alert-kind">{a.kind === "escalation" ? `Escalated · unanswered ${a.miss_minutes} min` : a.kind.endsWith("_repeat") ? "Repeat enquiry" : "New lead"} · {a.platform}</div>
               <div className="font-display text-lg leading-tight truncate" data-testid="lead-alert-name">{a.name}</div>
               <div className="text-xs text-muted-foreground truncate">{a.phone || "no phone"} · {a.property_title || a.campaign_name || (a.platform === "website" ? "Website enquiry" : "Meta ad")}</div>
-              <div className="text-[11px] mt-0.5" data-testid="lead-alert-assignee">{a.kind === "escalation" ? <span className="text-red-700 font-medium">{a.original_assignee_name} did not respond → you</span> : a.assigned_to_name ? <span className="text-brand font-medium">Assigned: {a.assigned_to_name}</span> : <span className="text-red-700 font-medium">Unassigned · Admin pool</span>}</div>
+              <div className="text-[11px] mt-0.5" data-testid="lead-alert-assignee">{a.kind === "escalation" ? <span className="text-red-700 font-medium">{a.original_assignee_name} did not respond → {a.transferred ? "lead moved to you" : "you"}</span> : a.assigned_to_name ? <span className="text-brand font-medium">Assigned: {a.assigned_to_name}</span> : <span className="text-red-700 font-medium">Unassigned · Admin pool</span>}</div>
             </div>
             <button type="button" onClick={() => { ack(a, "ack"); toast.dismiss(id); }} className="text-muted-foreground hover:text-foreground" data-testid="lead-alert-dismiss"><X size={14} /></button>
           </div>

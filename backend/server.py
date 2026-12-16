@@ -12637,7 +12637,8 @@ async def _lead_alert_create(lead: dict, platform: str, meta_ad: Optional[dict] 
 
 
 # ---------- LEAD ROUTING (round robin across on-duty staff) ----------
-LEAD_ROUTING_DEFAULTS = {"round_robin_enabled": True, "pool_roles": ["sales_executive", "telecaller", "team_leader"], "fallback_assignee_id": "", "miss_minutes": 30, "escalation_enabled": True, "sources": ["meta", "website"], "rr_last": {}}
+LEAD_ROUTING_DEFAULTS = {"round_robin_enabled": True, "pool_roles": ["sales_executive", "telecaller", "team_leader"], "fallback_assignee_id": "", "miss_minutes": 30, "escalation_enabled": True, "require_attendance": False, "escalation_transfer_enabled": False, "escalation_transfer_after": 2, "sources": ["meta", "website"], "rr_last": {}}
+ATTENDANCE_PRESENT = ("present", "late", "half_day", "wfh", "work_from_home", "field")
 ROUTING_POOL_ROLES = ("sales_executive", "telecaller", "team_leader", "reception")
 
 
@@ -12647,6 +12648,9 @@ class LeadRoutingIn(BaseModel):
     fallback_assignee_id: Optional[str] = None
     miss_minutes: Optional[Literal[5, 10, 15, 30, 60]] = None
     escalation_enabled: Optional[bool] = None
+    require_attendance: Optional[bool] = None
+    escalation_transfer_enabled: Optional[bool] = None
+    escalation_transfer_after: Optional[Literal[1, 2, 3]] = None
     sources: Optional[List[Literal["meta", "website"]]] = None
 
 
@@ -12654,11 +12658,20 @@ async def _lead_routing() -> dict:
     return {**LEAD_ROUTING_DEFAULTS, **((await db.settings.find_one({"_id": "lead_routing"})) or {})}
 
 
-async def _on_duty_pool(roles: List[str]) -> List[dict]:
-    """Staff with an ACTIVE login session right now (single-device rule keeps this accurate), active accounts only."""
+async def _checked_in_today() -> set:
+    today = _ist_now().date().isoformat()
+    return {a["staff_id"] async for a in db.attendance.find({"date": today, "status": {"$in": list(ATTENDANCE_PRESENT)}}, {"staff_id": 1})}
+
+
+async def _on_duty_pool(roles: List[str], require_attendance: Optional[bool] = None) -> List[dict]:
+    """Staff with an ACTIVE login session right now (single-device rule keeps this accurate), active accounts only; optionally also checked in on Attendance today."""
     recent = (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat()
     sess = await db.auth_sessions.find({"active": True, "role": {"$in": roles}, "$or": [{"last_seen": {"$gte": recent}}, {"login_at": {"$gte": recent}}]}).to_list(2000)
     ids = {s_["user_id"] for s_ in sess}
+    if require_attendance is None:
+        require_attendance = bool((await _lead_routing()).get("require_attendance"))
+    if require_attendance and ids:
+        ids &= await _checked_in_today()
     if not ids:
         return []
     users = await db.users.find({"_id": {"$in": [ObjectId(i) for i in ids if _oid_or_none(i)]}, "active": {"$ne": False}, "role": {"$in": roles}}, {"name": 1, "role": 1}).to_list(2000)
@@ -12670,7 +12683,7 @@ async def _round_robin_assign(source: str) -> Optional[dict]:
     r = await _lead_routing()
     if not r["round_robin_enabled"] or source not in r["sources"]:
         return None
-    pool = await _on_duty_pool(r["pool_roles"])
+    pool = await _on_duty_pool(r["pool_roles"], bool(r.get("require_attendance")))
     if pool:
         last = r.get("rr_last") or {}
         pick = sorted(pool, key=lambda u: (last.get(u["id"], ""), u["name"]))[0]
@@ -12729,12 +12742,31 @@ async def _escalate_missed_alerts() -> dict:
         esc = {**{k: a.get(k, "") for k in ("lead_id", "lead_code", "name", "phone", "source", "platform", "campaign_name", "property_title")}, "kind": "escalation", "parent_alert_id": str(a["_id"]), "miss_minutes": r["miss_minutes"],
                "original_assignee": a.get("assigned_to") or "", "original_assignee_name": a.get("assigned_to_name") or "Unassigned", "assigned_to": (mgr or {}).get("id", ""), "assigned_to_name": (mgr or {}).get("name", "") or "Admin pool",
                "assignment_type": "escalation", "date_ist": _ist_now().date().isoformat(), "created_at": now_iso(), "acked_by": []}
-        await db.lead_alerts.insert_one(esc)
+        esc_res = await db.lead_alerts.insert_one(esc)
         await db.lead_alerts.update_one({"_id": a["_id"]}, {"$set": {"escalated_at": now_iso(), "escalation": "manager" if mgr else "admins", "escalated_to": (mgr or {}).get("id", ""), "escalated_to_name": (mgr or {}).get("name", "")}})
         await _log_timeline(a["lead_id"], "transfer", f"Escalated · no response in {r['miss_minutes']} min", f"{a.get('assigned_to_name') or 'Unassigned'} did not respond → alerted {(mgr or {}).get('name') or 'Admins (no manager online)'}", sys_user)
         done += 1
+        if mgr and a.get("assigned_to") and r.get("escalation_transfer_enabled"):
+            misses = await db.lead_alerts.count_documents({"kind": "escalation", "date_ist": esc["date_ist"], "original_assignee": a["assigned_to"]})
+            if misses >= int(r.get("escalation_transfer_after") or 2):
+                await _escalation_transfer(a, mgr, misses, r, str(esc_res.inserted_id))
     await db.settings.update_one({"_id": "lead_routing"}, {"$set": {"last_escalation_sweep_at": now_iso()}}, upsert=True)
     return {"enabled": True, "escalated": done}
+
+
+async def _escalation_transfer(alert: dict, mgr: dict, misses: int, r: dict, esc_alert_id: str):
+    """Missed N times today → move the lead itself to the online manager (only if still owned by the original assignee)."""
+    lead = await db.leads.find_one({"_id": _oid_or_none(alert["lead_id"]), "assigned_to": alert["assigned_to"], "deleted_at": {"$exists": False}}) if _oid_or_none(alert["lead_id"]) else None
+    if not lead:
+        return
+    reason = f"Missed {misses} lead alerts today (no response within {r['miss_minutes']} min) → moved to online manager"
+    entry = {"type": "escalation_transfer", "from": lead.get("assigned_to"), "from_name": lead.get("assigned_to_name") or alert.get("assigned_to_name", ""), "to": mgr["id"], "to_name": mgr["name"], "reason": reason, "at": now_iso(), "by": None, "by_name": "System (escalation)"}
+    await db.leads.update_one({"_id": lead["_id"]}, {"$set": {"assigned_to": mgr["id"], "assigned_to_name": mgr["name"], "assigned_by": None, "assignment_type": "escalation_transfer", "assigned_at": now_iso(), "updated_at": now_iso()}, "$push": {"reassignment_history": entry}})
+    await _log_timeline(str(lead["_id"]), "assigned", f"Escalation transfer: {entry['from_name']} → {mgr['name']}", reason)
+    await db.lead_transfer_log.insert_one({**entry, "lead_id": str(lead["_id"]), "lead_name": lead.get("name", ""), "minutes": r["miss_minutes"], "date_ist": _ist_now().date().isoformat()})
+    await db.lead_alerts.update_one({"_id": ObjectId(esc_alert_id)}, {"$set": {"transferred": True, "transfer_reason": reason}})
+    await db.lead_alerts.update_one({"_id": alert["_id"]}, {"$set": {"transferred_to": mgr["id"]}})
+
 
 
 @api.post("/cron/lead-escalation")
@@ -12760,7 +12792,8 @@ async def lead_escalation_run_now(user: dict = Depends(require_role("super_admin
 @api.get("/settings/lead-routing")
 async def lead_routing_get(user: dict = Depends(require_role("super_admin", "admin"))):
     r = await _lead_routing()
-    r["on_duty"] = await _on_duty_pool(r["pool_roles"])
+    r["on_duty"] = await _on_duty_pool(r["pool_roles"], bool(r.get("require_attendance")))
+    r["logged_in_not_checked_in"] = [u for u in await _on_duty_pool(r["pool_roles"], False) if u["id"] not in {x["id"] for x in r["on_duty"]}] if r.get("require_attendance") else []
     fb = await db.users.find_one({"_id": _oid_or_none(r.get("fallback_assignee_id") or "")}) if r.get("fallback_assignee_id") else None
     r["fallback_assignee_name"] = (fb or {}).get("name", "")
     r["routed_today"] = await db.lead_alerts.count_documents({"date_ist": _ist_now().date().isoformat(), "assignment_type": {"$in": ["round_robin", "fallback"]}})
