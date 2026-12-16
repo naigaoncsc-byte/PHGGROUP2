@@ -12738,7 +12738,7 @@ def _device_label(ua: str) -> str:
 PUSH_STATUS_REASON = {"delivered": "Delivered to phone", "quiet_hours": "Silenced by staff quiet hours", "no_device": "No phone has alerts turned on", "expired": "Phone registration expired · removed", "failed": "Push service rejected the message"}
 
 
-async def _push_to_users(user_ids: List[str], payload: dict, ctx: Optional[dict] = None) -> int:
+async def _push_to_users(user_ids: List[str], payload: dict, ctx: Optional[dict] = None, delivered_to: Optional[set] = None) -> int:
     ids = [u for u in set(user_ids) if u]
     if not ids or not os.environ.get("VAPID_PRIVATE_KEY"):
         return 0
@@ -12759,7 +12759,7 @@ async def _push_to_users(user_ids: List[str], payload: dict, ctx: Optional[dict]
     for sub in subs:
         u = users.get(sub["user_id"]) or {}
         dev = _device_label(sub.get("user_agent", ""))
-        if _in_quiet_hours(_quiet_hours_of(u), hhmm) and not (payload.get("kind") == "escalation" and u.get("role") in PUSH_MANAGER_ROLES):
+        if _in_quiet_hours(_quiet_hours_of(u), hhmm) and not (payload.get("kind") in ("escalation", "undelivered_warning") and u.get("role") in PUSH_MANAGER_ROLES):
             _log(sub["user_id"], "quiet_hours", dev)
             continue
         code = await run_in_threadpool(_webpush_send, sub, payload)
@@ -12768,6 +12768,8 @@ async def _push_to_users(user_ids: List[str], payload: dict, ctx: Optional[dict]
             _log(sub["user_id"], "expired", dev, code)
         elif code == 201:
             sent += 1
+            if delivered_to is not None:
+                delivered_to.add(sub["user_id"])
             _log(sub["user_id"], "delivered", dev, code)
         else:
             _log(sub["user_id"], "failed", dev, code)
@@ -12798,10 +12800,13 @@ async def push_delivery_log(date: Optional[str] = None, date_to: Optional[str] =
     docs = await db.push_delivery_log.find({"date_ist": {"$gte": d_from, "$lte": d_to}}).sort("at", -1).limit(5000).to_list(5000)
     alerts: dict = {}
     for d in docs:
-        a = alerts.setdefault(str(d.get("alert_id") or d["_id"]), {"alert_id": str(d.get("alert_id") or ""), "lead_id": d.get("lead_id", ""), "lead_code": d.get("lead_code", ""), "lead_name": d.get("lead_name", ""), "kind": d.get("kind", ""), "at": d["at"], "date_ist": d["date_ist"], "recipients": [], **{k: 0 for k in PUSH_LOG_STATUSES}})
+        a = alerts.setdefault(f"{d.get('alert_id') or d['_id']}:{d.get('kind', '')}", {"alert_id": str(d.get("alert_id") or ""), "lead_id": d.get("lead_id", ""), "lead_code": d.get("lead_code", ""), "lead_name": d.get("lead_name", ""), "kind": d.get("kind", ""), "at": d["at"], "date_ist": d["date_ist"], "recipients": [], **{k: 0 for k in PUSH_LOG_STATUSES}})
         a["recipients"].append({"user_id": d.get("user_id", ""), "user_name": d.get("user_name", ""), "role": d.get("role", ""), "device": d.get("device", ""), "status": d["status"], "reason": d.get("reason", "")})
         a[d["status"]] += 1
     totals = {k: sum(1 for d in docs if d["status"] == k) for k in PUSH_LOG_STATUSES}
+    for a in alerts.values():
+        a["admin_warned"] = a["kind"] != "undelivered_warning" and any(d.get("kind") == "undelivered_warning" and str(d.get("alert_id") or "") == a["alert_id"] for d in docs)
+    totals["unreached"] = sum(1 for a in alerts.values() if a["admin_warned"])
     return {"range": {"from": d_from, "to": d_to}, "totals": {**totals, "alerts": len(alerts)}, "by_staff": await _push_delivery_by_staff(d_from, d_to), "alerts": sorted(alerts.values(), key=lambda a: a["at"], reverse=True)[:200]}
 
 
@@ -12837,9 +12842,29 @@ async def _push_alert(alert: dict):
     payload = {"title": title, "body": body, "tag": f"lead-alert-{alert.get('lead_id', '')}", "url": f"{base}/admin/leads/{alert.get('lead_id', '')}" if base else "/admin", "phone": alert.get("phone", ""), "kind": kind}
     ctx = {"alert_id": str(alert.get("_id") or ""), "lead_id": alert.get("lead_id", ""), "lead_code": alert.get("lead_code", ""), "lead_name": alert.get("name", "")}
     try:
-        await _push_to_users(await _push_alert_recipients(alert), payload, ctx)
+        recipients = await _push_alert_recipients(alert)
+        delivered: set = set()
+        await _push_to_users(recipients, payload, ctx, delivered)
+        if kind != "undelivered_warning":
+            await _warn_admins_if_unreached(alert, recipients, delivered, base)
     except Exception as e:  # noqa: BLE001
         logging.warning("push failed: %s", e)
+
+
+async def _warn_admins_if_unreached(alert: dict, recipients: List[str], delivered: set, base: str):
+    """No staff phone (assignee or their manager chain) got the push → warn admins so someone calls the lead manually."""
+    admin_ids = {str(u["_id"]) for u in await db.users.find({"role": {"$in": ["super_admin", "admin"]}}, {"_id": 1}).to_list(50)}
+    staff = [r for r in recipients if r not in admin_ids]
+    if not staff or any(r in delivered for r in staff):
+        return
+    alert_id = alert.get("_id")
+    if alert_id and _oid_or_none(str(alert_id)):
+        await db.lead_alerts.update_one({"_id": alert_id}, {"$set": {"phone_unreached": True, "phone_unreached_at": now_iso()}})
+    who = alert.get("assigned_to_name") or "the assigned staff"
+    payload = {"title": "Nobody's phone got this lead — please call", "body": f"{alert.get('name', '')} · {alert.get('phone', '')} · {who} has no phone alerts on (or quiet hours)".strip(" ·"),
+               "tag": f"lead-unreached-{alert.get('lead_id', '')}", "url": f"{base}/admin/leads/{alert.get('lead_id', '')}" if base else "/admin", "phone": alert.get("phone", ""), "kind": "undelivered_warning"}
+    ctx = {"alert_id": str(alert_id or ""), "lead_id": alert.get("lead_id", ""), "lead_code": alert.get("lead_code", ""), "lead_name": alert.get("name", "")}
+    await _push_to_users(list(admin_ids), payload, ctx)
 
 
 OFFICES = [

@@ -5,9 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { BellRing, BellOff, MoonStar } from "lucide-react";
-
-const toKey = (b64) => { const pad = "=".repeat((4 - (b64.length % 4)) % 4); const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from([...raw].map((c) => c.charCodeAt(0))); };
-const supported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+import { pushSupported as supported, pushStatus, subscribeThisDevice, unsubscribeThisDevice, pushErrorMessage } from "@/lib/push";
 
 export function PushToggle() {
   const [on, setOn] = useState(false);
@@ -18,36 +16,24 @@ export function PushToggle() {
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     if (!supported()) return;
-    (async () => {
+    const refresh = async () => {
       try {
-        const { data } = await api.get("/push/vapid-public-key");
-        setEnabled(data.enabled);
-        const reg = await navigator.serviceWorker.ready;
-        const sub = await reg.pushManager.getSubscription();
-        const st = await api.get("/push/status", { params: sub ? { endpoint: sub.endpoint } : {} });
-        setOn(st.data.this_device); setQuiet(st.data.quiet_hours); setEscAlways(st.data.escalations_always);
+        const st = await pushStatus();
+        setEnabled(st.enabled);
+        if (st.enabled) { setOn(st.this_device); setQuiet(st.quiet_hours); setEscAlways(st.escalations_always); }
       } catch { /* ignore */ }
-    })();
+    };
+    refresh();
+    window.addEventListener("ph-push-changed", refresh);
+    return () => window.removeEventListener("ph-push-changed", refresh);
   }, []);
   if (!supported() || !enabled) return null;
   const toggle = async () => {
     setBusy(true);
     try {
-      const reg = await navigator.serviceWorker.ready;
-      if (on) {
-        const sub = await reg.pushManager.getSubscription();
-        if (sub) { await api.delete("/push/subscribe", { params: { endpoint: sub.endpoint } }); await sub.unsubscribe(); }
-        setOn(false); toast.success("Phone alerts turned off on this device");
-      } else {
-        const perm = await Notification.requestPermission();
-        if (perm !== "granted") { toast.error("Allow notifications in your browser to receive lead alerts"); return; }
-        const { data } = await api.get("/push/vapid-public-key");
-        const sub = (await reg.pushManager.getSubscription()) || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: toKey(data.public_key) }));
-        const j = sub.toJSON();
-        await api.post("/push/subscribe", { endpoint: j.endpoint, keys: j.keys, user_agent: navigator.userAgent });
-        setOn(true); toast.success("Lead alerts will reach this device even when the CRM is closed");
-      }
-    } catch (e) { toast.error(e.response?.data?.detail || (e?.message?.includes("incognito") ? "Push alerts are not available in private/incognito windows" : `Could not change phone alerts${e?.message ? `: ${e.message}` : ""}`)); } finally { setBusy(false); }
+      if (on) { await unsubscribeThisDevice(); setOn(false); toast.success("Phone alerts turned off on this device"); }
+      else { await subscribeThisDevice(); setOn(true); toast.success("Lead alerts will reach this device even when the CRM is closed"); }
+    } catch (e) { toast.error(pushErrorMessage(e)); } finally { setBusy(false); }
   };
   const saveQuiet = async (next) => {
     setSaving(true);

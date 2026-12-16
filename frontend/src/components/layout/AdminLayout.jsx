@@ -14,6 +14,7 @@ import { LeadAlertListener } from "@/components/leads/LeadAlertListener";
 import { DutyBadge } from "@/components/leads/DutyBadge";
 import { PushToggle } from "@/components/leads/PushToggle";
 import { InstallBanner } from "@/components/layout/InstallBanner";
+import { PushNudgeBanner } from "@/components/leads/PushNudgeBanner";
 import { LocationGuard } from "@/components/location/LocationGuard";
 import { VoiceMicButton } from "@/components/voice/VoiceMicButton";
 import { DeleteConfirmHost } from "@/components/perms/DeleteConfirmHost";
@@ -183,6 +184,7 @@ export default function AdminLayout() {
           <DeleteConfirmHost />
           <NoticePopup />
           <DailyAgendaPopup user={user} onCount={onAgendaCount} />
+          <PushNudgeBanner />
           <Outlet />
         </main>
       </div>
