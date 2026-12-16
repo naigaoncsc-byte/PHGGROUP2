@@ -11135,7 +11135,7 @@ _auto_transfer_last_run = {"at": 0.0}
 
 class AutoTransferSettingsIn(BaseModel):
     enabled: bool
-    minutes: Literal[15, 30, 60]
+    minutes: Literal[5, 10, 15, 30, 60]
     target: Literal["manager", "unassign"] = "manager"
 
 
@@ -12637,7 +12637,7 @@ async def _lead_alert_create(lead: dict, platform: str, meta_ad: Optional[dict] 
 
 
 # ---------- LEAD ROUTING (round robin across on-duty staff) ----------
-LEAD_ROUTING_DEFAULTS = {"round_robin_enabled": True, "pool_roles": ["sales_executive", "telecaller", "team_leader"], "fallback_assignee_id": "", "miss_minutes": 30, "sources": ["meta", "website"], "rr_last": {}}
+LEAD_ROUTING_DEFAULTS = {"round_robin_enabled": True, "pool_roles": ["sales_executive", "telecaller", "team_leader"], "fallback_assignee_id": "", "miss_minutes": 30, "escalation_enabled": True, "sources": ["meta", "website"], "rr_last": {}}
 ROUTING_POOL_ROLES = ("sales_executive", "telecaller", "team_leader", "reception")
 
 
@@ -12645,7 +12645,8 @@ class LeadRoutingIn(BaseModel):
     round_robin_enabled: Optional[bool] = None
     pool_roles: Optional[List[Literal["sales_executive", "telecaller", "team_leader", "reception"]]] = None
     fallback_assignee_id: Optional[str] = None
-    miss_minutes: Optional[int] = Field(None, ge=1, le=1440)
+    miss_minutes: Optional[Literal[5, 10, 15, 30, 60]] = None
+    escalation_enabled: Optional[bool] = None
     sources: Optional[List[Literal["meta", "website"]]] = None
 
 
@@ -12695,6 +12696,67 @@ async def _apply_routing(doc: dict, source: str, actor_name: str) -> dict:
     return doc
 
 
+async def _online_manager_for(uid: str) -> Optional[dict]:
+    """Walk up reports_to; return the first manager with an active (≤12h) login session."""
+    recent = (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat()
+    cur, hops = uid, 0
+    while cur and hops < 8:
+        u = await db.users.find_one({"_id": _oid_or_none(cur)}, {"reports_to": 1, "name": 1, "role": 1}) if _oid_or_none(cur) else None
+        mgr_id = (u or {}).get("reports_to") or ""
+        if not mgr_id:
+            return None
+        m = await db.users.find_one({"_id": _oid_or_none(mgr_id), "active": {"$ne": False}}, {"name": 1, "role": 1}) if _oid_or_none(mgr_id) else None
+        if m and await db.auth_sessions.find_one({"user_id": mgr_id, "active": True, "$or": [{"last_seen": {"$gte": recent}}, {"login_at": {"$gte": recent}}]}):
+            return {"id": mgr_id, "name": m.get("name", ""), "role": m.get("role", "")}
+        cur, hops = mgr_id, hops + 1
+    return None
+
+
+async def _escalate_missed_alerts() -> dict:
+    """Alerts past the admin-set miss window with no real response → beep the assignee's first LOGGED-IN manager (else Admins)."""
+    r = await _lead_routing()
+    if not r.get("escalation_enabled", True):
+        return {"enabled": False, "escalated": 0}
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=int(r["miss_minutes"]))).isoformat()
+    q = {"kind": {"$in": ["meta_lead", "website_lead"]}, "created_at": {"$lte": cutoff}, "escalated_at": {"$exists": False}, "lead_deleted": {"$ne": True}}
+    done = 0
+    async for a in db.lead_alerts.find(q).sort("created_at", 1).limit(100):
+        if any(x.get("action") in ("called", "whatsapp", "opened") for x in (a.get("responses") or [])):
+            await db.lead_alerts.update_one({"_id": a["_id"]}, {"$set": {"escalated_at": now_iso(), "escalation": "not_needed"}})
+            continue
+        mgr = await _online_manager_for(a.get("assigned_to") or "") if a.get("assigned_to") else None
+        sys_user = {"id": "system", "name": "Lead Escalation"}
+        esc = {**{k: a.get(k, "") for k in ("lead_id", "lead_code", "name", "phone", "source", "platform", "campaign_name", "property_title")}, "kind": "escalation", "parent_alert_id": str(a["_id"]), "miss_minutes": r["miss_minutes"],
+               "original_assignee": a.get("assigned_to") or "", "original_assignee_name": a.get("assigned_to_name") or "Unassigned", "assigned_to": (mgr or {}).get("id", ""), "assigned_to_name": (mgr or {}).get("name", "") or "Admin pool",
+               "assignment_type": "escalation", "date_ist": _ist_now().date().isoformat(), "created_at": now_iso(), "acked_by": []}
+        await db.lead_alerts.insert_one(esc)
+        await db.lead_alerts.update_one({"_id": a["_id"]}, {"$set": {"escalated_at": now_iso(), "escalation": "manager" if mgr else "admins", "escalated_to": (mgr or {}).get("id", ""), "escalated_to_name": (mgr or {}).get("name", "")}})
+        await _log_timeline(a["lead_id"], "transfer", f"Escalated · no response in {r['miss_minutes']} min", f"{a.get('assigned_to_name') or 'Unassigned'} did not respond → alerted {(mgr or {}).get('name') or 'Admins (no manager online)'}", sys_user)
+        done += 1
+    await db.settings.update_one({"_id": "lead_routing"}, {"$set": {"last_escalation_sweep_at": now_iso()}}, upsert=True)
+    return {"enabled": True, "escalated": done}
+
+
+@api.post("/cron/lead-escalation")
+async def cron_lead_escalation(request: Request):
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    auth = request.headers.get("Authorization", "")
+    secret = os.environ.get("WEBHOOK_CRON_SECRET", "")
+    if not secret or not auth.startswith("Bearer ") or not _hmac.compare_digest(auth[7:], secret):
+        raise HTTPException(401, "Unauthorized")
+    run_id = request.headers.get("X-Webhook-Id") or _uuid.uuid4().hex
+    if await db.cron_runs.find_one({"run_id": run_id, "job": "lead_escalation"}):
+        return {"ok": True, "duplicate": True}
+    await db.cron_runs.insert_one({"run_id": run_id, "job": "lead_escalation", "at": now_iso()})
+    asyncio.create_task(_escalate_missed_alerts())
+    return {"ok": True, "queued": True}
+
+
+@api.post("/lead-alerts/escalation/run")
+async def lead_escalation_run_now(user: dict = Depends(require_role("super_admin", "admin"))):
+    return await _escalate_missed_alerts()
+
+
 @api.get("/settings/lead-routing")
 async def lead_routing_get(user: dict = Depends(require_role("super_admin", "admin"))):
     r = await _lead_routing()
@@ -12702,6 +12764,7 @@ async def lead_routing_get(user: dict = Depends(require_role("super_admin", "adm
     fb = await db.users.find_one({"_id": _oid_or_none(r.get("fallback_assignee_id") or "")}) if r.get("fallback_assignee_id") else None
     r["fallback_assignee_name"] = (fb or {}).get("name", "")
     r["routed_today"] = await db.lead_alerts.count_documents({"date_ist": _ist_now().date().isoformat(), "assignment_type": {"$in": ["round_robin", "fallback"]}})
+    r["escalated_today"] = await db.lead_alerts.count_documents({"date_ist": _ist_now().date().isoformat(), "kind": "escalation"})
     for k in ("rr_last", "_id", "last_routed_at", "updated_at", "updated_by"):
         r.pop(k, None)
     return r
@@ -12789,6 +12852,9 @@ async def _alert_scope(user: dict) -> dict:
 async def lead_alerts(since: Optional[str] = None, user: dict = Depends(get_current_user)):
     """Un-acknowledged lead alerts visible to this user (assignee, their managers, admins); polled by the CRM header."""
     cutoff = since or (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat()
+    last = ((await db.settings.find_one({"_id": "lead_routing"}, {"last_escalation_sweep_at": 1})) or {}).get("last_escalation_sweep_at") or ""
+    if last < (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat():
+        asyncio.create_task(_escalate_missed_alerts())
     q: dict = {"created_at": {"$gt": cutoff}, "acked_by": {"$ne": user["id"]}, "lead_deleted": {"$ne": True}, **(await _alert_scope(user))}
     docs = await db.lead_alerts.find(q).sort("created_at", -1).limit(20).to_list(20)
     alive = {str(l_["_id"]) for l_ in await db.leads.find({"_id": {"$in": [ObjectId(d["lead_id"]) for d in docs if _oid_or_none(d["lead_id"])]}, "deleted_at": {"$exists": False}}, {"_id": 1}).to_list(50)}

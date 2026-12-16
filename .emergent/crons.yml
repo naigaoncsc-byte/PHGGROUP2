@@ -1,7 +1,7 @@
 crons:
   - name: lead-auto-transfer
-    description: "Transfers leads with no qualifying contact within the admin-set window (15/30/60 min) to the reporting manager"
-    cron: "*/15 * * * *"
+    description: "Transfers leads with no qualifying contact within the admin-set window (5/10/15/30/60 min) to the reporting manager"
+    cron: "*/5 * * * *"
     endpoint: "{{BASE_URL}}/api/cron/lead-auto-transfer"
     method: POST
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
@@ -10,6 +10,13 @@ crons:
     description: "Dispatches due WhatsApp client-retention messages (API send or staff task) every 15 minutes within sending hours"
     cron: "*/15 * * * *"
     endpoint: "{{BASE_URL}}/api/cron/retention-dispatch"
+    method: POST
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    enabled: true
+  - name: lead-escalation
+    description: "Escalates lead alerts unanswered within the admin-set miss window to the assignee's logged-in reporting manager (beep), every 5 minutes"
+    cron: "*/5 * * * *"
+    endpoint: "{{BASE_URL}}/api/cron/lead-escalation"
     method: POST
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
     enabled: true
