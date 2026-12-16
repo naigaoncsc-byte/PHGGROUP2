@@ -61,16 +61,17 @@ export default function BillForm() {
   const navigate = useNavigate();
   const { id } = useParams();
   const [searchParams] = useSearchParams();
-  const readOnly = searchParams.get("view") === "1";
+  const [perms, setPerms] = useState(null);
+  const readOnly = searchParams.get("view") === "1" || (Boolean(id) && perms !== null && !perms.edit_invoice);
   const isEdit = Boolean(id);
 
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
-  const [perms, setPerms] = useState({});
   const [profiles, setProfiles] = useState({ profiles: [], bank_accounts: [] });
   const [saved, setSaved] = useState(null);
   const [savedSnapshot, setSavedSnapshot] = useState("");
   const [history, setHistory] = useState(null);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [verificationRequired, setVerificationRequired] = useState(false);
   const dirty = savedSnapshot !== "" && JSON.stringify(form) !== savedSnapshot;
   const [shareOpen, setShareOpen] = useState(false);
@@ -79,7 +80,7 @@ export default function BillForm() {
 
   useEffect(() => {
     (async () => {
-      try { const { data } = await api.get("/bills-me-permissions"); setPerms(data.permissions || {}); } catch {}
+      try { const { data } = await api.get("/bills-me-permissions"); setPerms(data.permissions || {}); } catch { setPerms({}); }
       let prof = { profiles: [], bank_accounts: [], legacy_company: null };
       try { const { data } = await api.get("/settings/company-profiles"); prof = data; setProfiles(data); } catch {}
       const defProfile = prof.profiles.find((x) => x.is_default) || prof.profiles[0];
@@ -192,7 +193,7 @@ export default function BillForm() {
     } finally { setShareBusy(false); }
   };
 
-  const canCompanyBank = !readOnly && (!isEdit || !!perms.edit_company_bank);
+  const canCompanyBank = !readOnly && (!isEdit || !!perms?.edit_company_bank);
   const dis = readOnly || busy;
   const itemMode = (form.items || []).length > 0;
   const statusStyle = { paid: "bg-emerald-100 text-emerald-700", partially_paid: "bg-amber-100 text-amber-800", unpaid: "bg-red-100 text-red-700" }[calc.status];
@@ -202,7 +203,8 @@ export default function BillForm() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <Button variant="ghost" size="sm" onClick={() => navigate("/admin/bills")} className="mb-2 -ml-2" data-testid="back-btn"><ArrowLeft size={14} className="mr-1" />Bill History</Button>
-          <h1 className="font-display text-3xl leading-tight">{readOnly ? "View Bill" : isEdit ? "Edit Invoice" : "New Sale Bill / Invoice"}</h1>
+          <h1 className="font-display text-3xl leading-tight">{readOnly ? "View Invoice" : isEdit ? "Edit Invoice" : "New Sale Bill / Invoice"}</h1>
+          {isEdit && perms !== null && !perms.edit_invoice && <div className="text-xs text-amber-700 mt-1" data-testid="bill-readonly-notice">Read-only — you don’t have the “Edit Invoice” permission.</div>}
           {isEdit && saved && <div className="text-xs text-muted-foreground mt-1">{saved.bill_no} · last edited {saved.updated_by_name ? `by ${saved.updated_by_name}` : "—"}{dirty && <span className="ml-2 text-amber-700 font-medium" data-testid="bill-dirty">• unsaved changes</span>}</div>}
         </div>
         <div className="flex gap-2 flex-wrap">
@@ -344,11 +346,14 @@ export default function BillForm() {
 
       {/* Action bar */}
       <div className="sticky bottom-3 rounded-xl border border-border bg-card/95 backdrop-blur p-3 flex gap-2 flex-wrap justify-end shadow-lg">
-        <Button variant="outline" onClick={previewPdf} disabled={busy} data-testid="bill-preview-btn-2"><Eye size={14} className="mr-1" />Preview PDF</Button>
-        <Button variant="outline" onClick={printBill} disabled={!id} data-testid="bill-print-btn"><Printer size={14} className="mr-1" />Print</Button>
-        <Button variant="outline" onClick={downloadPdf} disabled={!id || perms.download === false} data-testid="bill-pdf-btn"><Download size={14} className="mr-1" />Download PDF</Button>
-        <Button variant="outline" onClick={downloadDocx} disabled={!id || perms.download === false} data-testid="bill-docx-btn"><FileType2 size={14} className="mr-1" />Download Word (.docx)</Button>
-        <Button variant="outline" className="border-emerald-300 text-emerald-700 hover:bg-emerald-50" onClick={() => { setSharePhone((form.customer_mobile || "").replace(/\D/g, "").slice(-10)); setShareOpen(true); }} disabled={!id} data-testid="bill-whatsapp-btn"><MessageCircle size={14} className="mr-1" />WhatsApp</Button>
+        <div className={`${moreOpen ? "flex" : "hidden"} md:flex gap-2 flex-wrap justify-end w-full md:w-auto`}>
+          <Button variant="outline" size="sm" onClick={previewPdf} disabled={busy} data-testid="bill-preview-btn-2"><Eye size={14} className="mr-1" />Preview PDF</Button>
+          <Button variant="outline" size="sm" onClick={printBill} disabled={!id} data-testid="bill-print-btn"><Printer size={14} className="mr-1" />Print</Button>
+          <Button variant="outline" size="sm" onClick={downloadPdf} disabled={!id || perms?.download === false} data-testid="bill-pdf-btn"><Download size={14} className="mr-1" />Download PDF</Button>
+          <Button variant="outline" size="sm" onClick={downloadDocx} disabled={!id || perms?.download === false} data-testid="bill-docx-btn"><FileType2 size={14} className="mr-1" />Download Word (.docx)</Button>
+          <Button variant="outline" size="sm" className="border-emerald-300 text-emerald-700 hover:bg-emerald-50" onClick={() => { setSharePhone((form.customer_mobile || "").replace(/\D/g, "").slice(-10)); setShareOpen(true); }} disabled={!id} data-testid="bill-whatsapp-btn"><MessageCircle size={14} className="mr-1" />WhatsApp</Button>
+        </div>
+        <Button variant="outline" size="sm" className="md:hidden" onClick={() => setMoreOpen((v) => !v)} data-testid="bill-more-btn">{moreOpen ? "Less" : "More actions"}</Button>
         {!readOnly && (
           <Button onClick={save} disabled={busy} className="bg-brand text-white hover:bg-brand-600" data-testid="bill-save-btn-2"><Save size={14} className="mr-1" />{busy ? "Saving…" : isEdit ? "Save Changes" : "Save Bill"}</Button>
         )}

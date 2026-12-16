@@ -8,7 +8,7 @@ export async function downloadBill(bill, format = "pdf") {
     const res = await api.get(`/bills/${bill.id}/${format}`, { responseType: "blob" });
     const url = URL.createObjectURL(res.data);
     const a = document.createElement("a"); a.href = url; a.download = fileName(bill.bill_no, format); a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
     return true;
   } catch (e) {
     let detail = e.response?.data?.detail;

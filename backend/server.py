@@ -3457,6 +3457,9 @@ class AgreementIn(BaseModel):
     quotation_base: Optional[Literal["agreement_value", "government_value", "higher"]] = "higher"
     stamp_duty_pct: Optional[float] = 0
     regn_fee_pct: Optional[float] = 0
+    bank_account_id: Optional[str] = ""
+    show_bank_details: Optional[bool] = True
+    show_payment_qr: Optional[bool] = True
 
 
 WORKFLOW_ORDER = ["new", "in_progress", "completed", "delivered"]
@@ -3771,352 +3774,212 @@ def _split_addr_lines(name: str, addr: str) -> list:
     return [f"{i+1}) {ln}" for i, ln in enumerate(lines)] or ["1) —"]
 
 
+QUOTATION_COMPANY = "SHREE SAMARTH CONSULTANCY"
+QUOTATION_BANK_FIELDS = ["account_holder", "bank_name", "account_number", "ifsc", "branch_name", "account_type", "upi_id"]
+QUOTATION_BANK_LABELS = {"account_holder": "Account Holder Name", "bank_name": "Bank Name", "account_number": "Account Number", "ifsc": "IFSC Code", "branch_name": "Branch Name", "account_type": "Account Type", "upi_id": "UPI ID"}
+
+
+def _inr(v) -> str:
+    """Indian grouping: 3660000 -> ₹36,60,000.00"""
+    try:
+        n = float(v or 0)
+    except (TypeError, ValueError):
+        n = 0.0
+    neg = n < 0
+    n = abs(n)
+    whole, frac = f"{n:.2f}".split(".")
+    if len(whole) > 3:
+        head, tail = whole[:-3], whole[-3:]
+        parts = []
+        while len(head) > 2:
+            parts.insert(0, head[-2:])
+            head = head[:-2]
+        if head:
+            parts.insert(0, head)
+        whole = ",".join(parts) + "," + tail
+    return f"{'-' if neg else ''}₹{whole}.{frac}"
+
+
+async def _attach_quotation_bank(payload: dict) -> dict:
+    """Resolve the selected (or default active) quotation bank account into payload['_bank'] for the PDF/DOCX builders."""
+    payload["_bank"] = None
+    if payload.get("show_bank_details") is False:
+        return payload
+    acc = None
+    oid = _oid_or_none(payload.get("bank_account_id") or "")
+    if oid:
+        acc = await db.quotation_bank_accounts.find_one({"_id": oid, "is_active": {"$ne": False}})
+    if not acc:
+        acc = await db.quotation_bank_accounts.find_one({"is_default": True, "is_active": {"$ne": False}})
+    if acc:
+        payload["_bank"] = {**{k: acc.get(k, "") for k in QUOTATION_BANK_FIELDS}, "qr_url": acc.get("qr_url", ""), "id": str(acc["_id"])}
+        if payload["_bank"]["qr_url"] and payload.get("show_payment_qr") is not False:
+            payload["_bank"]["qr_bytes"] = await _bill_image_bytes(payload["_bank"]["qr_url"])
+    return payload
+
+
 def _generate_quotation_pdf(payload: dict) -> bytes:
     from reportlab.lib.pagesizes import A4
     from reportlab.lib import colors
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image as _RLImg, PageBreak
     from reportlab.lib.units import mm
-    from reportlab.lib.enums import TA_CENTER, TA_LEFT
+    from reportlab.lib.enums import TA_CENTER
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
 
-    # Register Unicode-capable font once (supports ₹, •, en-dash, etc.)
-    _FONT = "PHG"
-    _FONT_BOLD = "PHG-Bold"
+    _FONT, _FONT_BOLD = "PHGQ", "PHGQ-Bold"  # DejaVu Sans has the ₹ glyph
     try:
         pdfmetrics.getFont(_FONT)
     except Exception:
         try:
-            pdfmetrics.registerFont(TTFont(_FONT, "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"))
-            pdfmetrics.registerFont(TTFont(_FONT_BOLD, "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"))
+            pdfmetrics.registerFont(TTFont(_FONT, "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
+            pdfmetrics.registerFont(TTFont(_FONT_BOLD, "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"))
+            from reportlab.pdfbase.pdfmetrics import registerFontFamily
+            registerFontFamily(_FONT, normal=_FONT, bold=_FONT_BOLD, italic=_FONT, boldItalic=_FONT_BOLD)
         except Exception:
-            _FONT = "Helvetica"; _FONT_BOLD = "Helvetica-Bold"
+            _FONT, _FONT_BOLD = "Helvetica", "Helvetica-Bold"
 
-    BRAND = colors.HexColor("#EC4899")       # pink-500 primary (headers)
-    BRAND_SOFT = colors.HexColor("#FB923C")   # orange-400 accent
-    GOLD = colors.HexColor("#FDBA74")         # orange-300 light peach TOTAL row
-    GOLD_SOFT = colors.HexColor("#FFE4E6")    # rose-100 very light pink contact strip
-    ACCENT_BG = colors.HexColor("#FFF1F2")    # rose-50 background
-    ROW_ALT = colors.HexColor("#FFEDD5")      # orange-100 alt rows
-    INNER_LINE = colors.HexColor("#FDA4AF")   # rose-300 grid
-    DEEP_TEXT = colors.HexColor("#831843")    # pink-900 strong text
+    NAVY = colors.HexColor("#062750"); GOLD = colors.HexColor("#F4C542"); DGOLD = colors.HexColor("#D4A017")
+    LBLUE = colors.HexColor("#EAF3FC"); TEXT = colors.HexColor("#111827"); WHITE = colors.white
+    W, H = A4
+
+    def _decor(canvas, _doc):
+        """Elegant golden curves top-right and bottom-left + navy footer with golden border."""
+        canvas.saveState()
+        for i, wdt in ((0, 2.2), (6, 1.2), (11, 0.6)):
+            canvas.setStrokeColor(DGOLD if i == 0 else GOLD); canvas.setLineWidth(wdt)
+            p = canvas.beginPath(); p.moveTo(W * 0.55 + i, H); p.curveTo(W * 0.75 + i, H - 14 * mm, W * 0.9 + i, H - 4 * mm, W, H - 22 * mm - i); canvas.drawPath(p, stroke=1, fill=0)
+            p2 = canvas.beginPath(); p2.moveTo(0, 30 * mm + i); p2.curveTo(W * 0.12, 18 * mm + i, W * 0.3, 26 * mm + i, W * 0.48 - i, 12 * mm); canvas.drawPath(p2, stroke=1, fill=0)
+        canvas.setFillColor(NAVY); canvas.rect(0, 0, W, 9 * mm, stroke=0, fill=1)
+        canvas.setFillColor(GOLD); canvas.rect(0, 9 * mm, W, 1.2 * mm, stroke=0, fill=1)
+        canvas.setFillColor(WHITE); canvas.setFont(_FONT, 7.5)
+        canvas.drawCentredString(W / 2, 3.4 * mm, f"{QUOTATION_COMPANY}  ·  MahaRERA A031242502842  ·  www.sconsultancy.in  ·  Page {_doc.page}")
+        canvas.restoreState()
 
     stream = io.BytesIO()
-    doc = SimpleDocTemplate(stream, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=12*mm, bottomMargin=12*mm)
-
+    doc = SimpleDocTemplate(stream, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=10*mm, bottomMargin=16*mm)
     styles = getSampleStyleSheet()
-    label = ParagraphStyle("lbl", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=9.5, textColor=colors.white, leading=12)
-    value = ParagraphStyle("val", parent=styles["Normal"], fontName=_FONT, fontSize=10, textColor=colors.HexColor("#0f172a"), leading=13)
+    label = ParagraphStyle("lbl", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=9.5, textColor=WHITE, leading=12)
+    value = ParagraphStyle("val", parent=styles["Normal"], fontName=_FONT, fontSize=9.5, textColor=TEXT, leading=12.5)
     value_bold = ParagraphStyle("valb", parent=value, fontName=_FONT_BOLD)
-    small = ParagraphStyle("sm", parent=styles["Normal"], fontName=_FONT, fontSize=8.5, textColor=colors.HexColor("#475569"), leading=11)
-    title_style = ParagraphStyle("t", parent=styles["Title"], fontName=_FONT_BOLD, fontSize=13, textColor=colors.white, alignment=TA_CENTER, leading=16)
-    company_style = ParagraphStyle("co", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=24, textColor=colors.white, alignment=TA_CENTER, leading=28)
-    sub_title = ParagraphStyle("st", parent=styles["Normal"], fontName=_FONT, fontSize=9.5, textColor=GOLD, alignment=TA_CENTER, leading=12)
-    contact_style = ParagraphStyle("ct", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=9, textColor=DEEP_TEXT, alignment=TA_CENTER, leading=12)
-    branch_lbl = ParagraphStyle("bl", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=10, textColor=BRAND, alignment=TA_CENTER, leading=12)
-    branch_num = ParagraphStyle("bn", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=15, textColor=DEEP_TEXT, alignment=TA_CENTER, leading=17)
-    branch_email = ParagraphStyle("be", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=11, textColor=DEEP_TEXT, alignment=TA_CENTER, leading=13)
-    footer = ParagraphStyle("ft", parent=styles["Normal"], fontName=_FONT, fontSize=8, textColor=colors.HexColor("#64748b"), alignment=TA_CENTER)
+    small = ParagraphStyle("sm", parent=styles["Normal"], fontName=_FONT, fontSize=8, textColor=colors.HexColor("#475569"), leading=10)
+    title_style = ParagraphStyle("t", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=12, textColor=WHITE, alignment=TA_CENTER, leading=15)
+    company_style = ParagraphStyle("co", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=22, textColor=WHITE, alignment=TA_CENTER, leading=26)
+    sub_title = ParagraphStyle("st", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=9.5, textColor=GOLD, alignment=TA_CENTER, leading=12)
+    branch_lbl = ParagraphStyle("bl", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=9.5, textColor=NAVY, alignment=TA_CENTER, leading=12)
+    footer = ParagraphStyle("ft", parent=styles["Normal"], fontName=_FONT, fontSize=8, textColor=colors.HexColor("#475569"), alignment=TA_CENTER)
 
-    # ---------- HEADER BAND (company name first, big; then "Party Details") ----------
-    header_tbl = Table([
-        [Paragraph("SHREE SAMARATH CONSULTANCY", company_style)],
-        [Paragraph("MahaRERA A031242502842", sub_title)],
-        [Paragraph("Party Details", title_style)],
-    ], colWidths=[182*mm])
-    header_tbl.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), BRAND),
-        ("TOPPADDING", (0, 0), (-1, 0), 12),
-        ("BOTTOMPADDING", (0, 0), (-1, 0), 0),
-        ("TOPPADDING", (0, 1), (-1, 1), 0),
-        ("BOTTOMPADDING", (0, 1), (-1, 1), 6),
-        ("TOPPADDING", (0, 2), (-1, 2), 0),
-        ("BOTTOMPADDING", (0, 2), (-1, 2), 10),
-        ("LINEABOVE", (0, 0), (-1, 0), 4, GOLD),
-        ("LINEBELOW", (0, -1), (-1, -1), 4, GOLD),
-    ]))
-
-    # ---------- CONTACT STRIP (2 branches with big bold mobile + email) ----------
-    def _branch_cell(label, mobile, email):
-        return Paragraph(
-            f"<font color='#EC4899'><b>{label}</b></font><br/>"
-            f"<font size=15 color='#831843'><b>Mobile:  {mobile}</b></font><br/>"
-            f"<font size=11 color='#831843'><b>Email:  {email}</b></font>",
-            branch_lbl,
-        )
-    contact_tbl = Table([[
-        _branch_cell("NAIGAON EAST BRANCH", "9209463396", "shreesamarthnaigaon@gmail.com"),
-        _branch_cell("PALGHAR EAST BRANCH", "9225390911", "shreesamarthpalghar@gmail.com"),
-    ]], colWidths=[91*mm, 91*mm])
-    contact_tbl.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), GOLD_SOFT),
-        ("BOX", (0, 0), (-1, -1), 0.8, BRAND),
-        ("LINEBETWEEN", (0, 0), (-1, -1), 1.2, BRAND),
-        ("LINEBELOW", (0, 0), (-1, -1), 3, GOLD),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 12),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 12),
-        ("LEFTPADDING", (0, 0), (-1, -1), 10),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-    ]))
-
-    # ---------- META STRIP (full width) ----------
-    a_type = _pretty_type_label(payload.get("agreement_type") or "")
-    a_date = payload.get("agreement_date") or datetime.now(timezone.utc).strftime('%Y-%m-%d')
-    place = payload.get("place") or ""
-    meta_tbl = Table([[
-        Paragraph(f"<b>TYPE OF WORK</b><br/><font size=11 color='#EC4899'>{a_type}</font>", value),
-        Paragraph(f"<b>DATE</b><br/><font size=11>{a_date}</font>", value),
-        Paragraph(f"<b>PLACE</b><br/><font size=11>{place}</font>", value),
-    ]], colWidths=[70*mm, 55*mm, 57*mm])
-    meta_tbl.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), ACCENT_BG),
-        ("BOX", (0, 0), (-1, -1), 0.6, BRAND),
-        ("INNERGRID", (0, 0), (-1, -1), 0.4, INNER_LINE),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-        ("TOPPADDING", (0, 0), (-1, -1), 8),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-    ]))
-    combined_tbl = meta_tbl  # backwards-compat alias
-
-    # ---------- OUR LEGAL SERVICES (text block replaces ad image) ----------
-    LEGAL_SERVICES = [
-        "Stamp Duty Registration",
-        "Deed of Documents",
-        "Sale Agreement",
-        "Registered Rent Agreement",
-        "Online Leave & License Agreement",
-        "Partnership Deed",
-        "Gift Deed",
-        "Release Deed",
-        "Will Deed",
-        "Power of Attorney",
-        "N.O.I. (Notice of Intimation)",
-        "Newspaper Notification",
-        "Gumasta License",
-        "Udyam Aadhaar",
-        "Food License",
-        "MSEB Meter Transfer",
-        "Property Tax Transfer",
-        "Passport",
-        "PAN Card",
-        "Income Tax Return (ITR) Filing",
-        "Trust Registration",
-        "Society Registration",
-        "P.C.C. (Police Clearance Certificate)",
-        "Gazette (For Name Change)",
-        "Domicile Certificate",
-        "Income Certificate",
-        "Non-Creamy Layer Certificate",
-        "Senior Citizen Certificate",
-        "Home Visit Service Available",
-    ]
-    ls_heading = ParagraphStyle("lsh", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=12, textColor=colors.white, alignment=TA_CENTER, leading=15)
-    ls_sub = ParagraphStyle("lssub", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=9, textColor=GOLD, alignment=TA_CENTER, leading=12)
-    ls_item = ParagraphStyle("lsi", parent=styles["Normal"], fontName=_FONT, fontSize=9.5, textColor=DEEP_TEXT, leading=14)
-    ls_web = ParagraphStyle("lsw", parent=styles["Normal"], fontName=_FONT_BOLD, fontSize=11, textColor=DEEP_TEXT, alignment=TA_CENTER, leading=13)
-
-    # Header row + banner
-    ls_header = Table([
-        [Paragraph("OUR LEGAL SERVICES", ls_heading)],
-        [Paragraph("ALL TYPES OF STAMP DUTY &amp; REGISTRATION WORK DONE", ls_sub)],
-    ], colWidths=[182*mm])
-    ls_header.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), BRAND),
-        ("TOPPADDING", (0, 0), (-1, 0), 9),
-        ("BOTTOMPADDING", (0, 0), (-1, 0), 2),
-        ("TOPPADDING", (0, 1), (-1, 1), 0),
-        ("BOTTOMPADDING", (0, 1), (-1, 1), 9),
-        ("LINEABOVE", (0, 0), (-1, 0), 2, GOLD),
-        ("LINEBELOW", (0, -1), (-1, -1), 2, GOLD),
-    ]))
-
-    # Three-column bullet grid with ➤ arrows for attractive layout
-    per_col = (len(LEGAL_SERVICES) + 2) // 3
-    cols_data = [
-        LEGAL_SERVICES[0:per_col],
-        LEGAL_SERVICES[per_col:2*per_col],
-        LEGAL_SERVICES[2*per_col:],
-    ]
-    def _col_para(items):
-        return Paragraph(
-            "<br/>".join([f"<font color='#FB923C'><b>»</b></font>  {s}" for s in items]),
-            ls_item,
-        )
-    ls_grid = Table([[_col_para(cols_data[0]), _col_para(cols_data[1]), _col_para(cols_data[2])]],
-                    colWidths=[60.66*mm, 60.66*mm, 60.66*mm])
-    ls_grid.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), ACCENT_BG),
-        ("BOX", (0, 0), (-1, -1), 0.8, BRAND),
-        ("INNERGRID", (0, 0), (-1, -1), 0.4, INNER_LINE),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 12),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 12),
-        ("TOPPADDING", (0, 0), (-1, -1), 12),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 12),
-    ]))
-
-    ls_website = Table([[Paragraph("Website:  www.sconsultancy.in", ls_web)]], colWidths=[182*mm])
-    ls_website.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), GOLD),
-        ("TOPPADDING", (0, 0), (-1, -1), 8),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-        ("LINEBELOW", (0, 0), (-1, 0), 2, BRAND),
-    ]))
-
-    # ---------- PARTY BLOCK ----------
-    def party_block(role_title: str, name: str, addr: str, mobile: str, pan: str):
-        addr_lines = _split_addr_lines(name, addr)
-        content = "<br/>".join(addr_lines)
-        contact = []
-        if mobile: contact.append(f"Phone: {mobile}")
-        if pan: contact.append(f"PAN: {pan}")
-        contact_line = "   ·   ".join(contact) if contact else ""
-        header_para = Paragraph(f"<b>NAME &amp; ADDRESS</b><br/><font size=8 color='#facc15'>{role_title}</font>", label)
-        body_para = Paragraph(content + (f"<br/><font size=8 color='#475569'>{contact_line}</font>" if contact_line else ""), value)
-        t = Table([[header_para, body_para]], colWidths=[50*mm, 132*mm])
-        t.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (0, 0), BRAND),
-            ("BACKGROUND", (1, 0), (1, 0), colors.white),
-            ("BOX", (0, 0), (-1, -1), 0.6, BRAND),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("LEFTPADDING", (0, 0), (-1, -1), 10),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-            ("TOPPADDING", (0, 0), (-1, -1), 10),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
-        ]))
+    def box(t, bg=None, pad=8, border=NAVY, bw=0.6, extra=None):
+        st = [("BOX", (0, 0), (-1, -1), bw, border), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), pad), ("RIGHTPADDING", (0, 0), (-1, -1), pad), ("TOPPADDING", (0, 0), (-1, -1), pad), ("BOTTOMPADDING", (0, 0), (-1, -1), pad)]
+        if bg is not None:
+            st.append(("BACKGROUND", (0, 0), (-1, -1), bg))
+        t.setStyle(TableStyle(st + (extra or [])))
         return t
 
-    # ---------- PROPERTY BLOCK ----------
-    prop_addr = payload.get("property_address", "") or ""
-    prop_area = payload.get("property_area_sqft", 0) or 0
-    rrv = payload.get("ready_reckoner_value", 0) or 0
+    # ---------- HEADER ----------
+    logo_cell = _RLImg(BRAND_LOGO_PATH, width=22*mm, height=22*mm, kind="proportional") if os.path.exists(BRAND_LOGO_PATH) else Paragraph("", small)
+    head_inner = Table([[Paragraph(f"<font color='#FFFFFF'>SHREE</font> <font color='#F4C542'>SAMARTH</font> <font color='#FFFFFF'>CONSULTANCY</font>", company_style)], [Paragraph("MahaRERA Registration No. A031242502842", sub_title)], [Paragraph("LEGAL QUOTATION  ·  PARTY DETAILS", title_style)]], colWidths=[152*mm])
+    head_inner.setStyle(TableStyle([("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1)]))
+    header_tbl = Table([[logo_cell, head_inner]], colWidths=[30*mm, 152*mm])
+    header_tbl.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), NAVY), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 8), ("LINEABOVE", (0, 0), (-1, 0), 3, GOLD), ("LINEBELOW", (0, -1), (-1, -1), 3, GOLD)]))
+
+    def _branch_cell(lbl, mobile, email):
+        return Paragraph(f"<font color='#062750'><b>{lbl}</b></font><br/><font size=12 color='#111827'><b>Mobile: {mobile}</b></font><br/><font size=9.5 color='#111827'>Email: {email}</font>", branch_lbl)
+    contact_tbl = Table([[_branch_cell("NAIGAON EAST BRANCH", "9209463396", "shreesamarthnaigaon@gmail.com"), _branch_cell("PALGHAR EAST BRANCH", "9225390911", "shreesamarthpalghar@gmail.com")]], colWidths=[91*mm, 91*mm])
+    box(contact_tbl, LBLUE, 8, extra=[("LINEBETWEEN", (0, 0), (-1, -1), 0.8, NAVY), ("LINEBELOW", (0, 0), (-1, -1), 2, GOLD), ("VALIGN", (0, 0), (-1, -1), "MIDDLE")])
+
+    a_type = _pretty_type_label(payload.get("agreement_type") or "")
+    a_date = payload.get("agreement_date") or datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    meta_tbl = Table([[Paragraph(f"<b>TYPE OF WORK</b><br/><font size=10.5 color='#062750'><b>{a_type}</b></font>", value), Paragraph(f"<b>DATE</b><br/><font size=10.5>{a_date}</font>", value), Paragraph(f"<b>PLACE</b><br/><font size=10.5>{payload.get('place') or ''}</font>", value), Paragraph(f"<b>QUOTATION NO.</b><br/><font size=10.5>{payload.get('quotation_no') or payload.get('agreement_no') or '—'}</font>", value)]], colWidths=[62*mm, 36*mm, 40*mm, 44*mm])
+    box(meta_tbl, WHITE, 7, extra=[("INNERGRID", (0, 0), (-1, -1), 0.4, NAVY), ("VALIGN", (0, 0), (-1, -1), "MIDDLE")])
+
+    def party_block(role_title, name, addr, mobile, pan):
+        content = "<br/>".join(_split_addr_lines(name, addr))
+        contact = "   ·   ".join([x for x in ([f"Phone: {mobile}"] if mobile else []) + ([f"PAN: {pan}"] if pan else [])])
+        t = Table([[Paragraph(f"<b>{role_title}</b><br/><font size=8 color='#F4C542'>NAME &amp; ADDRESS</font>", label), Paragraph(content + (f"<br/><font size=8 color='#475569'>{contact}</font>" if contact else ""), value)]], colWidths=[46*mm, 136*mm])
+        return box(t, WHITE, 8, extra=[("BACKGROUND", (0, 0), (0, 0), NAVY)])
+
     prop_lines = []
-    if prop_addr:
-        prop_lines.append(f"<b>Address:</b> {prop_addr}")
-    if prop_area:
-        prop_lines.append(f"<b>Built-up Area:</b> {prop_area:g} sq. mtr")
-    if rrv:
-        prop_lines.append(f"<b>Ready Reckoner Value:</b> Rs. {rrv:,.2f} / sq. mtr")
-    property_tbl = Table([[
-        Paragraph("<b>DETAILS OF PREMISES</b>", label),
-        Paragraph("<br/>".join(prop_lines) or "—", value),
-    ]], colWidths=[50*mm, 132*mm])
-    property_tbl.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (0, 0), BRAND),
-        ("BACKGROUND", (1, 0), (1, 0), ACCENT_BG),
-        ("BOX", (0, 0), (-1, -1), 0.6, BRAND),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 10),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-        ("TOPPADDING", (0, 0), (-1, -1), 10),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
-    ]))
+    if payload.get("property_address"):
+        prop_lines.append(f"<b>Address:</b> {payload['property_address']}")
+    if payload.get("property_area_sqft"):
+        prop_lines.append(f"<b>Built-up Area:</b> {float(payload['property_area_sqft']):g} sq. mtr")
+    if payload.get("ready_reckoner_value"):
+        prop_lines.append(f"<b>Ready Reckoner Value:</b> {_inr(payload['ready_reckoner_value'])} / sq. mtr")
+    property_tbl = box(Table([[Paragraph("<b>DETAILS OF PREMISES</b>", label), Paragraph("<br/>".join(prop_lines) or "—", value)]], colWidths=[46*mm, 136*mm]), LBLUE, 8, extra=[("BACKGROUND", (0, 0), (0, 0), NAVY)])
 
-    # ---------- QUOTATION TABLE ----------
     rows, total = _quotation_rows(payload)
-    q_data = [["#", "PARTICULARS", "AMOUNT (Rs.)"]]
-    for i, (lbl, amt) in enumerate(rows, start=1):
-        q_data.append([str(i), lbl, f"{amt:,.2f}"])
-    q_data.append(["", "TOTAL", f"{total:,.2f}"])
+    q_data = [["#", "PARTICULARS", "AMOUNT"]] + [[str(i), lbl, _inr(amt)] for i, (lbl, amt) in enumerate(rows, start=1)] + [["", "TOTAL", _inr(total)]]
     q_tbl = Table(q_data, colWidths=[12*mm, 118*mm, 52*mm])
-    q_tbl.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), BRAND),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONTNAME", (0, 0), (-1, 0), _FONT_BOLD),
-        ("FONTNAME", (0, 1), (-1, -2), _FONT),
-        ("FONTSIZE", (0, 0), (-1, -1), 10),
-        ("ALIGN", (0, 0), (0, -1), "CENTER"),
-        ("ALIGN", (2, 0), (2, -1), "RIGHT"),
-        ("GRID", (0, 0), (-1, -1), 0.4, INNER_LINE),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, ROW_ALT]),
-        ("BACKGROUND", (0, -1), (-1, -1), GOLD),
-        ("FONTNAME", (0, -1), (-1, -1), _FONT_BOLD),
-        ("TEXTCOLOR", (0, -1), (-1, -1), DEEP_TEXT),
-        ("FONTSIZE", (0, -1), (-1, -1), 12),
-        ("TOPPADDING", (0, 0), (-1, -1), 8),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-    ]))
-    total_hint = Paragraph(
-        f"<font size=8 color='#64748b'>Total = Stamp Duty + Regn. Fee + DHC + Society Trf. Set + Other &amp; Service Chg</font>",
-        small,
-    )
+    q_tbl.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), NAVY), ("TEXTCOLOR", (0, 0), (-1, 0), WHITE), ("FONTNAME", (0, 0), (-1, 0), _FONT_BOLD), ("FONTNAME", (0, 1), (-1, -2), _FONT), ("TEXTCOLOR", (0, 1), (-1, -2), TEXT), ("FONTSIZE", (0, 0), (-1, -1), 9.5),
+                               ("ALIGN", (0, 0), (0, -1), "CENTER"), ("ALIGN", (2, 0), (2, -1), "RIGHT"), ("GRID", (0, 0), (-1, -1), 0.5, NAVY), ("ROWBACKGROUNDS", (0, 1), (-1, -2), [WHITE, LBLUE]),
+                               ("BACKGROUND", (0, -1), (-1, -1), GOLD), ("FONTNAME", (0, -1), (-1, -1), _FONT_BOLD), ("TEXTCOLOR", (0, -1), (-1, -1), colors.black), ("FONTSIZE", (0, -1), (-1, -1), 11.5), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
+    total_hint = Paragraph("Total = Stamp Duty + Regn. Fee + DHC + Society Trf. Set + Other &amp; Service Chg", small)
 
-    # ---------- DOCUMENTS REQ. ----------
+    # ---------- BANK ACCOUNT DETAILS (page 1, below total) ----------
+    bank_tbl = None
+    bank = payload.get("_bank")
+    if bank and payload.get("show_bank_details") is not False:
+        pairs = [(QUOTATION_BANK_LABELS[k], bank.get(k)) for k in QUOTATION_BANK_FIELDS if bank.get(k)]
+        if pairs:
+            body = Paragraph("<br/>".join(f"<font color='#062750'><b>{k}:</b></font> {v}" for k, v in pairs), value)
+            qr_cell = Paragraph("", small)
+            if payload.get("show_payment_qr") is not False and bank.get("qr_bytes"):
+                try:
+                    qr_cell = Table([[_RLImg(io.BytesIO(bank["qr_bytes"]), width=30*mm, height=30*mm, kind="proportional")], [Paragraph("<font color='#062750'><b>Scan to pay</b></font>", ParagraphStyle("qrl", parent=small, alignment=TA_CENTER))]])
+                    qr_cell.setStyle(TableStyle([("ALIGN", (0, 0), (-1, -1), "CENTER"), ("BOX", (0, 0), (-1, -1), 0.8, DGOLD), ("BACKGROUND", (0, 0), (-1, -1), WHITE)]))
+                except Exception:  # noqa: BLE001
+                    qr_cell = Paragraph("", small)
+            bank_tbl = Table([[Paragraph("<b>BANK ACCOUNT DETAILS</b>", label), ""], [body, qr_cell]], colWidths=[138*mm, 44*mm])
+            bank_tbl.setStyle(TableStyle([("SPAN", (0, 0), (1, 0)), ("BACKGROUND", (0, 0), (-1, 0), NAVY), ("BACKGROUND", (0, 1), (-1, 1), LBLUE), ("ROUNDEDCORNERS", [6, 6, 6, 6]), ("BOX", (0, 0), (-1, -1), 1.2, DGOLD), ("VALIGN", (0, 1), (-1, 1), "MIDDLE"),
+                                          ("LEFTPADDING", (0, 0), (-1, -1), 10), ("RIGHTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7)]))
+
+    # ---------- PAGE 2 ----------
     docs_text = payload.get("documents_required") or DEFAULT_QUOTATION_DOCS
-    doc_bullets = [f"•  {ln.strip()}" for ln in docs_text.split("\n") if ln.strip()]
-    docs_para = Paragraph("<br/>".join(doc_bullets), value)
-    docs_tbl = Table([[
-        Paragraph("<b>DOCUMENTS REQ.</b>", label),
-        docs_para,
-    ]], colWidths=[50*mm, 132*mm])
-    docs_tbl.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (0, 0), BRAND),
-        ("BACKGROUND", (1, 0), (1, 0), colors.white),
-        ("BOX", (0, 0), (-1, -1), 0.6, BRAND),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 10),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-        ("TOPPADDING", (0, 0), (-1, -1), 10),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
-    ]))
+    docs_tbl = box(Table([[Paragraph("<b>DOCUMENTS REQ.</b>", label), Paragraph("<br/>".join(f"•  {ln.strip()}" for ln in docs_text.split("\n") if ln.strip()), value)]], colWidths=[46*mm, 136*mm]), LBLUE, 8, extra=[("BACKGROUND", (0, 0), (0, 0), NAVY)])
+    LEGAL_SERVICES = ["Stamp Duty Registration", "Deed of Documents", "Sale Agreement", "Registered Rent Agreement", "Online Leave & License Agreement", "Partnership Deed", "Gift Deed", "Release Deed", "Will Deed", "Power of Attorney", "N.O.I. (Notice of Intimation)", "Newspaper Notification", "Gumasta License", "Udyam Aadhaar", "Food License",
+                      "MSEB Meter Transfer", "Property Tax Transfer", "Passport", "PAN Card", "Income Tax Return (ITR) Filing", "Trust Registration", "Society Registration", "P.C.C. (Police Clearance Certificate)", "Gazette (For Name Change)", "Domicile Certificate", "Income Certificate", "Non-Creamy Layer Certificate", "Senior Citizen Certificate", "Home Visit Service Available"]
+    ls_header = Table([[Paragraph("OUR LEGAL SERVICES", title_style)], [Paragraph("ALL TYPES OF STAMP DUTY &amp; REGISTRATION WORK DONE", sub_title)]], colWidths=[182*mm])
+    ls_header.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), NAVY), ("TOPPADDING", (0, 0), (-1, 0), 7), ("BOTTOMPADDING", (0, 0), (-1, 0), 1), ("TOPPADDING", (0, 1), (-1, 1), 0), ("BOTTOMPADDING", (0, 1), (-1, 1), 7), ("LINEABOVE", (0, 0), (-1, 0), 2, GOLD)]))
+    per_col = (len(LEGAL_SERVICES) + 2) // 3
+    ls_item = ParagraphStyle("lsi", parent=value, leading=13)
+    cols = [Paragraph("<br/>".join(f"<font color='#D4A017'><b>»</b></font>  {x}" for x in LEGAL_SERVICES[i*per_col:(i+1)*per_col]), ls_item) for i in range(3)]
+    ls_grid = box(Table([cols], colWidths=[60.66*mm]*3), WHITE, 9, extra=[("INNERGRID", (0, 0), (-1, -1), 0.4, NAVY)])
+    ls_website = Table([[Paragraph("<b>Website:  www.sconsultancy.in</b>", ParagraphStyle("lsw", parent=value_bold, fontSize=10.5, textColor=colors.black, alignment=TA_CENTER))]], colWidths=[182*mm])
+    ls_website.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), GOLD), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6), ("LINEBELOW", (0, 0), (-1, 0), 2, NAVY)]))
+    terms_src = payload.get("custom_terms") or "All figures are indicative and subject to final agreement. Government charges may vary at time of registration."
+    terms_tbl = box(Table([[Paragraph("<b>TERMS &amp; CONDITIONS</b>", label), Paragraph(str(terms_src).replace("\n", "<br/>"), value)]], colWidths=[46*mm, 136*mm]), WHITE, 8, extra=[("BACKGROUND", (0, 0), (0, 0), NAVY)])
 
-    # ---------- ASSEMBLE ----------
-    elements = [
-        header_tbl,
-        contact_tbl, Spacer(1, 8),
-        combined_tbl, Spacer(1, 8),
-        party_block(
-            "PURCHASER",
-            payload.get("party_second_name") or "—",
-            payload.get("party_second_address", ""),
-            payload.get("party_second_mobile", ""),
-            payload.get("party_second_pan", ""),
-        ),
-        Spacer(1, 6),
-        party_block(
-            "SELLER",
-            payload.get("party_first_name") or "—",
-            payload.get("party_first_address", ""),
-            payload.get("party_first_mobile", ""),
-            payload.get("party_first_pan", ""),
-        ),
-        Spacer(1, 8),
-        property_tbl, Spacer(1, 12),
-        q_tbl, Spacer(1, 4),
-        total_hint, Spacer(1, 12),
-        docs_tbl, Spacer(1, 16),
-        ls_header,
-        ls_grid,
-        ls_website,
-        Spacer(1, 12),
-        Paragraph("All figures are indicative and subject to final agreement. Government charges may vary at time of registration.", footer),
-        Spacer(1, 22),
-        Paragraph("_______________________________<br/><b>Authorised Signatory</b><br/>Shree Samarath Consultancy", value_bold),
-    ]
-    doc.build(elements)
+    elements = [header_tbl, contact_tbl, Spacer(1, 6), meta_tbl, Spacer(1, 6),
+                party_block("PURCHASER", payload.get("party_second_name") or "—", payload.get("party_second_address", ""), payload.get("party_second_mobile", ""), payload.get("party_second_pan", "")), Spacer(1, 5),
+                party_block("SELLER", payload.get("party_first_name") or "—", payload.get("party_first_address", ""), payload.get("party_first_mobile", ""), payload.get("party_first_pan", "")), Spacer(1, 6),
+                property_tbl, Spacer(1, 8), q_tbl, Spacer(1, 3), total_hint]
+    if bank_tbl is not None:
+        elements += [Spacer(1, 8), bank_tbl]
+    elements += [PageBreak(), docs_tbl, Spacer(1, 10), ls_header, ls_grid, ls_website, Spacer(1, 10), terms_tbl, Spacer(1, 8),
+                 Paragraph("All figures are indicative and subject to final agreement. Government charges may vary at time of registration.", footer), Spacer(1, 18),
+                 Paragraph(f"_______________________________<br/><b>Authorised Signatory</b><br/>{QUOTATION_COMPANY.title()}", value_bold)]
+    doc.build(elements, onFirstPage=_decor, onLaterPages=_decor)
     stream.seek(0)
     return stream.getvalue()
 
 
 def _generate_quotation_docx(payload: dict) -> bytes:
     from docx import Document
-    from docx.shared import Pt, RGBColor, Cm, Inches
+    from docx.shared import Pt, RGBColor, Cm, Inches, Mm
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.enum.table import WD_ALIGN_VERTICAL
     from docx.oxml.ns import qn
     from docx.oxml import OxmlElement
 
-    BRAND_RGB = RGBColor(0xEC, 0x48, 0x99)
-    GOLD_RGB = RGBColor(0xFD, 0xBA, 0x74)
-    DEEP_TEXT_RGB = RGBColor(0x83, 0x18, 0x43)
-    BRAND_HEX = "EC4899"
-    GOLD_HEX = "FDBA74"
-    ACCENT_HEX = "FFF1F2"
-    ROW_ALT_HEX = "FFEDD5"
+    BRAND_RGB = RGBColor(0x06, 0x27, 0x50)
+    GOLD_RGB = RGBColor(0xF4, 0xC5, 0x42)
+    DEEP_TEXT_RGB = RGBColor(0x11, 0x18, 0x27)
+    BRAND_HEX = "062750"
+    GOLD_HEX = "F4C542"
+    ACCENT_HEX = "EAF3FC"
+    ROW_ALT_HEX = "EAF3FC"
 
     def _shade(cell, hex_color):
         tc_pr = cell._tc.get_or_add_tcPr()
@@ -4137,10 +4000,10 @@ def _generate_quotation_docx(payload: dict) -> bytes:
     _shade(hdr_cell, BRAND_HEX)
     # Company name (big, first)
     p1 = hdr_cell.paragraphs[0]; p1.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r1 = p1.add_run("SHREE SAMARATH CONSULTANCY"); r1.bold = True; r1.font.size = Pt(22); r1.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    r1 = p1.add_run("SHREE SAMARTH CONSULTANCY"); r1.bold = True; r1.font.size = Pt(22); r1.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
     # MahaRERA in gold
     p2 = hdr_cell.add_paragraph(); p2.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r2 = p2.add_run("MahaRERA A031242502842"); r2.font.size = Pt(10); r2.font.color.rgb = RGBColor(0xD4, 0xAF, 0x37)
+    r2 = p2.add_run("MahaRERA A031242502842"); r2.font.size = Pt(10); r2.font.color.rgb = RGBColor(0xF4, 0xC5, 0x42)
     # "Party Details" smaller, below
     p3 = hdr_cell.add_paragraph(); p3.alignment = WD_ALIGN_PARAGRAPH.CENTER
     r3 = p3.add_run("Party Details"); r3.bold = True; r3.font.size = Pt(13); r3.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
@@ -4152,7 +4015,7 @@ def _generate_quotation_docx(payload: dict) -> bytes:
         ("PALGHAR EAST BRANCH", "9225390911", "shreesamarthpalghar@gmail.com"),
     ]):
         cell = contact_tbl.rows[0].cells[ci]
-        _shade(cell, "FFE4E6")  # rose-100 very light pink
+        _shade(cell, "EAF3FC")
         pl = cell.paragraphs[0]; pl.alignment = WD_ALIGN_PARAGRAPH.CENTER
         rl = pl.add_run(label); rl.bold = True; rl.font.size = Pt(10); rl.font.color.rgb = BRAND_RGB
         pm = cell.add_paragraph(); pm.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -4180,7 +4043,7 @@ def _generate_quotation_docx(payload: dict) -> bytes:
         _shade(left, BRAND_HEX); _shade(right, "FFFFFF")
         lp = left.paragraphs[0]
         r = lp.add_run("NAME & ADDRESS"); r.bold = True; r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF); r.font.size = Pt(10)
-        rp = left.add_paragraph(); rr = rp.add_run(role); rr.font.color.rgb = RGBColor(0xD4, 0xAF, 0x37); rr.font.size = Pt(9)
+        rp = left.add_paragraph(); rr = rp.add_run(role); rr.font.color.rgb = RGBColor(0xF4, 0xC5, 0x42); rr.font.size = Pt(9)
         addr_lines = _split_addr_lines(name, addr)
         for line in addr_lines:
             p = right.paragraphs[0] if line == addr_lines[0] else right.add_paragraph()
@@ -4231,11 +4094,28 @@ def _generate_quotation_docx(payload: dict) -> bytes:
     for c in total_cells: _shade(c, GOLD_HEX)
     tc0 = total_cells[0].paragraphs[0]; tc0.add_run("").bold = True
     tc1 = total_cells[1].paragraphs[0]; r1 = tc1.add_run("TOTAL"); r1.bold = True; r1.font.color.rgb = BRAND_RGB; r1.font.size = Pt(12)
-    tc2 = total_cells[2].paragraphs[0]; r2 = tc2.add_run(f"{total:,.2f}"); r2.bold = True; r2.font.color.rgb = BRAND_RGB; r2.font.size = Pt(12)
+    tc2 = total_cells[2].paragraphs[0]; r2 = tc2.add_run(_inr(total)); r2.bold = True; r2.font.color.rgb = RGBColor(0, 0, 0); r2.font.size = Pt(12)
+    r1.font.color.rgb = RGBColor(0, 0, 0)
     hint = d.add_paragraph()
     hr = hint.add_run("Total = Stamp Duty + Regn. Fee + DHC + Society Trf. Set + Other & Service Chg")
     hr.italic = True; hr.font.size = Pt(8); hr.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
-    d.add_paragraph()
+    bank = payload.get("_bank")
+    if bank and payload.get("show_bank_details") is not False:
+        pairs = [(QUOTATION_BANK_LABELS[k], bank.get(k)) for k in QUOTATION_BANK_FIELDS if bank.get(k)]
+        if pairs:
+            bt = d.add_table(rows=2, cols=2); bt.style = "Table Grid"
+            hc = bt.cell(0, 0).merge(bt.cell(0, 1)); _shade(hc, BRAND_HEX)
+            hr2 = hc.paragraphs[0].add_run("BANK ACCOUNT DETAILS"); hr2.bold = True; hr2.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+            left, right = bt.cell(1, 0), bt.cell(1, 1); _shade(left, ACCENT_HEX); _shade(right, ACCENT_HEX)
+            for k, v in pairs:
+                pp = left.add_paragraph(); kr = pp.add_run(f"{k}: "); kr.bold = True; kr.font.color.rgb = BRAND_RGB; pp.add_run(str(v))
+            if payload.get("show_payment_qr") is not False and bank.get("qr_bytes"):
+                try:
+                    right.paragraphs[0].add_run().add_picture(io.BytesIO(bank["qr_bytes"]), width=Mm(30))
+                    right.add_paragraph("Scan to pay")
+                except Exception:  # noqa: BLE001
+                    pass
+    d.add_page_break()
 
     # Documents block
     docs_tbl = d.add_table(rows=1, cols=2)
@@ -4294,7 +4174,7 @@ def _generate_quotation_docx(payload: dict) -> bytes:
     sig = d.add_paragraph()
     sr = sig.add_run("_______________________________"); sr.font.size = Pt(10)
     sig2 = d.add_paragraph(); sr2 = sig2.add_run("Authorised Signatory"); sr2.bold = True; sr2.font.size = Pt(10)
-    sig3 = d.add_paragraph(); sr3 = sig3.add_run("Shree Samarath Consultancy"); sr3.font.size = Pt(10)
+    sig3 = d.add_paragraph(); sr3 = sig3.add_run("Shree Samarth Consultancy"); sr3.font.size = Pt(10)
 
     stream = io.BytesIO(); d.save(stream); stream.seek(0)
     return stream.getvalue()
@@ -4490,6 +4370,7 @@ async def download_saved_quotation_pdf(qid: str, user: dict = Depends(require_ro
         raise HTTPException(404, "Not found")
     if not d:
         raise HTTPException(404, "Not found")
+    d = await _attach_quotation_bank(d)
     pdf = _generate_quotation_pdf(d)
     filename = f"quotation_{d.get('quotation_no', qid).replace('/', '_')}.pdf"
     return StreamingResponse(iter([pdf]), media_type="application/pdf",
@@ -4504,6 +4385,7 @@ async def download_saved_quotation_docx(qid: str, user: dict = Depends(require_r
         raise HTTPException(404, "Not found")
     if not d:
         raise HTTPException(404, "Not found")
+    d = await _attach_quotation_bank(d)
     docx = _generate_quotation_docx(d)
     filename = f"quotation_{d.get('quotation_no', qid).replace('/', '_')}.docx"
     return StreamingResponse(iter([docx]),
@@ -4529,8 +4411,10 @@ async def share_saved_quotation(
     if not d:
         raise HTTPException(404, "Not found")
     if payload.kind == "quotation_docx":
+        d = await _attach_quotation_bank(d)
         data = _generate_quotation_docx(d)
     else:
+        d = await _attach_quotation_bank(d)
         data = _generate_quotation_pdf(d)
     hint = f"quotation_{d.get('quotation_no', qid).replace('/', '_')}"
     stored = await _store_shared_file(data=data, kind=payload.kind, filename_hint=hint, user=user)
@@ -4549,7 +4433,8 @@ async def quotation_preview_pdf(
     payload: AgreementIn,
     user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive")),
 ):
-    pdf = _generate_quotation_pdf(payload.model_dump())
+    _qp = await _attach_quotation_bank(payload.model_dump())
+    pdf = _generate_quotation_pdf(_qp)
     return StreamingResponse(
         iter([pdf]),
         media_type="application/pdf",
@@ -4562,7 +4447,8 @@ async def quotation_preview_docx(
     payload: AgreementIn,
     user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive")),
 ):
-    docx_bytes = _generate_quotation_docx(payload.model_dump())
+    _qp = await _attach_quotation_bank(payload.model_dump())
+    docx_bytes = _generate_quotation_docx(_qp)
     return StreamingResponse(
         iter([docx_bytes]),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -4578,6 +4464,7 @@ async def saved_agreement_quotation_pdf(aid: str, user: dict = Depends(require_r
         raise HTTPException(404, "Not found")
     if not doc:
         raise HTTPException(404, "Not found")
+    doc = await _attach_quotation_bank(doc)
     pdf = _generate_quotation_pdf(doc)
     filename = f"quotation_{doc.get('agreement_no', aid)}.pdf"
     return StreamingResponse(
@@ -4594,6 +4481,7 @@ async def saved_agreement_quotation_docx(aid: str, user: dict = Depends(require_
         raise HTTPException(404, "Not found")
     if not doc:
         raise HTTPException(404, "Not found")
+    doc = await _attach_quotation_bank(doc)
     docx_bytes = _generate_quotation_docx(doc)
     filename = f"quotation_{doc.get('agreement_no', aid)}.docx"
     return StreamingResponse(
@@ -4711,9 +4599,11 @@ async def share_quotation(
     body = payload.model_dump()
     fmt = body.pop("share_format", "pdf")
     if fmt == "docx":
+        body = await _attach_quotation_bank(body)
         data = _generate_quotation_docx(body)
         kind = "quotation_docx"
     else:
+        body = await _attach_quotation_bank(body)
         data = _generate_quotation_pdf(body)
         kind = "quotation_pdf"
     hint = f"quotation_{(body.get('party_second_name') or body.get('party_first_name') or 'client')}"
@@ -4751,9 +4641,11 @@ async def share_saved_agreement(
         data = generate_agreement_pdf(doc, COMPANY_INFO)
         hint = f"agreement_{doc.get('agreement_no', aid)}"
     elif kind == "quotation_pdf":
+        doc = await _attach_quotation_bank(doc)
         data = _generate_quotation_pdf(doc)
         hint = f"quotation_{doc.get('agreement_no', aid)}"
     else:
+        doc = await _attach_quotation_bank(doc)
         data = _generate_quotation_docx(doc)
         hint = f"quotation_{doc.get('agreement_no', aid)}"
     stored = await _store_shared_file(data=data, kind=kind, filename_hint=hint, user=user)
@@ -6759,6 +6651,9 @@ async def create_bill(payload: BillIn, user: dict = Depends(require_role(*BILL_R
     body = payload.model_dump()
     if not body.get("bill_no"):
         body["bill_no"] = await _next_bill_no()
+        while await db.bills.find_one({"bill_no": body["bill_no"]}):
+            prefix, _, seq = body["bill_no"].rpartition("/")
+            body["bill_no"] = f"{prefix}/{int(seq) + 1:04d}" if seq.isdigit() else f"{body['bill_no']}-1"
     else:
         existing = await db.bills.find_one({"bill_no": body["bill_no"]})
         if existing:
@@ -6851,8 +6746,8 @@ async def update_bill(bid: str, payload: BillIn, user: dict = Depends(require_ro
     new_bank = _bill_clean_bank(body.get("bank")) if body.get("bank") is not None else None
     if body.get("signatory_name") and new_company is not None:
         new_company["signatory_name"] = body["signatory_name"]
-    company_changed = new_company is not None and new_company != (existing.get("company") or {})
-    bank_changed = new_bank is not None and new_bank != (existing.get("bank") or {})
+    company_changed = new_company is not None and new_company != (_bill_clean_company(existing.get("company")) or {})
+    bank_changed = new_bank is not None and new_bank != _bill_clean_bank(existing.get("bank"))
     if (company_changed or bank_changed) and not (await _bill_perms(user)).get("edit_company_bank"):
         raise HTTPException(403, "You need the 'Edit Invoice Company & Bank Details' permission to change the company or bank details on this invoice.")
     if not existing.get("company") and new_company is None:
@@ -6882,7 +6777,10 @@ async def update_bill(bid: str, payload: BillIn, user: dict = Depends(require_ro
     body["updated_by_id"] = user.get("id")
     body["updated_by_name"] = user.get("name") or user.get("email")
     entry = {"at": now_iso(), "at_ist": _ist_now().strftime("%Y-%m-%d %H:%M IST"), "by_id": user.get("id"), "by_name": user.get("name") or user.get("email"), "changes": changes}
-    await db.bills.update_one({"_id": ObjectId(bid)}, {"$set": body, "$push": {"edit_history": entry}})
+    update: dict = {"$set": body}
+    if changes or not existing.get("company"):
+        update["$push"] = {"edit_history": entry}
+    await db.bills.update_one({"_id": ObjectId(bid)}, update)
     d = await db.bills.find_one({"_id": ObjectId(bid)})
     return _bill_out(d)
 
@@ -12907,7 +12805,7 @@ def _mask_account(v) -> str:
 
 def _bill_diff(old: dict, new: dict) -> list:
     changes = []
-    skip = {"updated_at", "updated_by_id", "updated_by_name", "edit_history", "_id", "created_at", "created_by_id", "created_by_name", "qr_data_url", "amount_in_words"}
+    skip = {"updated_at", "updated_by_id", "updated_by_name", "edit_history", "_id", "created_at", "created_by_id", "created_by_name", "qr_data_url", "amount_in_words", "details_verified", "details_verified_by", "details_verified_at", "verification_required"}
     for k in sorted(set(old) | set(new)):
         if k in skip:
             continue
@@ -13268,6 +13166,83 @@ async def download_bill_docx(bid: str, user: dict = Depends(require_role(*BILL_R
     filename = f"Sale_Invoice_{(d.get('bill_no') or bid).replace('/', '-')}.docx"
     return StreamingResponse(iter([data]), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
+
+
+
+
+# ---------- Quotation Settings → Bank Account Details (Super Admin / Admin) ----------
+class QuotationBankIn(BaseModel):
+    account_holder: str = "Shree Samarth Consultancy"
+    bank_name: Optional[str] = ""
+    account_number: Optional[str] = ""
+    confirm_account_number: Optional[str] = ""
+    ifsc: Optional[str] = ""
+    branch_name: Optional[str] = ""
+    account_type: Optional[Literal["Current", "Savings", ""]] = ""
+    upi_id: Optional[str] = ""
+    qr_url: Optional[str] = ""
+    is_default: Optional[bool] = False
+    is_active: Optional[bool] = True
+
+
+def _qbank_out(d: dict) -> dict:
+    o = doc_to_out(dict(d))
+    o["account_number_masked"] = _mask_account(o.get("account_number"))
+    return o
+
+
+@api.get("/legal/quotation-settings/bank-accounts")
+async def quotation_banks_list(user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "legal", "document_executive", "accountant"))):
+    docs = await db.quotation_bank_accounts.find({}).sort("created_at", 1).to_list(50)
+    full = user["role"] in ("super_admin", "admin")
+    return {"items": [(_qbank_out(d) if full else {**_qbank_out(d), "account_number": _mask_account(d.get("account_number"))}) for d in docs], "can_manage": full}
+
+
+async def _qbank_validate(p: QuotationBankIn) -> dict:
+    body = p.model_dump()
+    if body["account_number"] and body["confirm_account_number"] and body["account_number"] != body["confirm_account_number"]:
+        raise HTTPException(400, "Account number and confirmation do not match")
+    if body["account_number"] and not re.fullmatch(r"[0-9]{6,20}", body["account_number"]):
+        raise HTTPException(400, "Account number must be 6–20 digits")
+    if body["ifsc"] and not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", body["ifsc"].upper()):
+        raise HTTPException(400, "IFSC must look like HDFC0001234")
+    body["ifsc"] = body["ifsc"].upper()
+    body.pop("confirm_account_number", None)
+    return body
+
+
+@api.post("/legal/quotation-settings/bank-accounts")
+async def quotation_bank_create(p: QuotationBankIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    body = await _qbank_validate(p)
+    body.update({"created_at": now_iso(), "created_by": user.get("name", "")})
+    if body["is_default"] or await db.quotation_bank_accounts.count_documents({}) == 0:
+        await db.quotation_bank_accounts.update_many({}, {"$set": {"is_default": False}})
+        body["is_default"] = True
+    res = await db.quotation_bank_accounts.insert_one(body)
+    return _qbank_out(await db.quotation_bank_accounts.find_one({"_id": res.inserted_id}))
+
+
+@api.put("/legal/quotation-settings/bank-accounts/{aid}")
+async def quotation_bank_update(aid: str, p: QuotationBankIn, user: dict = Depends(require_role("super_admin", "admin"))):
+    oid = _oid_or_none(aid)
+    if not oid or not await db.quotation_bank_accounts.find_one({"_id": oid}):
+        raise HTTPException(404, "Bank account not found")
+    body = await _qbank_validate(p)
+    body.update({"updated_at": now_iso(), "updated_by": user.get("name", "")})
+    if body["is_default"]:
+        await db.quotation_bank_accounts.update_many({"_id": {"$ne": oid}}, {"$set": {"is_default": False}})
+    await db.quotation_bank_accounts.update_one({"_id": oid}, {"$set": body})
+    return _qbank_out(await db.quotation_bank_accounts.find_one({"_id": oid}))
+
+
+@api.patch("/legal/quotation-settings/bank-accounts/{aid}/active")
+async def quotation_bank_toggle(aid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    oid = _oid_or_none(aid)
+    d = await db.quotation_bank_accounts.find_one({"_id": oid}) if oid else None
+    if not d:
+        raise HTTPException(404, "Bank account not found")
+    await db.quotation_bank_accounts.update_one({"_id": oid}, {"$set": {"is_active": not d.get("is_active", True), "updated_at": now_iso()}})
+    return _qbank_out(await db.quotation_bank_accounts.find_one({"_id": oid}))
 
 
 # ---------- Router registration (must be last, after all endpoints) ----------

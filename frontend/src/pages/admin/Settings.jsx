@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import ChangePasswordCard from "@/components/ChangePasswordCard";
 import SystemSettingsCard from "@/components/SystemSettingsCard";
 import CompanySettingsCard from "@/components/CompanySettingsCard";
+import QuotationBankSettings from "@/components/legal/QuotationBankSettings";
 
 function EndpointRow({ label, path, icon: Icon, hint, testKey }) {
   const url = `${API}${path}`;
@@ -68,6 +69,7 @@ export default function Settings() {
       </div>
 
       <CompanySettingsCard />
+      <QuotationBankSettings />
 
       <SystemSettingsCard />
 

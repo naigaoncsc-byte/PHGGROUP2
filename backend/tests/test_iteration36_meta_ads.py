@@ -15,7 +15,7 @@ ADMIN = ("admin@propertyhubs.com", "PhG@2026#Launch!7Q")
 MGR = ("test_mgr_a@propertyhubs.com", "TestPass@2026#")
 TC = ("test_tc_a@propertyhubs.com", "TestPass@2026#")
 LOC = {"lat": 19.391, "lng": 72.8397, "accuracy": 20, "address": "Test"}
-LISTING_ID = "6ab6ba472b3976ba4b40dd56"
+LISTING_ID = "6a4fe05f84a9b34c58af7dd7"
 ST: dict = {"drafts": [], "leads": []}
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
 
@@ -48,7 +48,7 @@ def tc():
 
 
 def _new_draft(admin, pid=LISTING_ID):
-    r = admin.post(f"{API}/ads/drafts", json={"property_source": "listing", "property_id": pid, "kind": "paid_campaign", "name": f"TEST_ad_{uuid.uuid4().hex[:6]}"}, timeout=30)
+    r = admin.post(f"{API}/ads/drafts", json={"property_source": "property", "property_id": pid, "kind": "paid_campaign", "name": f"TEST_ad_{uuid.uuid4().hex[:6]}"}, timeout=30)
     assert r.status_code == 200, r.text
     d = r.json()
     ST["drafts"].append(d["id"])
@@ -111,7 +111,7 @@ def test_permissions_matrix(admin):
 
 def test_telecaller_denied_and_override(admin, tc):
     assert tc.get(f"{API}/ads/drafts", timeout=30).status_code == 403
-    assert tc.post(f"{API}/ads/drafts", json={"property_source": "listing", "property_id": LISTING_ID}, timeout=30).status_code == 403
+    assert tc.post(f"{API}/ads/drafts", json={"property_source": "property", "property_id": LISTING_ID}, timeout=30).status_code == 403
     assert tc.get(f"{API}/ads/me-permissions", timeout=30).status_code == 200
     uid = tc.get(f"{API}/auth/me", timeout=30).json().get("id")
     assert uid
@@ -119,14 +119,14 @@ def test_telecaller_denied_and_override(admin, tc):
     try:
         r = admin.put(f"{API}/ads/permissions/user/{uid}", json={"override": {"draft": True}}, timeout=30)
         assert r.status_code == 200 and r.json()["effective"]["draft"] is True
-        r = tc.post(f"{API}/ads/drafts", json={"property_source": "listing", "property_id": LISTING_ID, "name": "TEST_tc_draft"}, timeout=30)
+        r = tc.post(f"{API}/ads/drafts", json={"property_source": "property", "property_id": LISTING_ID, "name": "TEST_tc_draft"}, timeout=30)
         assert r.status_code == 200, r.text
         ST["drafts"].append(r.json()["id"])
         # telecaller cannot delete
         assert tc.delete(f"{API}/ads/drafts/{r.json()['id']}", timeout=30).status_code == 403
     finally:
         admin.put(f"{API}/ads/permissions/user/{uid}", json={"override": {}}, timeout=30)
-    assert tc.post(f"{API}/ads/drafts", json={"property_source": "listing", "property_id": LISTING_ID}, timeout=30).status_code == 403
+    assert tc.post(f"{API}/ads/drafts", json={"property_source": "property", "property_id": LISTING_ID}, timeout=30).status_code == 403
     assert tc.get(f"{API}/ads/leads", timeout=30).status_code == 403
 
 

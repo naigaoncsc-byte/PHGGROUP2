@@ -1,0 +1,42 @@
+{
+  "summary": "Tested the Sale Bill / Invoice edit module (API and UI) and retested the 5 Meta Ads fixes. Backend: 13/13 pytest cases pass across all requested flows: bills permissions (me/matrix/PUT 403), manager enforcement (edit_invoice, then company/bank 403), company/bank defaults CRUD with a single default and manager 403, legacy 0002 flow (409 for pdf/docx/PATCH, then verify, masked history, PDF+DOCX filenames and content checked with pypdf/python-docx), 0001 line items (88100 / 75500 / 12600 / amount in words / balance / status), QR regenerated on UPI change and cleared on empty UPI, company rename in history, edits isolated from other bills and defaults, duplicate bill_no 400, create bill using default snapshots then delete, assets upload, history reversed. Meta: webhook_url, verify_token, http:// 400, idempotency key reused across ads and versions 409, unavailable property warning and submit-review 400. Frontend passed: list icons, detail page, legacy 0003 banner + toast + redirect to edit, edit form live totals, dirty flag, cancel confirm, confirm-save-then-docx download, company-bank page + dialog, manager read-only view, permissions matrix, mobile 390 with no overflow, Meta language preview + set-language, dry-run label, data-ok flags. Found 1 backend bug (spurious history entries) and 3 minor UI issues.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "PATCH /api/bills/{id}", "issue": "_bill_diff logs 'details_verified_at' and 'details_verified_by' as changed to '—' on every save of an already-verified bill. BillIn has no such keys, so new.get() is None. $set does not unset them, so the DB stays correct, but every history entry is noisy, and a save with no real changes still pushes a history entry. Fix: add details_verified, details_verified_by and details_verified_at to the skip set in _bill_diff (or copy them over from existing), and skip $push when changes == []."},
+      {"endpoint": "PATCH /api/bills/{id} (company/bank change detection)", "issue": "Code review, not reproduced. company_changed compares the cleaned payload (None→'') with the raw stored snapshot. If a company profile or bank account is saved with null fields (the Pydantic Optional[str] fields accept null), bills created from it hold None values. Any later save would then count as a company/bank change and give a 403 to roles without edit_company_bank (admin by default). Normalise the existing snapshot with _bill_clean_company/_bill_clean_bank before comparing."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "BillForm (direct URL /admin/bills/:id/edit)", "issue": "A manager without edit_invoice can open the edit URL directly and sees an enabled 'Save Changes' button. The company fields are correctly disabled, and the server rejects the save with 403. The page should be read-only or redirect when perms.edit_invoice is false.", "selector": "[data-testid=bill-save-btn]", "priority": "MEDIUM"},
+      {"component": "CompanyBankSection verification banner", "issue": "On the legacy bill edit page, the bold word 'current' in the banner text sits in its own flex column, so the sentence breaks into 3 columns ('...pre-filled from the | current | defaults for your review...'). Wrap the text in one span/p.", "selector": "[data-testid=bill-verify-banner]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Bill edit form – mobile 390px", "issues": ["The sticky footer action bar (Preview PDF / Print / Download PDF / Download Word / WhatsApp / Save) wraps into 3 rows, about 190px or 23% of the viewport, and covers form fields. Collapse the secondary actions into a menu on mobile.", "The legacy bill shows '• unsaved changes' straight after load. This is intended because defaults are pre-filled, but the meaning could be clearer."]},
+      {"screen": "Bill edit form", "issues": ["Profile and bank pickers are native <select>, not the shadcn Select used elsewhere.", "The Cancel button shows an amber background on focus/hover, which does not match the other outline buttons."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration37_invoice_edit.py", "/app/backend/tests/iter37_cleanup.py", "/app/test_reports/pytest/iteration37.xml"],
+  "action_items": [
+    "Exclude details_verified* from _bill_diff and don't push empty-change history entries",
+    "Normalise the stored company/bank snapshot before change detection in update_bill (null vs '')",
+    "Make BillForm read-only or redirect when the user lacks edit_invoice",
+    "Fix the verification banner text layout (single text node)",
+    "Compact the mobile sticky footer on BillForm",
+    "Update /app/backend/tests/test_iteration36_meta_ads.py: its LISTING_ID 6ab6ba472b3976ba4b40dd56 is 'unpublished', so submit-review is now (correctly) blocked. Use an available property such as 6a4fe05f84a9b34c58af7dd7 (source 'property')."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 13k+ lines. The bills/invoice block should go into its own module (routers/bills.py).",
+    "billDownload.js calls URL.revokeObjectURL right after a.click(). This works in Chromium but can cancel downloads in Safari/Firefox; wrap it in setTimeout.",
+    "_next_bill_no uses count_documents+1, so deleting a bill can produce a duplicate number; create_bill does not check for clashes when bill_no is auto-generated.",
+    "PDF endpoint calls _bill_require(download) after loading the bill, while the docx endpoint checks it before. Behaviour is the same, but the order should be consistent."
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration37_invoice_edit.py", "/app/backend/tests/iter37_cleanup.py"],
+  "success_rate": {"backend": "100% (13/13 tests; 1 minor history-diff bug found by inspection)", "frontend": "~92% (all flows work; 1 medium and 1 low UI issue)"},
+  "seed_data_creation": "None kept. Created and deleted: TEST_ bank account, TEST_ company profiles (API and UI), QA bill 'TEST_QA New', TEST_ad_* drafts. Bill 0002 (6ab574dbf06bdee9a02c5791) is now VERIFIED with company 'Property Hub Group' + HDFC (as the brief requested). Bill 0003 and both TESTDX bills are untouched legacy bills. Bill 0001 content was restored (87100, 'Property Hub Group — Vasai', ICICI, upi phg@icici), but its edit_history now has ~17 extra test entries. HDFC default bank was re-saved with identical values (updated_at changed). The bills permission doc was deleted again, so the matrix uses code defaults as it did originally.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: cd /app/backend && REACT_APP_BACKEND_URL=... pytest tests/test_iteration37_invoice_edit.py -n 0. The legacy test skips once 0002 is verified. Use 0003 / TESTDX bills for legacy UI checks. Meta draft tests must use property source 'property' id 6a4fe05f84a9b34c58af7dd7 (available); the listing 6ab6ba47... is unpublished and now blocked at submit-review. Login needs GPS; a single session per user."
+}

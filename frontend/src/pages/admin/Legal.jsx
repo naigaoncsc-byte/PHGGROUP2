@@ -12,6 +12,7 @@ import { Plus, Download, Eye, Trash2, ShieldAlert, ScrollText, FileSignature, Cl
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
+import { QuotationBankPicker } from "@/components/legal/QuotationBankPicker";
 import { API } from "@/lib/api";
 import PhoneInput, { validatePhone } from "@/components/PhoneInput";
 import { ExportImportBar } from "@/components/ExportImportBar";
@@ -29,6 +30,7 @@ const EMPTY = {
   agreement_value: 0, downpayment: 0, government_value: 0, stamp_duty: 0, regn_fee: 0, dhc: 0, society_trf_set: 0, other_service_chg: 0,
   documents_required: "PAN CARD / ADHAR CARD COPY\nPHOTO\nSHARE CERTIFICATE\nSOC. MAINTENANCE BILL & SOC CERTIFICATE\nELECTRICITY BILL\nPROPERTY TAX\nASSESSMENT CERTIFICATE\nLOAN OUTSTANDING STATEMENT",
   quotation_base: "higher", stamp_duty_pct: 0, regn_fee_pct: 0,
+  bank_account_id: "", show_bank_details: true, show_payment_qr: true,
 };
 
 const BUILTIN_TYPES = { sale: "Sale Agreement", rent: "Rental Agreement", leave_license: "Leave & License", manual: "Manual / Custom" };
@@ -105,8 +107,8 @@ export default function AdminLegal() {
       }
       const url = res.data.share_url;
       const label = (shareCtx.source === "quotation" || shareCtx.source === "saved_quotation")
-        ? `Hi, please find your quotation from Shree Samarath Consultancy here:\n${url}\n\nRegards,\nShree Samarath Consultancy`
-        : `Hi, please find your ${shareCtx.title} from Shree Samarath Consultancy here:\n${url}\n\nRegards,\nShree Samarath Consultancy`;
+        ? `Hi, please find your quotation from Shree Samarth Consultancy here:\n${url}\n\nRegards,\nShree Samarth Consultancy`
+        : `Hi, please find your ${shareCtx.title} from Shree Samarth Consultancy here:\n${url}\n\nRegards,\nShree Samarth Consultancy`;
       const wa = `https://wa.me/${waNumber}?text=${encodeURIComponent(label)}`;
       window.open(wa, "_blank", "noopener");
       toast.success("Opening WhatsApp — the link is copied in the message.");
@@ -224,6 +226,7 @@ export default function AdminLegal() {
       society_trf_set: q.society_trf_set || 0,
       other_service_chg: q.other_service_chg || 0,
       quotation_base: q.quotation_base || "higher",
+      bank_account_id: q.bank_account_id || "", show_bank_details: q.show_bank_details !== false, show_payment_qr: q.show_payment_qr !== false,
       stamp_duty_pct: q.stamp_duty_pct || 0,
       regn_fee_pct: q.regn_fee_pct || 0,
       documents_required: q.documents_required || EMPTY.documents_required,
@@ -325,6 +328,7 @@ export default function AdminLegal() {
         stamp_duty_pct: Number(form.stamp_duty_pct) || 0,
         regn_fee_pct: Number(form.regn_fee_pct) || 0,
         quotation_base: form.quotation_base || "higher",
+        bank_account_id: form.bank_account_id || "", show_bank_details: form.show_bank_details !== false, show_payment_qr: form.show_payment_qr !== false,
       };
       const { data } = await api.post("/legal/agreements", payload);
       toast.success(`Agreement created — ${data.agreement_no}`);
@@ -374,6 +378,7 @@ export default function AdminLegal() {
     quotation_base: form.quotation_base || "higher",
     stamp_duty_pct: Number(form.stamp_duty_pct) || 0,
     regn_fee_pct: Number(form.regn_fee_pct) || 0,
+    bank_account_id: form.bank_account_id || "", show_bank_details: form.show_bank_details !== false, show_payment_qr: form.show_payment_qr !== false,
   });
 
   // Base value used for percentage-based stamp duty / regn fee calc
@@ -886,6 +891,7 @@ export default function AdminLegal() {
                 <div><Label className="text-xs">Society trf. set (Rs.)</Label><Input type="number" value={form.society_trf_set} onChange={(e) => setForm({ ...form, society_trf_set: e.target.value })} data-testid="q-soctrf" /></div>
                 <div><Label className="text-xs">Other &amp; service chg (Rs.)</Label><Input type="number" value={form.other_service_chg} onChange={(e) => setForm({ ...form, other_service_chg: e.target.value })} data-testid="q-other" /></div>
               </div>
+              <QuotationBankPicker form={form} setForm={setForm} />
               <div className="grid gap-2 mt-3 md:grid-cols-2 items-end">
                 <div>
                   <Label className="text-xs">Documents required <span className="text-muted-foreground">(one per line)</span></Label>
