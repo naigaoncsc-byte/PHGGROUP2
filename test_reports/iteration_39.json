@@ -1,0 +1,57 @@
+{
+  "summary": "Tested the WhatsApp Client Retention module end to end in Click-to-Chat mode: backend through a 26-test pytest suite and the UI through Playwright as super admin. 21 of 26 backend tests passed. The 5 failures are real defects: (1) deleted customers still come back from GET /api/retention/customers and so still show in the UI list; (2) sales/staff users can act on messages for customers with no assigned staff (open RBAC hole); (3) referral create/update/convert/request-referral skip the customer scope check; (4) a festival's custom 'message' is ignored when scheduling; (5) adding or enabling a festival does not schedule greetings for existing customers. Everything else in the brief works: schedule generation (no past dates, no duplicate (event,date), home_anniversary at least possession+365 days), opt-out and Do-Not-Contact cancellation, 409 on consent/already-sent, wa.me links, edit/reschedule/preview/cancel, idempotent import-leads, templates/festivals CRUD and RBAC, referral to CRM lead with no duplicates, dashboard and filters, and cron (401 without the secret, 200 queued with it). UI checks: all 7 tabs, add customer, compose, Open WhatsApp link and Mark sent, message actions, template edit kept after reload, festival add/delete, referral convert showing the CRM lead link, settings pause saved, and the 'Not configured — Click-to-Chat mode' text all work. Regression: /admin/leads, /admin/tasks and /admin/bills load, and /api/daily-agenda returns 200.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/retention/messages/{id}/action", "issue": "RBAC hole. The guard `m.get('assigned_staff_id') not in (user['id'], '')` lets any staff role (sales/telecaller/reception) preview, edit, reschedule, cancel or mark_sent ANY message whose customer has no assigned staff, including customers outside their scope. Verified: a sales_executive got 200 on preview of another customer's message. Fix: check the customer against _ret_scope(user), or require assigned_staff_id == user.id or created_by == user.id.", "priority": "HIGH"},
+      {"endpoint": "GET /api/retention/customers", "issue": "Soft-deleted customers (deleted_at set) are still returned, so they show in the Customers tab and in the Referrals customer picker. The query has no {'deleted_at': {'$exists': False}} filter. Also, the duplicate-mobile check in POST /retention/customers and import-leads/import-file counts deleted customers, so a deleted customer's number can never be added again (409).", "priority": "HIGH"},
+      {"endpoint": "POST/PUT /api/retention/referrals, POST /api/retention/referrals/{id}/convert, POST /api/retention/customers/{id}/request-referral", "issue": "No _ret_scope check. Any staff user can create a referral on any customer_id (verified: sales got 200 for an out-of-scope customer), and can update or convert any referral by id. request-referral loads the customer without scope; the message create step then returns 404, but the 409 consent check runs first and leaks information.", "priority": "MEDIUM"}
+    ],
+    "minor": [
+      {"endpoint": "_ret_build_schedule (festivals)", "issue": "A festival's custom `message` (and the image only partly) is never used. The scheduled body always comes from the generic 'festival' template, so the 'Greeting message' field in the Festival dialog does nothing."},
+      {"endpoint": "POST/PUT /api/retention/festivals", "issue": "Creating or enabling a festival does not schedule greetings for existing customers. Messages are only built when a customer is created or updated, so festival dates added later never reach the existing customer base. Deleting or disabling a festival does not cancel its already-scheduled messages either."},
+      {"endpoint": "POST /api/retention/messages/{id}/action mark_sent", "issue": "For yearly events (birthday, marriage_anniversary, home_anniversary), next year's message is only rebuilt after an API send (dispatcher). A manual mark_sent never schedules the next occurrence, so in Click-to-Chat mode yearly greetings stop after one year."},
+      {"endpoint": "POST /api/retention/messages/{id}/action reschedule/edit", "issue": "Reschedule accepts past dates and can bring a cancelled message (e.g. one for an opted-out customer) back to 'scheduled'. There is no consent check and no 'status in open' check. The dispatcher later marks it skipped_consent, but the state is wrong."},
+      {"endpoint": "GET /api/retention/dashboard", "issue": "The 'sent', 'delivered' and 'failed' cards count all-time messages and ignore date_from/date_to."},
+      {"endpoint": "retention_referrals", "issue": "There is no DELETE endpoint for referrals, so test or wrong referrals cannot be removed from the UI or API."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Dashboard date presets (Today/Tomorrow/This week/This month)", "issue": "preset() uses new Date().toISOString(), which is UTC. Between 00:00 and 05:30 IST it sends the previous day (it was 2026-12-16 while IST was 2026-12-17 00:25 during testing). Build the date in IST/local time instead.", "selector": "[data-testid^='ret-filter-']", "priority": "MEDIUM"},
+      {"component": "Customers list", "issue": "Deleted customers are shown (backend bug above). There is also no delete or opt-out quick action button in the UI, although DELETE exists for admins.", "selector": "[data-testid^='ret-cust-']", "priority": "MEDIUM"},
+      {"component": "ComposeDialog", "issue": "The body, date and attachments are not reset when the dialog is opened for a different customer; only the result is reset.", "selector": "[data-testid='ret-compose-body']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Referrals list", "issues": ["Empty requirement/budget fields render as '· · ·' separators", "There is no assigned-staff selector in the referral dialog (the backend supports assigned_staff_id)"]},
+      {"screen": "Messages tab", "issues": ["The reschedule time input has no data-testid", "The status filter and dashboard filters use native <select> and date inputs instead of the shadcn Select/Calendar used elsewhere"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration39_retention.py", "/app/test_reports/pytest/pytest_iter39.xml"],
+  "action_items": [
+    "Fix the RBAC hole in ret_message_action: scope by customer (_ret_scope), not by assigned_staff_id in (user, '')",
+    "Exclude deleted_at customers in GET /retention/customers, and in the duplicate-mobile checks of create/import",
+    "Apply _ret_scope to referral create/update/convert and to request-referral",
+    "Use the festival's custom message/image when scheduling festival greetings",
+    "On festival create/update/enable, schedule greetings for existing consented customers; on delete/disable, cancel open messages for that festival",
+    "After mark_sent on a yearly event, schedule the next year's occurrence",
+    "Validate reschedule: no past dates, only for open messages, and require consent",
+    "Dashboard presets: compute dates in IST, not with toISOString()",
+    "Optional: add DELETE /retention/referrals/{id}; make the dashboard sent/failed cards follow the date range"
+  ],
+  "critical_code_review_comments": [
+    "server.py is 14,000+ lines; the retention block (~740 lines) should be its own router module",
+    "ret_request_referral calls the route function ret_message_create directly; move the shared logic into a helper",
+    "_ret_dispatch_due runs without any try/except, so one bad message (e.g. a malformed last_contact_date or customer_id) stops the whole batch",
+    "ObjectId(m['customer_id']) in mark_sent/send_api raises a 500 if customer_id is invalid; use _oid_or_none",
+    "Retention.jsx is dense (248 lines with very long one-line JSX), which is hard to maintain; split it into one component file per tab"
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration39_retention.py"],
+  "success_rate": {"backend": "81% (21/26; the 5 failures are real bugs)", "frontend": "100% of requested flows passed"},
+  "test_credentials": "Used admin@propertyhubs.com, TEST_sales_tasks@propertyhubs.com, test_mgr_a@propertyhubs.com from /app/memory/test_credentials.md",
+  "seed_data_creation": "None kept. All TEST_ret_*/TEST_UI_* retention customers and their messages, TEST referrals, TEST festivals and the referral-converted TEST leads (purged) were removed by id. The post90 template doc my test upserted (default body) was deleted. The settings doc _id 'retention' remains with paused:false (the default).",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run the suite serially: `pytest tests/test_iteration39_retention.py -n 0` (it shares module state across classes). Admin login is /admin/login (not /login). After login an 'Important notice' modal ('Got it') plus the agenda popup must be closed. Logging in again ends the previous session. Expected failures until fixed: test_festival_custom_message_used, test_festival_added_schedules_existing_customers, test_deleted_customer_hidden_from_list, test_sales_cannot_act_on_unassigned_customer_message, test_sales_cannot_create_referral_for_other_customer. Referrals have no DELETE endpoint; clean them up in the DB by id.",
+  "rca of the issue": "RBAC hole: ret_message_action treats assigned_staff_id == '' as 'anyone may act'. Deleted customers in the list: ret_customers builds its query from _ret_scope only, with no deleted_at filter (the dashboard has one). Festival gaps: _ret_build_schedule only runs on customer create/update and renders RET template 'festival', ignoring festival.message."
+}

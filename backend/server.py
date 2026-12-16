@@ -13308,12 +13308,21 @@ def _ret_api_env() -> dict:
 
 
 async def _ret_scope(user: dict) -> dict:
+    alive = {"deleted_at": {"$exists": False}}
     if _ret_can_manage(user):
-        return {}
+        return alive
     if user["role"] in ("senior_manager", "manager", "team_leader"):
         ids = set(await _subtree_ids(user["id"])) | {user["id"]}
-        return {"$or": [{"assigned_staff_id": {"$in": list(ids)}}, {"created_by": user["id"]}]}
-    return {"$or": [{"assigned_staff_id": user["id"]}, {"created_by": user["id"]}]}
+        return _and_q(alive, {"$or": [{"assigned_staff_id": {"$in": list(ids)}}, {"created_by": user["id"]}]})
+    return _and_q(alive, {"$or": [{"assigned_staff_id": user["id"]}, {"created_by": user["id"]}]})
+
+
+async def _ret_customer_in_scope(cid: str, user: dict) -> dict:
+    oid = _oid_or_none(cid)
+    c = await db.retention_customers.find_one(_and_q({"_id": oid}, await _ret_scope(user))) if oid else None
+    if not c:
+        raise HTTPException(404, "Customer not found")
+    return c
 
 
 async def _ret_audit(user: Optional[dict], action: str, target: str, details: str = ""):
@@ -13387,11 +13396,24 @@ async def _ret_build_schedule(cust: dict, user: Optional[dict] = None) -> int:
         if not tpl.get("enabled", True):
             continue
         extra = {"festival_name": item[2]["name"]} if key == "festival" else {}
+        body_tpl = (item[2].get("message") or tpl["body"]) if key == "festival" else tpl["body"]
         await db.retention_messages.insert_one({"customer_id": cust["id"], "customer_name": cust.get("name"), "mobile": cust.get("whatsapp_mobile"), "event": key, "event_label": RET_EVENTS[key][0] if key != "festival" else f"Festival: {item[2]['name']}", "date": d, "time": settings["send_start"],
-                                                "body": _ret_render(tpl["body"], cust, settings, extra), "image_url": item[2].get("image_url", "") if key == "festival" else "", "status": "needs_review" if key == "post180" else "scheduled", "channel": None, "assigned_staff_id": cust.get("assigned_staff_id", ""), "assigned_staff_name": cust.get("assigned_staff_name", ""),
+                                                "body": _ret_render(body_tpl, cust, settings, extra), "image_url": item[2].get("image_url", "") if key == "festival" else "", "status": "needs_review" if key == "post180" else "scheduled", "channel": None, "assigned_staff_id": cust.get("assigned_staff_id", ""), "assigned_staff_name": cust.get("assigned_staff_name", ""),
                                                 "property_name": cust.get("property_name", ""), "branch": cust.get("branch", ""), "created_at": now_iso(), "created_by": (user or {}).get("id", "system"), "attempts": 0})
         created += 1
     return created
+
+
+async def _ret_resync_festival_schedules():
+    """Festival added/changed/disabled: cancel stale festival greetings and (re)build for consented customers."""
+    today = _ist_now().date().isoformat()
+    active = {(f["name"], f["date"]) for f in await db.retention_festivals.find({"enabled": {"$ne": False}}).to_list(200) if f.get("date")}
+    async for m in db.retention_messages.find({"event": "festival", "status": "scheduled", "date": {"$gte": today}}):
+        name = (m.get("event_label") or "").replace("Festival: ", "", 1)
+        if (name, m["date"]) not in active:
+            await db.retention_messages.update_one({"_id": m["_id"]}, {"$set": {"status": "cancelled", "cancel_reason": "festival changed/disabled"}})
+    async for c in db.retention_customers.find({"deleted_at": {"$exists": False}, "consent": "granted", "do_not_contact": {"$ne": True}}):
+        await _ret_build_schedule({**c, "id": str(c["_id"])})
 
 
 def _ret_customer_out(d: dict) -> dict:
@@ -13640,8 +13662,11 @@ async def ret_message_action(mid: str, p: RetMsgAction, user: dict = Depends(get
     m = await db.retention_messages.find_one({"_id": oid}) if oid else None
     if not m:
         raise HTTPException(404, "Message not found")
-    if not _ret_can_manage(user) and m.get("assigned_staff_id") not in (user["id"], "") and m.get("created_by") != user["id"]:
-        raise HTTPException(403, "Not your customer")
+    if not _ret_can_manage(user) and m.get("created_by") != user["id"]:
+        try:
+            await _ret_customer_in_scope(m["customer_id"], user)
+        except HTTPException:
+            raise HTTPException(403, "Not your customer")
     settings = await _ret_settings()
     sets: dict = {"updated_at": now_iso()}
     if p.action == "preview":
@@ -13829,6 +13854,8 @@ async def ret_festivals(user: dict = Depends(get_current_user)):
 @api.post("/retention/festivals")
 async def ret_festival_create(p: RetFestivalIn, user: dict = Depends(require_role(*RET_MANAGE_ROLES))):
     res = await db.retention_festivals.insert_one({**p.model_dump(), "created_at": now_iso()})
+    await _ret_audit(user, "festival_create", str(res.inserted_id), f"{p.name} {p.date}")
+    await _ret_resync_festival_schedules()
     return doc_to_out(await db.retention_festivals.find_one({"_id": res.inserted_id}))
 
 
@@ -13839,6 +13866,7 @@ async def ret_festival_update(fid: str, p: RetFestivalIn, user: dict = Depends(r
         raise HTTPException(404, "Festival not found")
     await db.retention_festivals.update_one({"_id": oid}, {"$set": {**p.model_dump(), "updated_at": now_iso()}})
     await _ret_audit(user, "festival_update", fid, f"{p.name} {p.date}")
+    await _ret_resync_festival_schedules()
     return doc_to_out(await db.retention_festivals.find_one({"_id": oid}))
 
 
@@ -13905,9 +13933,7 @@ async def ret_referrals(user: dict = Depends(get_current_user)):
 @api.post("/retention/referrals")
 async def ret_referral_create(p: RetReferralIn, user: dict = Depends(get_current_user)):
     _ret_require_view(user)
-    c = await db.retention_customers.find_one({"_id": _oid_or_none(p.customer_id)})
-    if not c:
-        raise HTTPException(404, "Customer not found")
+    c = await _ret_customer_in_scope(p.customer_id, user)
     doc = {**p.model_dump(), "customer_name": c.get("name"), "assigned_staff_name": await _ret_staff_name(p.assigned_staff_id) if p.assigned_staff_id else "", "referral_date": p.referral_date or _ist_now().date().isoformat(), "lead_id": "", "created_at": now_iso(), "created_by": user["id"]}
     res = await db.retention_referrals.insert_one(doc)
     await db.retention_customers.update_one({"_id": c["_id"]}, {"$set": {"referral_status": "referred"}})
@@ -13918,8 +13944,12 @@ async def ret_referral_create(p: RetReferralIn, user: dict = Depends(get_current
 async def ret_referral_update(rid: str, p: RetReferralIn, user: dict = Depends(get_current_user)):
     _ret_require_view(user)
     oid = _oid_or_none(rid)
-    if not oid or not await db.retention_referrals.find_one({"_id": oid}):
+    r = await db.retention_referrals.find_one({"_id": oid}) if oid else None
+    if not r:
         raise HTTPException(404, "Referral not found")
+    await _ret_customer_in_scope(r["customer_id"], user)
+    if p.customer_id != r["customer_id"]:
+        await _ret_customer_in_scope(p.customer_id, user)
     await db.retention_referrals.update_one({"_id": oid}, {"$set": {**p.model_dump(), "assigned_staff_name": await _ret_staff_name(p.assigned_staff_id) if p.assigned_staff_id else "", "updated_at": now_iso()}})
     return doc_to_out(await db.retention_referrals.find_one({"_id": oid}))
 
@@ -13932,6 +13962,7 @@ async def ret_referral_convert(rid: str, user: dict = Depends(get_current_user))
     r = await db.retention_referrals.find_one({"_id": oid}) if oid else None
     if not r:
         raise HTTPException(404, "Referral not found")
+    await _ret_customer_in_scope(r["customer_id"], user)
     if r.get("lead_id"):
         return {"lead_id": r["lead_id"], "existing": True}
     existing = await db.leads.find_one({"phone": r["referred_mobile"], "deleted_at": {"$exists": False}})
@@ -13957,9 +13988,7 @@ async def ret_referral_convert(rid: str, user: dict = Depends(get_current_user))
 async def ret_request_referral(cid: str, user: dict = Depends(get_current_user)):
     """Queue the referral template only if feedback is positive or staff approves (staff action itself is the approval)."""
     _ret_require_view(user)
-    c = await db.retention_customers.find_one({"_id": _oid_or_none(cid)})
-    if not c:
-        raise HTTPException(404, "Customer not found")
+    c = await _ret_customer_in_scope(cid, user)
     s = await _ret_settings()
     positive = (c.get("feedback_rating") or 0) >= 4
     if s.get("referral_requires_feedback") and not positive and not (c.get("assigned_staff_id") == user["id"] or _ret_can_manage(user)):
