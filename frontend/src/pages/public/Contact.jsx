@@ -39,7 +39,9 @@ export default function Contact() {
             <div className="flex items-start gap-4"><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><Phone size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">Call</div><a href={telLink()} className="font-display text-xl">{COMPANY.phone}</a></div></div>
             <div className="flex items-start gap-4"><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><MessageCircle size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">WhatsApp</div><a href={waLink()} className="font-display text-xl" target="_blank" rel="noreferrer">Chat instantly</a></div></div>
             <div className="flex items-start gap-4"><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><Mail size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">Email</div><a href={`mailto:${COMPANY.email}`} className="font-display text-xl">{COMPANY.email}</a></div></div>
-            <div className="flex items-start gap-4"><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><MapPin size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">Head Office</div><div className="text-base">{COMPANY.address.line1},<br/>{COMPANY.address.line2},<br/>{COMPANY.address.line3}</div></div></div>
+            {COMPANY.offices.map((o) => (
+              <div key={o.name} className="flex items-start gap-4" data-testid={`contact-office-${o.name.split(" ")[0].toLowerCase()}`}><div className="w-10 h-10 rounded-md bg-brand-50 text-brand grid place-items-center"><MapPin size={16} /></div><div><div className="text-xs uppercase tracking-widest text-muted-foreground">{o.name}</div><div className="text-base">{o.line1},<br/>{o.line2},<br/>{o.line3}</div><a href={`tel:+${o.phoneRaw}`} className="text-sm text-brand font-medium">{o.phone}</a></div></div>
+            ))}
           </div>
         </div>
         <div className="rounded-xl border border-border bg-card p-8">

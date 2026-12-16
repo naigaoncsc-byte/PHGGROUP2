@@ -72,7 +72,9 @@ export function LeadAlertListener() {
         const { data } = await api.get("/lead-alerts", since.current ? { params: { since: since.current } } : {});
         since.current = since.current || data.server_time;
         const fresh = data.items.filter((a) => !seen.current.has(a.id));
-        fresh.forEach((a) => { seen.current.add(a.id); show(a); });
+        fresh.forEach((a) => seen.current.add(a.id));
+        fresh.slice(0, 3).forEach(show);
+        if (fresh.length > 3) toast.info(`${fresh.length - 3} more lead alerts waiting`, { id: "lead-alert-more", duration: 8000, action: { label: "Open leads", onClick: () => navigate("/admin/leads") } });
         if (fresh.length && soundRef.current) beep(3);
       } catch { /* offline */ }
     };

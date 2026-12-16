@@ -3424,8 +3424,9 @@ BRAND_LOGO_PATH = str(ROOT_DIR / "brand_logo.png")
 COMPANY_INFO = {
     "name": "Property Hub Group",
     "phone": "+91 92094 63396",
-    "email": "hello@propertyhubs.com",
-    "address": "Shop No. 06, Ramdev Park Building, Parera Nagar, Naigaon East, Vasai, Palghar, Maharashtra",
+    "email": "info.propertyhubgroup@gmail.com",
+    "address": "Office No. 03, Woodland Complex Bldg, W-1 Wing, Opp. Don Bosco School, Naigaon East, Maharashtra - 401208",
+    "address_palghar": "Office No. 09, Park View Bldg, Near ISKCON Temple, Palghar East, Maharashtra - 401404 · Mobile +91 92253 90911",
     "rera": "MahaRERA A031242502842",
 }
 
@@ -12701,7 +12702,8 @@ async def lead_routing_get(user: dict = Depends(require_role("super_admin", "adm
     fb = await db.users.find_one({"_id": _oid_or_none(r.get("fallback_assignee_id") or "")}) if r.get("fallback_assignee_id") else None
     r["fallback_assignee_name"] = (fb or {}).get("name", "")
     r["routed_today"] = await db.lead_alerts.count_documents({"date_ist": _ist_now().date().isoformat(), "assignment_type": {"$in": ["round_robin", "fallback"]}})
-    r.pop("rr_last", None)
+    for k in ("rr_last", "_id", "last_routed_at", "updated_at", "updated_by"):
+        r.pop(k, None)
     return r
 
 
@@ -12729,11 +12731,13 @@ async def lead_response_report(date_from: Optional[str] = None, date_to: Optiona
         q["assigned_to"] = {"$in": list(set(await _subtree_ids(user["id"])) | {user["id"]})}
     if staff:
         q["assigned_to"] = staff
+    q["lead_deleted"] = {"$ne": True}
     alerts = await db.lead_alerts.find(q).to_list(20000)
     now = datetime.now(timezone.utc)
 
     def _secs(a):
-        resp = [x for x in (a.get("responses") or []) if x.get("action") in ("called", "whatsapp", "opened", "ack")]
+        """Only a real action counts (call / WhatsApp / opening the lead) — dismissing the toast is not a response."""
+        resp = [x for x in (a.get("responses") or []) if x.get("action") in ("called", "whatsapp", "opened")]
         if not resp:
             return None
         first = min(datetime.fromisoformat(x["at"]) for x in resp)
@@ -12744,7 +12748,7 @@ async def lead_response_report(date_from: Optional[str] = None, date_to: Optiona
         age = int((now - datetime.fromisoformat(a["created_at"])).total_seconds())
         status = "answered" if secs is not None and secs <= miss_s else ("late" if secs is not None else ("pending" if age < miss_s else "missed"))
         rows.append({"id": str(a["_id"]), "lead_id": a["lead_id"], "name": a.get("name"), "phone": a.get("phone"), "platform": a.get("platform"), "date_ist": a.get("date_ist"), "created_at": a["created_at"], "assigned_to": a.get("assigned_to") or "", "assigned_to_name": a.get("assigned_to_name") or "Unassigned (Admin pool)", "assignment_type": a.get("assignment_type", ""), "response_seconds": secs, "status": status,
-                     "responded_by": next((x.get("by_name") for x in sorted(a.get("responses") or [], key=lambda x: x["at"])), "")})
+                     "responded_by": next((x.get("by_name") for x in sorted([r_ for r_ in (a.get("responses") or []) if r_.get("action") in ("called", "whatsapp", "opened")], key=lambda x: x["at"])), "")})
 
     def _agg(key):
         out: dict = {}
@@ -12773,20 +12777,26 @@ class LeadAlertAck(BaseModel):
     action: Literal["ack", "called", "whatsapp", "opened"] = "ack"
 
 
+async def _alert_scope(user: dict) -> dict:
+    if user["role"] in LEAD_ADMIN_ROLES:
+        return {}
+    if user["role"] in ("senior_manager", "manager", "team_leader"):
+        return {"assigned_to": {"$in": list(set(await _subtree_ids(user["id"])) | {user["id"]})}}
+    return {"assigned_to": user["id"]}
+
+
 @api.get("/lead-alerts")
 async def lead_alerts(since: Optional[str] = None, user: dict = Depends(get_current_user)):
-    """Un-acknowledged Meta lead alerts visible to this user (assignee, their managers, admins); polled by the CRM header."""
+    """Un-acknowledged lead alerts visible to this user (assignee, their managers, admins); polled by the CRM header."""
     cutoff = since or (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat()
-    q: dict = {"created_at": {"$gt": cutoff}, "acked_by": {"$ne": user["id"]}}
-    if user["role"] not in LEAD_ADMIN_ROLES:
-        if user["role"] in ("senior_manager", "manager", "team_leader"):
-            ids = list(set(await _subtree_ids(user["id"])) | {user["id"]})
-            q["assigned_to"] = {"$in": ids}
-        else:
-            q["assigned_to"] = user["id"]
+    q: dict = {"created_at": {"$gt": cutoff}, "acked_by": {"$ne": user["id"]}, "lead_deleted": {"$ne": True}, **(await _alert_scope(user))}
     docs = await db.lead_alerts.find(q).sort("created_at", -1).limit(20).to_list(20)
+    alive = {str(l_["_id"]) for l_ in await db.leads.find({"_id": {"$in": [ObjectId(d["lead_id"]) for d in docs if _oid_or_none(d["lead_id"])]}, "deleted_at": {"$exists": False}}, {"_id": 1}).to_list(50)}
     out = []
     for d in docs:
+        if d["lead_id"] not in alive:
+            await db.lead_alerts.update_one({"_id": d["_id"]}, {"$set": {"lead_deleted": True}})
+            continue
         o = doc_to_out(d)
         o.pop("acked_by", None)
         o["wa_link"] = _ret_wa_link(o["phone"], f"Namaste {o['name']}, Property Hub Group here regarding your enquiry on {o['platform'].title()} for {o['property_title'] or 'our project'}. Is now a good time to talk?") if o.get("phone") else ""
@@ -12797,10 +12807,10 @@ async def lead_alerts(since: Optional[str] = None, user: dict = Depends(get_curr
 @api.post("/lead-alerts/{aid}/ack")
 async def lead_alert_ack(aid: str, p: LeadAlertAck, user: dict = Depends(get_current_user)):
     oid = _oid_or_none(aid)
-    a = await db.lead_alerts.find_one({"_id": oid}) if oid else None
+    a = await db.lead_alerts.find_one({"_id": oid, **(await _alert_scope(user))}) if oid else None
     if not a:
         raise HTTPException(404, "Alert not found")
-    await db.lead_alerts.update_one({"_id": oid}, {"$addToSet": {"acked_by": user["id"]}, "$push": {"responses": {"by": user["id"], "by_name": user.get("name", ""), "action": p.action, "at": now_iso()}}})
+    await db.lead_alerts.update_one({"_id": oid}, {"$addToSet": {"acked_by": user["id"]}, "$push": {"responses": {"by": user["id"], "by_name": user.get("name", ""), "role": user["role"], "action": p.action, "at": now_iso()}}})
     if p.action in ("called", "whatsapp"):
         await _log_timeline(a["lead_id"], "comm", f"Instant response · {'call' if p.action == 'called' else 'WhatsApp'} from lead alert", f"{user.get('name', '')} responded within {_lead_alert_age(a['created_at'])}", user)
     return {"ok": True}

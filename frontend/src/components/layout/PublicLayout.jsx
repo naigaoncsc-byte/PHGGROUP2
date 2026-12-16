@@ -129,9 +129,14 @@ export default function PublicLayout() {
           <div>
             <div className="text-xs uppercase tracking-[0.24em] text-gold-light mb-4">Get in touch</div>
             <ul className="space-y-2 text-sm text-white/70">
-              <li className="flex items-center gap-2"><Phone size={14} /> {COMPANY.phone}</li>
-              <li className="flex items-center gap-2"><Mail size={14} /> {COMPANY.email}</li>
-              <li>{COMPANY.address.line1},<br/>{COMPANY.address.line2},<br/>{COMPANY.address.line3}</li>
+              <li className="flex items-center gap-2"><Mail size={14} /> <a href={`mailto:${COMPANY.email}`} className="hover:text-white" data-testid="footer-email">{COMPANY.email}</a></li>
+              {COMPANY.offices.map((o) => (
+                <li key={o.name} className="pt-2" data-testid={`footer-office-${o.name.split(" ")[0].toLowerCase()}`}>
+                  <div className="text-gold-light text-xs uppercase tracking-widest">{o.name}</div>
+                  <div>{o.line1},<br/>{o.line2},<br/>{o.line3}</div>
+                  <a href={`tel:+${o.phoneRaw}`} className="inline-flex items-center gap-2 mt-1 hover:text-white"><Phone size={14} /> {o.phone}</a>
+                </li>
+              ))}
             </ul>
           </div>
         </div>

@@ -1,0 +1,47 @@
+{
+  "summary": "Iteration 42 tested lead round-robin routing, website and Meta lead alerts, and the Lead Response Report, on both backend (13 pytest tests, all pass) and frontend (Playwright). Every feature in the request works. Routing settings: GET/PUT and the RBAC rules work; PUT rejects bad values (400 for an unknown fallback user, 422 for miss_minutes outside 1..1440 or a bad source). Round robin rotates between the 2 on-duty staff (TEST Sales Tasks, TEST Telecaller A). It covers website inquiries and Meta webhook-test leads, and each lead gets assignment_type round_robin, a lead_code and an 'Auto-assigned to' timeline entry. A repeat inquiry from the same phone does not create a duplicate lead and raises a website_lead_repeat alert. When the website source is excluded, the lead stays unassigned; when routing is disabled, the Meta lead stays unassigned. When nobody is on duty, the lead goes to the fallback assignee, who sees the alert. Each alert is visible only to its assignee and to admins. The 'called' ack adds an 'Instant response' timeline entry and hides the alert only for the user who acked. Report statuses come out as answered (0 s) or pending, date_ist is IST, the staff filter works, and sales/telecaller get 403 while managers get 200. UI: the routing card's checkboxes and selects save (toast shown) and persist after reload. On the Lead Response page the cards, tables, presets, staff filter and nav item all work. The alert toast appears within one poll with assignee text, a tel:+91 link, a wa.me link, and open and dismiss buttons. A dismissed toast does not come back on the next poll. Sound toggle works. /admin/leads and /admin/ads load fine. The issues found are about report accuracy and UX, not broken flows.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/lead-alerts/{id}/ack + GET /api/lead-response-report", "issue": "Report accuracy: any ack from any user counts as the lead's 'response', including the plain dismiss 'X' (action 'ack') and 'opened'. Reproduced: a Super Admin cleared 11 toasts at login, and every lead assigned to TEST Telecaller A / TEST Sales Tasks then showed ANSWERED with responded_by 'Super Admin'. An admin clearing toasts makes every lead look answered, so misses go hidden. Fix: only count called/whatsapp (maybe opened) as a response, and only from the assignee or their manager chain. Or compute per-assignee and keep the first-responder info separately.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/lead-alerts/{id}/ack", "issue": "There is no visibility check. Any logged-in user (e.g. a sales exec) can ack an alert they cannot see, including unassigned Admin-pool alerts. Verified: 200, and the report marked the lead answered by 'TEST Sales Tasks'. Add the same scope check that GET /lead-alerts uses."},
+      {"endpoint": "GET /api/lead-alerts, GET /api/lead-response-report", "issue": "Alerts for soft-deleted or purged leads stay in place. They still pop up as toasts for 12 h and are counted in the report (rows whose lead_id returns 404). Filter them out, or drop the alerts when a lead is deleted."},
+      {"endpoint": "GET /api/settings/lead-routing", "issue": "The response leaks the internal fields _id ('lead_routing'), last_routed_at, updated_at and updated_by. Pop _id."},
+      {"endpoint": "_round_robin_assign", "issue": "The pick is a read followed by an update, so it is not atomic. Two leads arriving at the same moment can go to the same person. Low risk."},
+      {"endpoint": "GET /api/lead-response-report", "issue": "by_staff is grouped by assigned_to_name, not by id, so two staff with the same name get merged."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "LeadResponse page", "issue": "A sales user who opens /admin/lead-response directly is stuck on 'Loading…' forever, because the API returns 403 and d stays null. There is no route guard and no message saying they lack access.", "selector": "[data-testid=lead-response-page]", "priority": "LOW"},
+      {"component": "LeadResponse cards", "issue": "The API returns totals.pending, but no 'Pending' card is shown (there are only 5 cards).", "selector": "[data-testid^=lr-card-]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Admin header / LeadAlertListener", "issues": ["On login the CRM shows every un-acked alert from the last 12 h at once. The super admin saw 11 stacked toasts. With duration Infinity they cover the top-right header icons, including the sound toggle and notifications. Consider collapsing them into one 'N new leads' toast, or offsetting the toasts below the header.", "The first poll fixes `since` to the server_time of that poll. Later polls are limited to 20 items, so in a burst of more than 20 alerts the older ones are never shown."]},
+      {"screen": "Lead Response filters", "issues": ["The date filters use the browser's native date picker (input type=date) instead of the shadcn Calendar/Popover.", "Once one staff member is selected, the staff dropdown only lists that person, because the options come from the filtered by_staff. You have to go back to 'All staff' to switch."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration42_lead_routing.py", "/app/backend/tests/test_iteration42_lead_routing_fallback.py", "/app/test_reports/pytest/pytest_iter42.xml"],
+  "action_items": [
+    "Change response attribution in the lead-response report: a plain dismiss ('ack'), or an ack by an admin or another non-assignee, must not mark the assignee's lead as answered.",
+    "Add a scope/authorization check to POST /api/lead-alerts/{id}/ack.",
+    "Exclude alerts for deleted leads from /lead-alerts and from the report.",
+    "Stop the toast flood on login (collapse into one toast or offset it so header icons stay usable).",
+    "Show a 'Pending' card on the Lead Response page and handle 403 there (redirect or show a message instead of endless 'Loading…').",
+    "Remove _id from the GET /settings/lead-routing response."
+  ],
+  "critical_code_review_comments": [
+    "_lead_alert_create stores alerts with no link to the lead's lifecycle, so they are never cleaned up when a lead is deleted.",
+    "create_inquiry returns only {ok:true}. Fine for a public endpoint, but tests have to find the lead through /lead-alerts.",
+    "Report statuses depend on the first response by anyone. 'opened' and 'ack' should probably not count as a response."
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration42_lead_routing.py", "/app/backend/tests/test_iteration42_lead_routing_fallback.py"],
+  "success_rate": {"backend": "100% (13/13 tests); one report-accuracy logic issue found", "frontend": "~90%: all requested flows work; minor UX issues"},
+  "test_credentials": "Used admin@propertyhubs.com, TEST_sales_tasks, test_tc_a and TEST_mgr_iter16 from /app/memory/test_credentials.md.",
+  "seed_data_creation": "None kept. All TEST_RR* and TEST_UI* leads I created were soft-deleted and then purged. Their lead_alerts docs remain (TEST_ named) and still show in the 2026-12-17 report. TEST_Meta Vikram and TEST_Web Anita belong to the main agent and were left untouched. Routing settings were restored to the defaults.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run with `pytest tests/test_iteration42_lead_routing.py -n 0` from /app/backend. These tests log in sales, test_tc_a and the manager, which puts them on duty. Every UI login kills that user's earlier API session (single-session rule). The routing restore payload is RESTORE in the test file."
+}

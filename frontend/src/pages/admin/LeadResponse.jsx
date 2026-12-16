@@ -12,13 +12,15 @@ const iso = (d) => d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
 export default function LeadResponse() {
   const [d, setD] = useState(null);
+  const [err, setErr] = useState("");
   const [f, setF] = useState({ date_from: iso(new Date(Date.now() - 6 * 86400000)), date_to: iso(new Date()), staff: "" });
-  const load = () => api.get("/lead-response-report", { params: Object.fromEntries(Object.entries(f).filter(([, v]) => v)) }).then((r) => setD(r.data)).catch((e) => toast.error(e.response?.data?.detail || "Could not load report"));
+  const load = () => api.get("/lead-response-report", { params: Object.fromEntries(Object.entries(f).filter(([, v]) => v)) }).then((r) => setD(r.data)).catch((e) => { setErr(e.response?.status === 403 ? "This report is available to managers and admins only." : "Could not load report"); toast.error(e.response?.data?.detail || "Could not load report"); });
   useEffect(() => { load(); }, [f]); // eslint-disable-line react-hooks/exhaustive-deps
   const preset = (days) => setF({ ...f, date_from: iso(new Date(Date.now() - (days - 1) * 86400000)), date_to: iso(new Date()) });
+  if (err) return <div className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground" data-testid="lead-response-forbidden">{err}</div>;
   if (!d) return <div className="text-sm text-muted-foreground">Loading…</div>;
   const T = d.totals;
-  const cards = [["Leads alerted", T.leads, Timer, ""], ["Answered in time", T.answered, CheckCircle2, "text-emerald-700"], ["Late", T.late, Hourglass, "text-amber-700"], ["Missed", T.missed, AlertTriangle, "text-red-700"], ["Avg response", fmt(T.avg_seconds), PhoneCall, ""]];
+  const cards = [["Leads alerted", T.leads, Timer, ""], ["Answered in time", T.answered, CheckCircle2, "text-emerald-700"], ["Late", T.late, Hourglass, "text-amber-700"], ["Missed", T.missed, AlertTriangle, "text-red-700"], ["Pending", T.pending, Hourglass, "text-sky-700"], ["Avg response", fmt(T.avg_seconds), PhoneCall, ""]];
   return (
     <div className="space-y-5" data-testid="lead-response-page">
       <div><div className="text-[10px] uppercase tracking-[0.28em] text-brand inline-flex items-center gap-1"><Timer size={11} />Instant response</div><h1 className="font-display text-4xl leading-tight">Lead Response Report</h1><p className="text-sm text-muted-foreground">How fast staff answer Meta &amp; website lead alerts. A lead counts as <b>missed</b> when nobody responds within {d.miss_minutes} minutes (IST). Range {d.range.from} → {d.range.to}.</p></div>
@@ -27,7 +29,7 @@ export default function LeadResponse() {
         <Input type="date" className="w-36" value={f.date_from} onChange={(e) => setF({ ...f, date_from: e.target.value })} data-testid="lr-from" /><Input type="date" className="w-36" value={f.date_to} onChange={(e) => setF({ ...f, date_to: e.target.value })} data-testid="lr-to" />
         <select className="h-9 rounded-md border border-border bg-background px-2 text-sm" value={f.staff} onChange={(e) => setF({ ...f, staff: e.target.value })} data-testid="lr-staff"><option value="">All staff</option>{d.by_staff.filter((s) => s.assigned_to).map((s) => <option key={s.assigned_to} value={s.assigned_to}>{s.assigned_to_name}</option>)}</select>
       </div>
-      <div className="grid gap-3 grid-cols-2 md:grid-cols-5">{cards.map(([l, v, I, c]) => <div key={l} className="rounded-xl border border-border bg-card p-3" data-testid={`lr-card-${l.toLowerCase().replace(/\s+/g, "-")}`}><div className="text-[10px] uppercase tracking-[0.18em] text-muted-foreground flex items-center gap-1"><I size={11} />{l}</div><div className={`font-display text-2xl ${c}`}>{v}</div></div>)}</div>
+      <div className="grid gap-3 grid-cols-2 md:grid-cols-3 xl:grid-cols-6">{cards.map(([l, v, I, c]) => <div key={l} className="rounded-xl border border-border bg-card p-3" data-testid={`lr-card-${l.toLowerCase().replace(/\s+/g, "-")}`}><div className="text-[10px] uppercase tracking-[0.18em] text-muted-foreground flex items-center gap-1"><I size={11} />{l}</div><div className={`font-display text-2xl ${c}`}>{v}</div></div>)}</div>
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-xl border border-border bg-card overflow-x-auto" data-testid="lr-by-staff">
           <div className="px-4 py-3 text-[10px] uppercase tracking-[0.2em] text-brand border-b border-border">By staff</div>
