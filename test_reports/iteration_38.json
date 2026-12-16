@@ -1,0 +1,34 @@
+{
+  "summary": "Iteration 38: Shree Samarth quotation PDF navy/gold re-theme + Quotation Settings → Bank Account Details. Backend 20/20 pytest passed (bank-account CRUD/validation/RBAC/default-swap/toggle, saved PDF 2 pages + text + Indian currency + TOTAL math + pixel colours (navy present, no pink/peach), DOCX bank table, show_bank_details/bank_account_id/show_payment_qr persistence and effect on PDF, preview.pdf, inactive selected account falls back to default). Visually verified both PDF pages (pdftoppm). Frontend: admin settings card (rows, add dialog, mismatch toast, server IFSC error toast, edit + save, activate/deactivate), manager read-only card, New quotation form bank section (switches, select, masked preview, hide on OFF, QR switch disabled when bank OFF) all working.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST/PUT /api/legal/quotation-settings/bank-accounts", "issue": "Confirmation only enforced when both account_number and confirm_account_number are non-empty – API call omitting confirm_account_number bypasses the confirm check; account_number/bank_name can also be empty."},
+      {"endpoint": "PATCH /api/legal/quotation-settings/bank-accounts/{id}/active", "issue": "Deactivating the default account leaves it is_default=true but inactive → no active default, quotations print with no bank box silently. PUT also allows is_default:true together with is_active:false."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Quotation PDF page 2", "issues": ["Default terms sentence is printed twice (inside TERMS & CONDITIONS box and again as a grey line below it)."]},
+      {"screen": "QuotationBankPicker.jsx", "issues": ["Unused `toast` import (lint only)."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_iteration38_quotation_theme_bank.py", "/app/test_reports/pytest/pytest_iter38.xml"],
+  "action_items": [
+    "Optional: require confirm_account_number server-side when account_number provided; require bank_name/account_number",
+    "Optional: when deactivating the default bank account, unset is_default or block it / promote another account",
+    "Optional: remove duplicated terms line on PDF page 2"
+  ],
+  "critical_code_review_comments": [
+    "PATCH /legal/quotations/{id} does a full AgreementIn model_dump $set – partial payloads reset other fields to defaults (pre-existing behaviour; frontend sends full form so fine).",
+    "No DELETE endpoint for quotation bank accounts (by design: deactivate) – test accounts accumulate."
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration38_quotation_theme_bank.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "seed_data_creation": "Created bank account 'QA Bank' (id 6b22d8cd77e6c65b3cfa3171, 112233445566, QABK0001234) – left INACTIVE and NOT default (no delete endpoint). Bank of Maharashtra (6b22d7ca510b4e70ed442b15) restored/kept as the only default. Quotation 6afadbea5cc3923172cd738d restored to bank_account_id='', show_bank_details=true, show_payment_qr=true.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run: REACT_APP_BACKEND_URL=... pytest tests/test_iteration38_quotation_theme_bank.py -n 0. Test creates a new 'QA Bank' each run (no delete API) and leaves it inactive. Login requires location; one session per user. Saved quotation total = ₹2,51,600.00 (6% stamp duty of 36,60,000 + 30,000 regn + 2,000 DHC)."
+}

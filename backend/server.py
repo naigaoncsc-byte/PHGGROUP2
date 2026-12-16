@@ -3957,8 +3957,10 @@ def _generate_quotation_pdf(payload: dict) -> bytes:
                 property_tbl, Spacer(1, 8), q_tbl, Spacer(1, 3), total_hint]
     if bank_tbl is not None:
         elements += [Spacer(1, 8), bank_tbl]
-    elements += [PageBreak(), docs_tbl, Spacer(1, 10), ls_header, ls_grid, ls_website, Spacer(1, 10), terms_tbl, Spacer(1, 8),
-                 Paragraph("All figures are indicative and subject to final agreement. Government charges may vary at time of registration.", footer), Spacer(1, 18),
+    elements += [PageBreak(), docs_tbl, Spacer(1, 10), ls_header, ls_grid, ls_website, Spacer(1, 10), terms_tbl, Spacer(1, 8)]
+    if payload.get("custom_terms"):
+        elements += [Paragraph("All figures are indicative and subject to final agreement. Government charges may vary at time of registration.", footer)]
+    elements += [Spacer(1, 18),
                  Paragraph(f"_______________________________<br/><b>Authorised Signatory</b><br/>{QUOTATION_COMPANY.title()}", value_bold)]
     doc.build(elements, onFirstPage=_decor, onLaterPages=_decor)
     stream.seek(0)
@@ -11876,10 +11878,12 @@ def _ad_oid(aid: str) -> ObjectId:
 
 
 async def _ad_load(aid: str) -> dict:
-    d = await db.ad_campaigns.find_one({"_id": _ad_oid(aid)})
-    if not d:
+    """Internal raw-document loader; API responses always go through _ad_out()."""
+    doc = await db.ad_campaigns.find_one({"_id": _ad_oid(aid)})
+    if not doc:
         raise HTTPException(404, "Advertisement not found")
-    return d
+    raw: dict = dict(doc)
+    return raw
 
 
 def _ad_out(d: dict) -> dict:
@@ -13200,8 +13204,12 @@ async def quotation_banks_list(user: dict = Depends(require_role("super_admin", 
 
 async def _qbank_validate(p: QuotationBankIn) -> dict:
     body = p.model_dump()
-    if body["account_number"] and body["confirm_account_number"] and body["account_number"] != body["confirm_account_number"]:
+    if not (body["bank_name"] or "").strip() or not (body["account_number"] or "").strip():
+        raise HTTPException(400, "Bank name and account number are required")
+    if body["account_number"] != (body["confirm_account_number"] or ""):
         raise HTTPException(400, "Account number and confirmation do not match")
+    if body["is_default"] and body["is_active"] is False:
+        raise HTTPException(400, "An inactive account cannot be the default")
     if body["account_number"] and not re.fullmatch(r"[0-9]{6,20}", body["account_number"]):
         raise HTTPException(400, "Account number must be 6–20 digits")
     if body["ifsc"] and not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", body["ifsc"].upper()):
@@ -13241,7 +13249,14 @@ async def quotation_bank_toggle(aid: str, user: dict = Depends(require_role("sup
     d = await db.quotation_bank_accounts.find_one({"_id": oid}) if oid else None
     if not d:
         raise HTTPException(404, "Bank account not found")
-    await db.quotation_bank_accounts.update_one({"_id": oid}, {"$set": {"is_active": not d.get("is_active", True), "updated_at": now_iso()}})
+    turning_off = d.get("is_active", True)
+    sets = {"is_active": not turning_off, "updated_at": now_iso()}
+    if turning_off and d.get("is_default"):
+        sets["is_default"] = False
+        other = await db.quotation_bank_accounts.find_one({"_id": {"$ne": oid}, "is_active": {"$ne": False}}, sort=[("created_at", 1)])
+        if other:
+            await db.quotation_bank_accounts.update_one({"_id": other["_id"]}, {"$set": {"is_default": True}})
+    await db.quotation_bank_accounts.update_one({"_id": oid}, {"$set": sets})
     return _qbank_out(await db.quotation_bank_accounts.find_one({"_id": oid}))
 
 
