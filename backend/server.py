@@ -5867,6 +5867,7 @@ async def get_lead_detail(lid: str, user: dict = Depends(get_current_user)):
     doc = await _get_lead_or_403(lid, user, include_deleted=True)
     d = doc_to_out(doc)
     d["can_reassign"] = user["role"] in LEAD_ASSIGNER_ROLES
+    d["can_resend_receipt"] = user["role"] in ("super_admin", "admin") and bool(d.get("email"))
     try:
         created = datetime.fromisoformat(d["created_at"].replace("Z", "+00:00"))
         d["aging_days"] = max(0, (datetime.now(timezone.utc) - created).days)
@@ -12657,7 +12658,7 @@ OFFICES = [
 ]
 
 
-async def _send_inquiry_receipt(lead_id: str, inq: "InquiryIn", lead_code: str, assigned_name: str):
+async def _send_inquiry_receipt(lead_id: str, inq: "InquiryIn", lead_code: str, assigned_name: str, force: bool = False):
     """Instant branded confirmation to the website enquirer (recipient = the email they typed into our own form; one per enquiry)."""
     if not inq.email:
         return
@@ -12685,13 +12686,27 @@ async def _send_inquiry_receipt(lead_id: str, inq: "InquiryIn", lead_code: str, 
         '</td></tr></table></td></tr></table>'
     )
     try:
-        eid = await send_email(to=[inq.email], subject=f"Property Hub Group: we received your enquiry ({lead_code})", html=html, idempotency_key=f"inquiry-receipt-{lead_id}")
+        eid = await send_email(to=[inq.email], subject=f"Property Hub Group: we received your enquiry ({lead_code})", html=html, idempotency_key=None if force else f"inquiry-receipt-{lead_id}")
         await db.email_log.insert_one({"kind": "inquiry_receipt", "lead_id": lead_id, "recipient": inq.email, "status": "sent", "email_id": eid, "at": now_iso()})
         await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": {"receipt_email_status": "sent", "receipt_email_at": now_iso()}})
     except (HTTPException, ValueError) as ex:
         err = str(getattr(ex, "detail", ex))
         await db.email_log.insert_one({"kind": "inquiry_receipt", "lead_id": lead_id, "recipient": inq.email, "status": "failed", "error": err, "at": now_iso()})
         await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": {"receipt_email_status": f"failed: {err}"}})
+
+
+@api.post("/leads/{lid}/receipt-email")
+async def resend_inquiry_receipt(lid: str, user: dict = Depends(require_role("super_admin", "admin"))):
+    """Admin resend of the enquiry confirmation to the email stored on the lead."""
+    lead = await _get_lead_or_403(lid, user)
+    if not lead.get("email"):
+        raise HTTPException(400, "This lead has no email address")
+    inq = InquiryIn(name=lead.get("name", ""), email=lead["email"], phone=lead.get("phone", ""), property_title=lead.get("interest") or lead.get("property_title") or "", message=(lead.get("notes") or "").split(" | Visit:")[0], visit_date=None)
+    await db.leads.update_one({"_id": lead["_id"]}, {"$unset": {"receipt_email_status": "", "receipt_email_at": ""}})
+    await _send_inquiry_receipt(lid, inq, lead.get("lead_code", ""), lead.get("assigned_to_name", ""), force=True)
+    fresh = await db.leads.find_one({"_id": lead["_id"]}, {"receipt_email_status": 1, "receipt_email_at": 1})
+    await _log_timeline(lid, "comm", "Enquiry receipt email re-sent", f"to {lead['email']} · {fresh.get('receipt_email_status', '')}", user)
+    return {"receipt_email_status": fresh.get("receipt_email_status", ""), "receipt_email_at": fresh.get("receipt_email_at", "")}
 
 
 async def _lead_alert_create(lead: dict, platform: str, meta_ad: Optional[dict] = None, repeat: bool = False):

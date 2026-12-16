@@ -338,3 +338,6 @@ Build a complete Enterprise Real Estate ERP + CRM + Public Website named **Prope
 
 ## 2026-12 — PWA install banner (DONE, self-tested on mobile viewport: iOS instructions variant shown, dismiss hides for 7 days)
 - public/sw.js (installability; network-first, never caches /api; caches /brand + manifest; offline.html fallback for navigations), registered in src/index.js in production only. manifest.json start_url /admin, scope /, standalone. `components/layout/InstallBanner.jsx` in AdminLayout: Android/Chrome → captures beforeinstallprompt and shows one-tap Install; iOS Safari → Share → Add to Home Screen hint; hidden when already standalone; dismissal stored 7 days (phg_install_dismissed_at); positioned above the voice mic button.
+
+## 2026-12 — Receipt status badge + admin resend (DONE, self-tested: badge "Receipt sent", resend 200 for admin / 403 for sales)
+- /leads/{id}/detail adds can_resend_receipt (super_admin/admin with email); POST /leads/{id}/receipt-email re-sends the enquiry confirmation (force, no idempotency key) and logs a timeline entry. LeadDetail header shows Receipt sent / Receipt failed / No receipt sent pill (hover for time/error) + Resend / Send receipt link for admins.

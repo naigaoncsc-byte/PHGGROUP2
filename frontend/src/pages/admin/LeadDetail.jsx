@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogT
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { CommButtons } from "@/components/comms/CommButtons";
 import { CommHistory } from "@/components/comms/CommHistory";
-import { ArrowLeft, Phone, MessageSquare, Mail, MapPin, Plus, Calendar as CalendarIcon, Activity, User, ExternalLink, CheckCircle2, Trash2, FileText, Cake, Heart } from "lucide-react";
+import { ArrowLeft, Phone, MessageSquare, Mail, MapPin, MailCheck, MailX, RefreshCw, Plus, Calendar as CalendarIcon, Activity, User, ExternalLink, CheckCircle2, Trash2, FileText, Cake, Heart } from "lucide-react";
 import { toast } from "sonner";
 import DatePicker from "@/components/DatePicker";
 import LeadJourney from "@/components/LeadJourney";
@@ -42,6 +42,7 @@ export default function AdminLeadDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [lead, setLead] = useState(null);
+  const [resending, setResending] = useState(false);
   const [commKey, setCommKey] = useState(0);
   const [tab, setTab] = useState("overview");
   const [followUps, setFollowUps] = useState([]);
@@ -144,6 +145,20 @@ export default function AdminLeadDetail() {
           <div className="flex flex-wrap items-center gap-3 mt-2 text-sm text-muted-foreground">
             <a href={`tel:${lead.phone}`} className="flex items-center gap-1 hover:text-brand" data-testid="detail-call"><Phone size={13} />{lead.phone}</a>
             {lead.email && <a href={`mailto:${lead.email}`} className="flex items-center gap-1 hover:text-brand" data-testid="detail-email"><Mail size={13} />{lead.email}</a>}
+            {lead.email && (
+              <span className="inline-flex items-center gap-1.5" data-testid="receipt-status">
+                {lead.receipt_email_status === "sent" ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 text-[11px]" title={lead.receipt_email_at ? `Sent ${new Date(lead.receipt_email_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}` : ""} data-testid="receipt-status-sent"><MailCheck size={12} />Receipt sent</span>
+                ) : lead.receipt_email_status ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-red-50 text-red-700 border border-red-200 px-2 py-0.5 text-[11px]" title={lead.receipt_email_status} data-testid="receipt-status-failed"><MailX size={12} />Receipt failed</span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-muted text-muted-foreground border border-border px-2 py-0.5 text-[11px]" data-testid="receipt-status-none"><Mail size={12} />No receipt sent</span>
+                )}
+                {lead.can_resend_receipt && (
+                  <button type="button" disabled={resending} onClick={async () => { setResending(true); try { const { data } = await api.post(`/leads/${lead.id}/receipt-email`); setLead((l) => ({ ...l, ...data })); data.receipt_email_status === "sent" ? toast.success(`Receipt re-sent to ${lead.email}`) : toast.error(data.receipt_email_status || "Could not send"); loadAll(); } catch (e) { toast.error(e.response?.data?.detail || "Could not send"); } finally { setResending(false); } }} className="inline-flex items-center gap-1 text-[11px] text-brand hover:underline disabled:opacity-50" data-testid="receipt-resend"><RefreshCw size={11} className={resending ? "animate-spin" : ""} />{lead.receipt_email_status ? "Resend" : "Send receipt"}</button>
+                )}
+              </span>
+            )}
             <a href={`https://wa.me/91${lead.phone}`} target="_blank" rel="noreferrer" className="flex items-center gap-1 hover:text-green-600" data-testid="detail-whatsapp"><MessageSquare size={13} />WhatsApp</a>
             <CommButtons lead={{ id: lead.id, name: lead.name, phone: lead.phone }} onLogged={() => { setCommKey((k) => k + 1); loadAll(); }} />
             <Link to={`/admin/chat?lead=${lead.id}`} className="flex items-center gap-1 rounded-full border border-brand/30 bg-brand-50 text-brand px-2.5 py-0.5 text-xs font-medium hover:bg-brand hover:text-white transition-colors" data-testid="detail-discuss"><MessageSquare size={12} />Discuss with team</Link>
