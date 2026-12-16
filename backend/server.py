@@ -8,7 +8,7 @@ import os
 import asyncio
 import logging
 import secrets
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, date
 from zoneinfo import ZoneInfo
 from typing import List, Optional, Annotated, Literal, Any
 import re
@@ -13258,6 +13258,745 @@ async def quotation_bank_toggle(aid: str, user: dict = Depends(require_role("sup
             await db.quotation_bank_accounts.update_one({"_id": other["_id"]}, {"$set": {"is_default": True}})
     await db.quotation_bank_accounts.update_one({"_id": oid}, {"$set": sets})
     return _qbank_out(await db.quotation_bank_accounts.find_one({"_id": oid}))
+
+
+
+
+# ==========================================================================
+# WHATSAPP CLIENT RETENTION & AUTOMATION
+# ==========================================================================
+RET_MANAGE_ROLES = ("super_admin", "admin")
+RET_VIEW_ROLES = ("super_admin", "admin", "senior_manager", "manager", "team_leader", "telecaller", "sales_executive", "reception")
+RET_EVENTS = {"registration": ("Registration Day", 0, "registration_date"), "possession": ("Possession Day", 0, "possession_date"), "post7": ("7 Days After Possession", 7, "possession_date"), "post30": ("30 Days After Possession", 30, "possession_date"),
+              "post90": ("90 Days Feedback", 90, "possession_date"), "post180": ("180 Days Local Updates", 180, "possession_date"), "home_anniversary": ("Home Anniversary", 365, "possession_date"), "birthday": ("Birthday", 0, "date_of_birth"), "marriage_anniversary": ("Marriage Anniversary", 0, "marriage_anniversary"), "festival": ("Festival Greeting", 0, None), "referral": ("Referral Request", 0, None)}
+RET_YEARLY = {"home_anniversary", "birthday", "marriage_anniversary"}
+RET_DEFAULT_TEMPLATES = {
+    "registration": "Dear {{customer_name}} Ji,\nNaye ghar ki bahut bahut badhai!\n{{company_name}} par bharosa karne ke liye dhanyavaad. Registration se possession tak kisi bhi sahayata ke liye hum aapke saath hain.\nRegards,\n{{company_name}}",
+    "possession": "Dear {{customer_name}} Ji,\nAapke naye ghar aur Griha Pravesh ki hardik shubhkamnayein. Aapka ghar sada khushiyon se bhara rahe.\nRegards,\n{{company_name}}",
+    "post7": "Dear {{customer_name}} Ji,\nAap apne naye ghar mein settle ho gaye? Society, bijli, pani ya kisi bhi documentation ke liye sahayata chahiye toh humein batayein.\nRegards,\n{{company_name}}",
+    "post30": "Dear {{customer_name}} Ji,\nSociety name transfer, share certificate, electricity bill name transfer aur property tax update ke liye agar sahayata chahiye toh {{company_name}} se sampark karein.",
+    "post90": "Dear {{customer_name}} Ji,\n{{company_name}} ke saath aapka experience kaisa raha? Aapka feedback hamare liye bahut mahatvapurna hai.",
+    "post180": "Dear {{customer_name}} Ji,\n{{property_name}} ke aas-paas ke naye developments ki jaankari: [admin verifies & edits before sending].\nRegards,\n{{company_name}}",
+    "birthday": "Happy Birthday {{customer_name}} Ji!\n{{company_name}} ki taraf se aapko janamdin ki hardik shubhkamnayein.",
+    "marriage_anniversary": "Dear {{customer_name}} Ji,\nAapki shaadi ki saalgirah par {{company_name}} ki taraf se hardik shubhkamnayein.",
+    "home_anniversary": "Dear {{customer_name}} Ji,\nAapke naye ghar ko ek saal poora hone par hardik badhai!\nRegards,\n{{company_name}}",
+    "festival": "Dear {{customer_name}} Ji,\n{{festival_name}} ki hardik shubhkamnayein! Aapka ghar khushiyon aur samriddhi se bhara rahe.\nRegards,\n{{company_name}}",
+    "referral": "Dear {{customer_name}} Ji,\nAgar aapke kisi dost ya parivar mein koi property kharidna, bechna ya rent par lena chahta hai, toh {{company_name}} unki sahayata karne ke liye taiyar hai.\nAapke bharose ke liye dhanyavaad.",
+}
+RET_DEFAULT_FESTIVALS = ["New Year", "Makar Sankranti", "Holi", "Gudi Padwa", "Eid", "Raksha Bandhan", "Ganesh Chaturthi", "Navratri", "Dussehra", "Dhanteras", "Diwali", "Christmas"]
+RET_REFERRAL_STATUSES = ["new", "contacted", "follow_up", "site_visit", "booking", "converted", "closed"]
+RET_MSG_OPEN = ("scheduled", "needs_review", "pending_manual")
+
+
+def _ret_can_manage(user: dict) -> bool:
+    return user["role"] in RET_MANAGE_ROLES
+
+
+def _ret_require_view(user: dict):
+    if user["role"] not in RET_VIEW_ROLES:
+        raise HTTPException(403, "No access to Client Retention")
+
+
+async def _ret_settings() -> dict:
+    d = await db.settings.find_one({"_id": "retention"}) or {}
+    base = {"automation_enabled": True, "paused": False, "send_start": "09:30", "send_end": "20:00", "min_gap_days": 2, "company_name": "Property Hub Group", "company_mobile": COMPANY_INFO.get("phone", ""), "api": {"phone_number_id": "", "waba_id": "", "template_map": {}}, "referral_requires_feedback": True}
+    return {**base, **{k: v for k, v in d.items() if k in base}}
+
+
+def _ret_api_env() -> dict:
+    return {"token": (os.environ.get("WHATSAPP_ACCESS_TOKEN") or "").strip(), "app_secret": (os.environ.get("WHATSAPP_APP_SECRET") or "").strip(), "verify": (os.environ.get("WHATSAPP_VERIFY_TOKEN") or "").strip()}
+
+
+async def _ret_scope(user: dict) -> dict:
+    if _ret_can_manage(user):
+        return {}
+    if user["role"] in ("senior_manager", "manager", "team_leader"):
+        ids = set(await _subtree_ids(user["id"])) | {user["id"]}
+        return {"$or": [{"assigned_staff_id": {"$in": list(ids)}}, {"created_by": user["id"]}]}
+    return {"$or": [{"assigned_staff_id": user["id"]}, {"created_by": user["id"]}]}
+
+
+async def _ret_audit(user: Optional[dict], action: str, target: str, details: str = ""):
+    await db.retention_audit.insert_one({"user_id": (user or {}).get("id"), "user_name": (user or {}).get("name", "system"), "action": action, "target": str(target), "details": details[:500], "at": now_iso(), "at_ist": _ist_now().strftime("%Y-%m-%d %H:%M IST")})
+
+
+def _ret_render(body: str, cust: dict, settings: dict, extra: Optional[dict] = None) -> str:
+    v = {"customer_name": cust.get("name", ""), "property_name": cust.get("property_name", ""), "flat_number": cust.get("flat_number", ""), "staff_name": cust.get("assigned_staff_name", ""), "company_name": settings.get("company_name", ""), "company_mobile": settings.get("company_mobile", ""), "possession_date": cust.get("possession_date", ""), **(extra or {})}
+    out = body or ""
+    for k, val in v.items():
+        out = out.replace("{{" + k + "}}", str(val or ""))
+    return out
+
+
+async def _ret_template(key: str) -> dict:
+    t = await db.retention_templates.find_one({"key": key})
+    return t or {"key": key, "name": RET_EVENTS.get(key, (key,))[0], "body": RET_DEFAULT_TEMPLATES.get(key, ""), "enabled": True, "api_template_name": ""}
+
+
+def _ret_next_yearly(date_str: str, today: date) -> Optional[str]:
+    try:
+        d = date.fromisoformat(date_str[:10])
+    except (TypeError, ValueError):
+        return None
+    for yr in (today.year, today.year + 1):
+        try:
+            cand = d.replace(year=yr)
+        except ValueError:
+            cand = d.replace(year=yr, day=28)
+        if cand >= today:
+            return cand.isoformat()
+    return None
+
+
+async def _ret_build_schedule(cust: dict, user: Optional[dict] = None) -> int:
+    """Create future (never past) scheduled messages for a customer; idempotent per (customer, event, date)."""
+    today = _ist_now().date()
+    settings = await _ret_settings()
+    plan = []
+    for key, (label, offset, field) in RET_EVENTS.items():
+        if key in ("festival", "referral") or not field or not cust.get(field):
+            continue
+        if key in RET_YEARLY:
+            base = cust[field]
+            floor_day = today
+            if key == "home_anniversary":
+                try:
+                    first = date.fromisoformat(cust[field][:10]) + timedelta(days=365)
+                except ValueError:
+                    continue
+                base, floor_day = first.isoformat(), max(today, first)
+            nxt = _ret_next_yearly(base, floor_day)
+            if nxt:
+                plan.append((key, nxt))
+        else:
+            try:
+                d = date.fromisoformat(cust[field][:10]) + timedelta(days=offset)
+            except ValueError:
+                continue
+            if d >= today:
+                plan.append((key, d.isoformat()))
+    for f in await db.retention_festivals.find({"enabled": {"$ne": False}}).to_list(100):
+        if f.get("date") and f["date"] >= today.isoformat() and (not cust.get("preferred_festivals") or f["name"] in cust["preferred_festivals"]):
+            plan.append(("festival", f["date"], f))
+    created = 0
+    for item in plan:
+        key, d = item[0], item[1]
+        if await db.retention_messages.find_one({"customer_id": cust["id"], "event": key, "date": d, "status": {"$nin": ["cancelled"]}}):
+            continue
+        tpl = await _ret_template(key)
+        if not tpl.get("enabled", True):
+            continue
+        extra = {"festival_name": item[2]["name"]} if key == "festival" else {}
+        await db.retention_messages.insert_one({"customer_id": cust["id"], "customer_name": cust.get("name"), "mobile": cust.get("whatsapp_mobile"), "event": key, "event_label": RET_EVENTS[key][0] if key != "festival" else f"Festival: {item[2]['name']}", "date": d, "time": settings["send_start"],
+                                                "body": _ret_render(tpl["body"], cust, settings, extra), "image_url": item[2].get("image_url", "") if key == "festival" else "", "status": "needs_review" if key == "post180" else "scheduled", "channel": None, "assigned_staff_id": cust.get("assigned_staff_id", ""), "assigned_staff_name": cust.get("assigned_staff_name", ""),
+                                                "property_name": cust.get("property_name", ""), "branch": cust.get("branch", ""), "created_at": now_iso(), "created_by": (user or {}).get("id", "system"), "attempts": 0})
+        created += 1
+    return created
+
+
+def _ret_customer_out(d: dict) -> dict:
+    o = doc_to_out(dict(d))
+    o["can_message"] = o.get("consent") == "granted" and not o.get("do_not_contact")
+    return o
+
+
+class RetCustomerIn(BaseModel):
+    name: str
+    whatsapp_mobile: Mobile
+    property_name: Optional[str] = ""
+    flat_number: Optional[str] = ""
+    assigned_staff_id: Optional[str] = ""
+    booking_date: Optional[str] = ""
+    registration_date: Optional[str] = ""
+    possession_date: Optional[str] = ""
+    date_of_birth: Optional[str] = ""
+    marriage_anniversary: Optional[str] = ""
+    preferred_language: Literal["hindi", "marathi", "english"] = "hindi"
+    preferred_festivals: List[str] = []
+    consent: Literal["granted", "not_asked", "opted_out"] = "not_asked"
+    do_not_contact: Optional[bool] = False
+    branch: Optional[str] = ""
+    lead_id: Optional[str] = ""
+    feedback: Optional[str] = ""
+    feedback_rating: Optional[int] = None
+    referral_status: Optional[str] = "not_asked"
+    next_contact_date: Optional[str] = ""
+    notes: Optional[str] = ""
+
+
+async def _ret_staff_name(uid: str) -> str:
+    oid = _oid_or_none(uid)
+    u = await db.users.find_one({"_id": oid}, {"name": 1}) if oid else None
+    return (u or {}).get("name", "")
+
+
+@api.get("/retention/customers")
+async def ret_customers(q: Optional[str] = None, limit: int = 300, user: dict = Depends(get_current_user)):
+    _ret_require_view(user)
+    query = await _ret_scope(user)
+    if q:
+        rx = {"$regex": re.escape(q), "$options": "i"}
+        query = _and_q(query, {"$or": [{"name": rx}, {"whatsapp_mobile": rx}, {"property_name": rx}, {"flat_number": rx}]})
+    docs = await db.retention_customers.find(query).sort("created_at", -1).limit(max(1, min(limit, 1000))).to_list(1000)
+    return {"items": [_ret_customer_out(d) for d in docs], "can_manage": _ret_can_manage(user)}
+
+
+@api.post("/retention/customers")
+async def ret_customer_create(p: RetCustomerIn, user: dict = Depends(get_current_user)):
+    _ret_require_view(user)
+    if await db.retention_customers.find_one({"whatsapp_mobile": p.whatsapp_mobile}):
+        raise HTTPException(409, "A retention customer with this WhatsApp number already exists")
+    doc = {**p.model_dump(), "assigned_staff_name": await _ret_staff_name(p.assigned_staff_id) if p.assigned_staff_id else "", "last_contact_date": "", "created_at": now_iso(), "created_by": user["id"], "consent_history": [{"status": p.consent, "at": now_iso(), "by": user.get("name", "")}]}
+    res = await db.retention_customers.insert_one(doc)
+    doc["id"] = str(res.inserted_id)
+    n = await _ret_build_schedule(doc, user)
+    await _ret_audit(user, "customer_create", doc["id"], f"{p.name} · {n} messages scheduled")
+    return {**_ret_customer_out(await db.retention_customers.find_one({"_id": res.inserted_id})), "scheduled": n}
+
+
+@api.put("/retention/customers/{cid}")
+async def ret_customer_update(cid: str, p: RetCustomerIn, user: dict = Depends(get_current_user)):
+    _ret_require_view(user)
+    oid = _oid_or_none(cid)
+    d = await db.retention_customers.find_one(_and_q({"_id": oid}, await _ret_scope(user))) if oid else None
+    if not d:
+        raise HTTPException(404, "Customer not found")
+    upd = {**p.model_dump(), "assigned_staff_name": await _ret_staff_name(p.assigned_staff_id) if p.assigned_staff_id else "", "updated_at": now_iso()}
+    push = {}
+    if p.consent != d.get("consent"):
+        push["consent_history"] = {"status": p.consent, "at": now_iso(), "by": user.get("name", "")}
+    await db.retention_customers.update_one({"_id": oid}, {"$set": upd, **({"$push": push} if push else {})})
+    cancelled = 0
+    if p.consent == "opted_out" or p.do_not_contact:
+        r = await db.retention_messages.update_many({"customer_id": cid, "status": {"$in": list(RET_MSG_OPEN)}}, {"$set": {"status": "cancelled", "cancel_reason": "consent withdrawn / do not contact", "updated_at": now_iso()}})
+        cancelled = r.modified_count
+    else:
+        # dates may have changed → drop future untouched auto-schedules and rebuild
+        await db.retention_messages.update_many({"customer_id": cid, "status": "scheduled", "manual": {"$ne": True}, "date": {"$gte": _ist_now().date().isoformat()}}, {"$set": {"status": "cancelled", "cancel_reason": "customer dates updated — rescheduled"}})
+        doc = {**d, **upd, "id": cid}
+        await _ret_build_schedule(doc, user)
+    await _ret_audit(user, "customer_update", cid, f"consent={p.consent} cancelled={cancelled}")
+    return _ret_customer_out(await db.retention_customers.find_one({"_id": oid}))
+
+
+@api.delete("/retention/customers/{cid}")
+async def ret_customer_delete(cid: str, user: dict = Depends(require_role(*RET_MANAGE_ROLES))):
+    oid = _oid_or_none(cid)
+    if not oid or not await db.retention_customers.find_one({"_id": oid}):
+        raise HTTPException(404, "Customer not found")
+    await db.retention_customers.update_one({"_id": oid}, {"$set": {"deleted_at": now_iso(), "deleted_by": user["id"]}})
+    await db.retention_messages.update_many({"customer_id": cid, "status": {"$in": list(RET_MSG_OPEN)}}, {"$set": {"status": "cancelled", "cancel_reason": "customer removed"}})
+    await _ret_audit(user, "customer_delete", cid)
+    return {"ok": True}
+
+
+@api.post("/retention/customers/import-leads")
+async def ret_import_leads(user: dict = Depends(require_role(*RET_MANAGE_ROLES))):
+    """Booked / sold leads → retention customers (consent 'not_asked' until confirmed; no historical messages)."""
+    booked = ["booking", "booked", "sale_agreement", "loan_documentation", "loan_sanction", "loan_disbursement", "key_handover", "handover_key", "closed_won", "won"]
+    leads = await db.leads.find({"stage": {"$in": booked}, "deleted_at": {"$exists": False}}).to_list(5000)
+    created = 0
+    for l in leads:
+        phone = l.get("phone") or ""
+        if not phone or await db.retention_customers.find_one({"$or": [{"whatsapp_mobile": phone}, {"lead_id": str(l["_id"])}]}):
+            continue
+        doc = {"name": l.get("name", ""), "whatsapp_mobile": phone, "property_name": l.get("interest") or "", "flat_number": "", "assigned_staff_id": l.get("assigned_to") or "", "assigned_staff_name": l.get("assigned_to_name") or "", "booking_date": (l.get("booked_at") or l.get("updated_at") or "")[:10], "registration_date": "", "possession_date": "",
+               "date_of_birth": "", "marriage_anniversary": "", "preferred_language": "hindi", "preferred_festivals": [], "consent": "not_asked", "do_not_contact": False, "branch": l.get("branch", ""), "lead_id": str(l["_id"]), "feedback": "", "referral_status": "not_asked", "next_contact_date": "", "notes": "Imported from CRM lead", "created_at": now_iso(), "created_by": user["id"], "consent_history": []}
+        res = await db.retention_customers.insert_one(doc)
+        doc["id"] = str(res.inserted_id)
+        await _ret_build_schedule(doc, user)
+        created += 1
+    await _ret_audit(user, "import_leads", "", f"{created} customers created from {len(leads)} booked leads")
+    return {"created": created, "scanned": len(leads)}
+
+
+@api.post("/retention/customers/import-file")
+async def ret_import_file(file: UploadFile = File(...), user: dict = Depends(require_role(*RET_MANAGE_ROLES))):
+    rows = await _load_rows_from_upload(file, None)
+    created, skipped = 0, []
+    for i, r in enumerate(rows, start=2):
+        g = {str(k).strip().lower().replace(" ", "_"): (str(v).strip() if v is not None else "") for k, v in r.items()}
+        name, mob = g.get("customer_name") or g.get("name"), g.get("whatsapp_mobile") or g.get("mobile") or g.get("phone")
+        try:
+            mob = _normalize_mobile(mob or "", True)
+        except ValueError:
+            skipped.append(f"row {i}: invalid mobile"); continue
+        if not name or await db.retention_customers.find_one({"whatsapp_mobile": mob}):
+            skipped.append(f"row {i}: missing name or duplicate"); continue
+        doc = {"name": name, "whatsapp_mobile": mob, "property_name": g.get("property_name", ""), "flat_number": g.get("flat_number", ""), "assigned_staff_id": "", "assigned_staff_name": g.get("assigned_staff", ""), "booking_date": g.get("booking_date", "")[:10], "registration_date": g.get("registration_date", "")[:10], "possession_date": g.get("possession_date", "")[:10],
+               "date_of_birth": g.get("date_of_birth", "")[:10], "marriage_anniversary": g.get("marriage_anniversary", "")[:10], "preferred_language": (g.get("preferred_language") or "hindi").lower() if (g.get("preferred_language") or "hindi").lower() in ("hindi", "marathi", "english") else "hindi", "preferred_festivals": [x.strip() for x in g.get("preferred_festivals", "").split(",") if x.strip()],
+               "consent": "granted" if g.get("whatsapp_consent", "").lower() in ("yes", "granted", "true", "1") else "not_asked", "do_not_contact": False, "branch": g.get("branch", ""), "lead_id": "", "feedback": "", "referral_status": "not_asked", "next_contact_date": "", "notes": "Imported from file", "created_at": now_iso(), "created_by": user["id"], "consent_history": []}
+        res = await db.retention_customers.insert_one(doc)
+        doc["id"] = str(res.inserted_id)
+        await _ret_build_schedule(doc, user)
+        created += 1
+    await _ret_audit(user, "import_file", "", f"{created} created, {len(skipped)} skipped")
+    return {"created": created, "skipped": skipped[:50]}
+
+
+# ---------- messages ----------
+def _ret_wa_link(mobile: str, body: str) -> str:
+    from urllib.parse import quote
+    return f"https://wa.me/91{mobile}?text={quote(body or '')}"
+
+
+@api.get("/retention/messages")
+async def ret_messages(status: Optional[str] = None, event: Optional[str] = None, date_from: Optional[str] = None, date_to: Optional[str] = None, staff: Optional[str] = None, property_name: Optional[str] = None, branch: Optional[str] = None, limit: int = 300, user: dict = Depends(get_current_user)):
+    _ret_require_view(user)
+    q: dict = {}
+    if status:
+        q["status"] = {"$in": status.split(",")}
+    if event:
+        q["event"] = event
+    if date_from or date_to:
+        q["date"] = {**({"$gte": date_from} if date_from else {}), **({"$lte": date_to} if date_to else {})}
+    if staff:
+        q["assigned_staff_id"] = staff
+    if property_name:
+        q["property_name"] = {"$regex": re.escape(property_name), "$options": "i"}
+    if branch:
+        q["branch"] = branch
+    if not _ret_can_manage(user):
+        ids = [str(c["_id"]) for c in await db.retention_customers.find(await _ret_scope(user), {"_id": 1}).to_list(5000)]
+        q["customer_id"] = {"$in": ids}
+    docs = await db.retention_messages.find(q).sort([("date", 1), ("time", 1)]).limit(max(1, min(limit, 1000))).to_list(1000)
+    out = []
+    for d in docs:
+        o = doc_to_out(d)
+        o["wa_link"] = _ret_wa_link(o.get("mobile", ""), o.get("body", "")) if o.get("mobile") else ""
+        out.append(o)
+    return {"items": out}
+
+
+class RetMsgIn(BaseModel):
+    customer_id: str
+    body: str
+    date: Optional[str] = ""
+    time: Optional[str] = ""
+    event: Optional[str] = "manual"
+    image_url: Optional[str] = ""
+    pdf_url: Optional[str] = ""
+
+
+@api.post("/retention/messages")
+async def ret_message_create(p: RetMsgIn, user: dict = Depends(get_current_user)):
+    """Schedule Message (date given) or Send Now (no date → pending_manual with wa.me link / API send)."""
+    _ret_require_view(user)
+    oid = _oid_or_none(p.customer_id)
+    c = await db.retention_customers.find_one(_and_q({"_id": oid, "deleted_at": {"$exists": False}}, await _ret_scope(user))) if oid else None
+    if not c:
+        raise HTTPException(404, "Customer not found")
+    if c.get("consent") != "granted" or c.get("do_not_contact"):
+        raise HTTPException(409, "Customer has not given WhatsApp consent (or is marked Do Not Contact)")
+    settings = await _ret_settings()
+    body = _ret_render(p.body, {**c, "id": p.customer_id}, settings)
+    today = _ist_now().date().isoformat()
+    doc = {"customer_id": p.customer_id, "customer_name": c.get("name"), "mobile": c.get("whatsapp_mobile"), "event": p.event or "manual", "event_label": RET_EVENTS.get(p.event, (p.event or "Manual message",))[0], "date": p.date or today, "time": p.time or _ist_now().strftime("%H:%M"), "body": body, "image_url": p.image_url or "", "pdf_url": p.pdf_url or "",
+           "status": "scheduled" if p.date and p.date > today else "pending_manual", "manual": True, "channel": None, "assigned_staff_id": c.get("assigned_staff_id", ""), "assigned_staff_name": c.get("assigned_staff_name", ""), "property_name": c.get("property_name", ""), "branch": c.get("branch", ""), "created_at": now_iso(), "created_by": user["id"], "attempts": 0}
+    res = await db.retention_messages.insert_one(doc)
+    await _ret_audit(user, "message_create", str(res.inserted_id), f"{doc['status']} {doc['date']}")
+    o = doc_to_out(await db.retention_messages.find_one({"_id": res.inserted_id}))
+    o["wa_link"] = _ret_wa_link(o["mobile"], o["body"])
+    return o
+
+
+class RetMsgAction(BaseModel):
+    action: Literal["preview", "edit", "cancel", "reschedule", "mark_sent", "approve", "retry", "send_api"]
+    body: Optional[str] = None
+    date: Optional[str] = None
+    time: Optional[str] = None
+    note: Optional[str] = ""
+
+
+async def _ret_send_api(m: dict, settings: dict) -> dict:
+    env = _ret_api_env()
+    pid = (settings.get("api") or {}).get("phone_number_id")
+    if not env["token"] or not pid:
+        raise HTTPException(503, "WhatsApp Business API is not configured — add WHATSAPP_ACCESS_TOKEN and the phone number ID in Retention Settings")
+    tmap = (settings.get("api") or {}).get("template_map") or {}
+    tname = tmap.get(m.get("event"))
+    payload: dict = {"messaging_product": "whatsapp", "to": f"91{m['mobile']}"}
+    if tname:
+        payload.update({"type": "template", "template": {"name": tname, "language": {"code": "en"}, "components": [{"type": "body", "parameters": [{"type": "text", "text": m.get("customer_name") or ""}]}]}})
+    elif m.get("image_url"):
+        payload.update({"type": "image", "image": {"link": m["image_url"], "caption": m.get("body", "")[:1024]}})
+    elif m.get("pdf_url"):
+        payload.update({"type": "document", "document": {"link": m["pdf_url"], "caption": m.get("body", "")[:1024]}})
+    else:
+        payload.update({"type": "text", "text": {"body": m.get("body", "")[:4096]}})
+    async with httpx.AsyncClient(timeout=30) as c:
+        r = await c.post(f"{META_GRAPH_URL}/{META_API_VERSION}/{pid}/messages", json=payload, headers={"Authorization": f"Bearer {env['token']}"})
+    body = r.json() if r.content else {}
+    if r.is_error or "error" in body:
+        err = (body.get("error") or {}).get("message", r.text[:200])
+        return {"ok": False, "error": err, "code": (body.get("error") or {}).get("code")}
+    return {"ok": True, "wamid": ((body.get("messages") or [{}])[0]).get("id", "")}
+
+
+@api.post("/retention/messages/{mid}/action")
+async def ret_message_action(mid: str, p: RetMsgAction, user: dict = Depends(get_current_user)):
+    _ret_require_view(user)
+    oid = _oid_or_none(mid)
+    m = await db.retention_messages.find_one({"_id": oid}) if oid else None
+    if not m:
+        raise HTTPException(404, "Message not found")
+    if not _ret_can_manage(user) and m.get("assigned_staff_id") not in (user["id"], "") and m.get("created_by") != user["id"]:
+        raise HTTPException(403, "Not your customer")
+    settings = await _ret_settings()
+    sets: dict = {"updated_at": now_iso()}
+    if p.action == "preview":
+        return {"body": m.get("body"), "wa_link": _ret_wa_link(m["mobile"], m.get("body", "")), "image_url": m.get("image_url"), "pdf_url": m.get("pdf_url")}
+    if m["status"] in ("sent_manual", "sent_api", "delivered", "read") and p.action not in ("preview",):
+        raise HTTPException(409, "Message already sent")
+    if p.action == "edit":
+        sets["body"] = p.body or m.get("body")
+        if m["status"] == "needs_review":
+            sets["status"] = "needs_review"
+    elif p.action == "approve":
+        if not _ret_can_manage(user):
+            raise HTTPException(403, "Only Admin can approve local-update messages")
+        sets.update({"status": "scheduled", "approved_by": user.get("name", ""), "approved_at": now_iso(), **({"body": p.body} if p.body else {})})
+    elif p.action == "cancel":
+        sets.update({"status": "cancelled", "cancel_reason": p.note or "cancelled by staff"})
+    elif p.action == "reschedule":
+        if not p.date:
+            raise HTTPException(400, "date required")
+        sets.update({"date": p.date, "time": p.time or m.get("time"), "status": "scheduled", "task_id": None})
+    elif p.action == "mark_sent":
+        sets.update({"status": "sent_manual", "channel": "click_to_chat", "sent_at": now_iso(), "sent_by": user.get("name", ""), "note": p.note or ""})
+        await db.retention_customers.update_one({"_id": ObjectId(m["customer_id"])}, {"$set": {"last_contact_date": _ist_now().date().isoformat()}})
+        if m.get("task_id"):
+            await db.tasks.update_one({"_id": _oid_or_none(m["task_id"])}, {"$set": {"status": "completed", "completed_at": now_iso()}})
+    elif p.action in ("send_api", "retry"):
+        c = await db.retention_customers.find_one({"_id": ObjectId(m["customer_id"])})
+        if not c or c.get("consent") != "granted" or c.get("do_not_contact"):
+            raise HTTPException(409, "Customer consent missing")
+        res = await _ret_send_api(m, settings)
+        if res["ok"]:
+            sets.update({"status": "sent_api", "channel": "api", "wamid": res["wamid"], "sent_at": now_iso(), "sent_by": user.get("name", "")})
+            await db.retention_customers.update_one({"_id": c["_id"]}, {"$set": {"last_contact_date": _ist_now().date().isoformat()}})
+        else:
+            sets.update({"status": "failed", "error": res["error"], "attempts": int(m.get("attempts", 0)) + 1})
+    await db.retention_messages.update_one({"_id": oid}, {"$set": sets})
+    await _ret_audit(user, f"message_{p.action}", mid, json.dumps({k: v for k, v in sets.items() if k in ("status", "date", "error")}))
+    o = doc_to_out(await db.retention_messages.find_one({"_id": oid}))
+    o["wa_link"] = _ret_wa_link(o["mobile"], o.get("body", ""))
+    return o
+
+
+async def _ret_dispatch_due(run_id: str):
+    """Background dispatcher: due messages → API send (if configured) or staff task + pending_manual."""
+    settings = await _ret_settings()
+    now = _ist_now()
+    today = now.date().isoformat()
+    hhmm = now.strftime("%H:%M")
+    if settings["paused"] or not settings["automation_enabled"] or not (settings["send_start"] <= hhmm <= settings["send_end"]):
+        return
+    env = _ret_api_env()
+    api_ready = bool(env["token"] and (settings.get("api") or {}).get("phone_number_id"))
+    due = await db.retention_messages.find({"status": "scheduled", "date": {"$lte": today}}).to_list(500)
+    for m in due:
+        if m["date"] < today and not m.get("manual"):
+            await db.retention_messages.update_one({"_id": m["_id"]}, {"$set": {"status": "expired", "note": "past date — not sent in bulk"}})
+            continue
+        c = await db.retention_customers.find_one({"_id": _oid_or_none(m["customer_id"])})
+        if not c or c.get("deleted_at") or c.get("consent") != "granted" or c.get("do_not_contact"):
+            await db.retention_messages.update_one({"_id": m["_id"]}, {"$set": {"status": "skipped_consent"}})
+            continue
+        last = c.get("last_contact_date") or ""
+        if last and (date.fromisoformat(today) - date.fromisoformat(last)).days < int(settings.get("min_gap_days", 2)) and m.get("event") in ("festival", "referral"):
+            await db.retention_messages.update_one({"_id": m["_id"]}, {"$set": {"date": (date.fromisoformat(today) + timedelta(days=int(settings.get("min_gap_days", 2)))).isoformat(), "note": "spaced out to avoid frequent messages"}})
+            continue
+        if api_ready:
+            res = await _ret_send_api(m, settings)
+            sets = {"status": "sent_api", "channel": "api", "wamid": res["wamid"], "sent_at": now_iso(), "run_id": run_id} if res["ok"] else {"status": "failed", "error": res["error"], "attempts": int(m.get("attempts", 0)) + 1, "run_id": run_id}
+            if res["ok"]:
+                await db.retention_customers.update_one({"_id": c["_id"]}, {"$set": {"last_contact_date": today}})
+        else:
+            tid = ""
+            if not m.get("task_id"):
+                t = {"title": f"WhatsApp: {m.get('event_label')} — {c.get('name')}", "description": f"Open the Client Retention module → Messages → Send via WhatsApp.\n\n{m.get('body', '')}", "category": "WhatsApp Retention", "related_type": "customer", "related_id": m["customer_id"], "related_name": c.get("name", ""), "due_date": today, "due_time": m.get("time") or settings["send_start"],
+                     "priority": "high", "status": "delegated" if c.get("assigned_staff_id") else "not_started", "assigned_to": c.get("assigned_staff_id") or "", "assigned_to_name": c.get("assigned_staff_name") or "", "created_by": "system", "created_by_name": "Retention Automation", "created_at": now_iso(), "retention_message_id": str(m["_id"])}
+                r = await db.tasks.insert_one(t)
+                tid = str(r.inserted_id)
+            sets = {"status": "pending_manual", "task_id": m.get("task_id") or tid, "run_id": run_id}
+        await db.retention_messages.update_one({"_id": m["_id"]}, {"$set": sets})
+        if sets.get("status") in ("sent_api",) and m.get("event") in RET_YEARLY:
+            await _ret_build_schedule({**c, "id": str(c["_id"])})
+    # retry eligible failures (max 3 attempts, 1h apart)
+    for m in await db.retention_messages.find({"status": "failed", "attempts": {"$lt": 3}, "date": today}).to_list(200):
+        if api_ready:
+            res = await _ret_send_api(m, settings)
+            await db.retention_messages.update_one({"_id": m["_id"]}, {"$set": ({"status": "sent_api", "channel": "api", "wamid": res["wamid"], "sent_at": now_iso()} if res["ok"] else {"error": res["error"], "attempts": int(m.get("attempts", 0)) + 1})})
+
+
+@api.post("/cron/retention-dispatch")
+async def cron_retention_dispatch(request: Request):
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    auth = request.headers.get("Authorization", "")
+    secret = os.environ.get("WEBHOOK_CRON_SECRET", "")
+    if not secret or not auth.startswith("Bearer ") or not _hmac.compare_digest(auth[7:], secret):
+        raise HTTPException(401, "Unauthorized")
+    run_id = request.headers.get("X-Webhook-Id") or _uuid.uuid4().hex
+    if await db.cron_runs.find_one({"run_id": run_id, "job": "retention"}):
+        return {"ok": True, "duplicate": True}
+    await db.cron_runs.insert_one({"run_id": run_id, "job": "retention", "at": now_iso()})
+    asyncio.create_task(_ret_dispatch_due(run_id))
+    return {"ok": True, "queued": True}
+
+
+@api.post("/webhooks/whatsapp-status")
+async def webhook_whatsapp_status(request: Request):
+    raw = await request.body()
+    secret = _ret_api_env()["app_secret"]
+    if not secret:
+        raise HTTPException(503, "WHATSAPP_APP_SECRET not configured")
+    expected = "sha256=" + _hmac.new(secret.encode(), raw, _hashlib.sha256).hexdigest()
+    if not _hmac.compare_digest(request.headers.get("x-hub-signature-256", ""), expected):
+        raise HTTPException(403, "Invalid signature")
+    body = json.loads(raw or b"{}")
+    n = 0
+    for entry in body.get("entry") or []:
+        for ch in entry.get("changes") or []:
+            for st in (ch.get("value") or {}).get("statuses") or []:
+                mapped = {"sent": "sent_api", "delivered": "delivered", "read": "read", "failed": "failed"}.get(st.get("status"))
+                if mapped and st.get("id"):
+                    await db.retention_messages.update_one({"wamid": st["id"]}, {"$set": {"status": mapped, "status_at": now_iso(), **({"error": json.dumps(st.get("errors"))[:300]} if st.get("errors") else {})}})
+                    n += 1
+    return {"ok": True, "updated": n}
+
+
+# ---------- templates / festivals / settings / referrals / dashboard ----------
+class RetTemplateIn(BaseModel):
+    name: Optional[str] = ""
+    body: str
+    enabled: Optional[bool] = True
+    api_template_name: Optional[str] = ""
+
+
+@api.post("/retention/assets")
+async def ret_asset_upload(request: Request, file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    """Greeting image or PDF attachment for retention messages (object storage)."""
+    _ret_require_view(user)
+    ctype = (file.content_type or "").lower()
+    exts = {**ADS_IMG_TYPES, "application/pdf": ".pdf"}
+    if ctype not in exts:
+        raise HTTPException(400, "Upload a JPG/PNG/WEBP image or a PDF")
+    data = await file.read()
+    if len(data) > 8 * 1024 * 1024:
+        raise HTTPException(400, "File must be ≤ 8 MB")
+    token = _uuid.uuid4().hex
+    result = await run_in_threadpool(_put_object, f"{_STORAGE_APP}/retention/{token}{exts[ctype]}", data, ctype)
+    await db.listing_media.insert_one({"token": token, "storage_path": result["path"], "content_type": ctype, "size": len(data), "uploaded_by": user["id"], "created_at": now_iso(), "kind": "retention_asset"})
+    return {"url": f"{_public_base_url(request)}/api/listings/media/{token}", "content_type": ctype}
+
+
+@api.get("/retention/templates")
+async def ret_templates(user: dict = Depends(get_current_user)):
+    _ret_require_view(user)
+    items = []
+    for k in RET_DEFAULT_TEMPLATES:
+        t = await _ret_template(k)
+        items.append(doc_to_out(dict(t)) if "_id" in t else {**t, "id": k})
+    return {"items": items, "variables": ["customer_name", "property_name", "flat_number", "staff_name", "company_name", "company_mobile", "possession_date", "festival_name"]}
+
+
+@api.put("/retention/templates/{key}")
+async def ret_template_put(key: str, p: RetTemplateIn, user: dict = Depends(require_role(*RET_MANAGE_ROLES))):
+    if key not in RET_DEFAULT_TEMPLATES:
+        raise HTTPException(404, "Unknown template")
+    await db.retention_templates.update_one({"key": key}, {"$set": {"key": key, "name": p.name or RET_EVENTS[key][0], "body": p.body, "enabled": p.enabled, "api_template_name": p.api_template_name, "updated_at": now_iso(), "updated_by": user.get("name", "")}}, upsert=True)
+    await _ret_audit(user, "template_update", key)
+    return doc_to_out(await db.retention_templates.find_one({"key": key}))
+
+
+class RetFestivalIn(BaseModel):
+    name: str
+    date: str
+    message: Optional[str] = ""
+    image_url: Optional[str] = ""
+    enabled: Optional[bool] = True
+
+
+@api.get("/retention/festivals")
+async def ret_festivals(user: dict = Depends(get_current_user)):
+    _ret_require_view(user)
+    if await db.retention_festivals.count_documents({}) == 0:
+        await db.retention_festivals.insert_many([{"name": n, "date": "", "message": "", "image_url": "", "enabled": False, "created_at": now_iso()} for n in RET_DEFAULT_FESTIVALS])
+    return {"items": [doc_to_out(d) for d in await db.retention_festivals.find({}).sort("date", 1).to_list(100)]}
+
+
+@api.post("/retention/festivals")
+async def ret_festival_create(p: RetFestivalIn, user: dict = Depends(require_role(*RET_MANAGE_ROLES))):
+    res = await db.retention_festivals.insert_one({**p.model_dump(), "created_at": now_iso()})
+    return doc_to_out(await db.retention_festivals.find_one({"_id": res.inserted_id}))
+
+
+@api.put("/retention/festivals/{fid}")
+async def ret_festival_update(fid: str, p: RetFestivalIn, user: dict = Depends(require_role(*RET_MANAGE_ROLES))):
+    oid = _oid_or_none(fid)
+    if not oid or not await db.retention_festivals.find_one({"_id": oid}):
+        raise HTTPException(404, "Festival not found")
+    await db.retention_festivals.update_one({"_id": oid}, {"$set": {**p.model_dump(), "updated_at": now_iso()}})
+    await _ret_audit(user, "festival_update", fid, f"{p.name} {p.date}")
+    return doc_to_out(await db.retention_festivals.find_one({"_id": oid}))
+
+
+@api.delete("/retention/festivals/{fid}")
+async def ret_festival_delete(fid: str, user: dict = Depends(require_role(*RET_MANAGE_ROLES))):
+    oid = _oid_or_none(fid)
+    r = await db.retention_festivals.delete_one({"_id": oid}) if oid else None
+    if not r or r.deleted_count == 0:
+        raise HTTPException(404, "Festival not found")
+    return {"ok": True}
+
+
+class RetSettingsIn(BaseModel):
+    automation_enabled: Optional[bool] = None
+    paused: Optional[bool] = None
+    send_start: Optional[str] = None
+    send_end: Optional[str] = None
+    min_gap_days: Optional[int] = None
+    company_name: Optional[str] = None
+    company_mobile: Optional[str] = None
+    api: Optional[dict] = None
+    referral_requires_feedback: Optional[bool] = None
+
+
+@api.get("/retention/settings")
+async def ret_settings_get(user: dict = Depends(get_current_user)):
+    _ret_require_view(user)
+    s = await _ret_settings()
+    env = _ret_api_env()
+    return {**s, "api_status": {"token": bool(env["token"]), "app_secret": bool(env["app_secret"]), "verify_token": bool(env["verify"]), "configured": bool(env["token"] and s["api"].get("phone_number_id")), "webhook_url": "/api/webhooks/whatsapp-status"}, "can_manage": _ret_can_manage(user)}
+
+
+@api.put("/retention/settings")
+async def ret_settings_put(p: RetSettingsIn, user: dict = Depends(require_role(*RET_MANAGE_ROLES))):
+    upd = {k: v for k, v in p.model_dump().items() if v is not None}
+    if "api" in upd:
+        cur = (await _ret_settings())["api"]
+        upd["api"] = {**cur, **{k: v for k, v in upd["api"].items() if k in cur}}
+    await db.settings.update_one({"_id": "retention"}, {"$set": {**upd, "updated_at": now_iso()}}, upsert=True)
+    await _ret_audit(user, "settings_update", "retention", json.dumps(upd, default=str)[:300])
+    return await ret_settings_get(user)
+
+
+class RetReferralIn(BaseModel):
+    customer_id: str
+    referred_name: str
+    referred_mobile: Mobile
+    requirement: Optional[str] = ""
+    budget: Optional[str] = ""
+    assigned_staff_id: Optional[str] = ""
+    referral_date: Optional[str] = ""
+    follow_up_date: Optional[str] = ""
+    status: Literal["new", "contacted", "follow_up", "site_visit", "booking", "converted", "closed"] = "new"
+    notes: Optional[str] = ""
+
+
+@api.get("/retention/referrals")
+async def ret_referrals(user: dict = Depends(get_current_user)):
+    _ret_require_view(user)
+    q = {} if _ret_can_manage(user) else {"$or": [{"assigned_staff_id": user["id"]}, {"created_by": user["id"]}]}
+    return {"items": [doc_to_out(d) for d in await db.retention_referrals.find(q).sort("created_at", -1).to_list(1000)], "statuses": RET_REFERRAL_STATUSES}
+
+
+@api.post("/retention/referrals")
+async def ret_referral_create(p: RetReferralIn, user: dict = Depends(get_current_user)):
+    _ret_require_view(user)
+    c = await db.retention_customers.find_one({"_id": _oid_or_none(p.customer_id)})
+    if not c:
+        raise HTTPException(404, "Customer not found")
+    doc = {**p.model_dump(), "customer_name": c.get("name"), "assigned_staff_name": await _ret_staff_name(p.assigned_staff_id) if p.assigned_staff_id else "", "referral_date": p.referral_date or _ist_now().date().isoformat(), "lead_id": "", "created_at": now_iso(), "created_by": user["id"]}
+    res = await db.retention_referrals.insert_one(doc)
+    await db.retention_customers.update_one({"_id": c["_id"]}, {"$set": {"referral_status": "referred"}})
+    return doc_to_out(await db.retention_referrals.find_one({"_id": res.inserted_id}))
+
+
+@api.put("/retention/referrals/{rid}")
+async def ret_referral_update(rid: str, p: RetReferralIn, user: dict = Depends(get_current_user)):
+    _ret_require_view(user)
+    oid = _oid_or_none(rid)
+    if not oid or not await db.retention_referrals.find_one({"_id": oid}):
+        raise HTTPException(404, "Referral not found")
+    await db.retention_referrals.update_one({"_id": oid}, {"$set": {**p.model_dump(), "assigned_staff_name": await _ret_staff_name(p.assigned_staff_id) if p.assigned_staff_id else "", "updated_at": now_iso()}})
+    return doc_to_out(await db.retention_referrals.find_one({"_id": oid}))
+
+
+@api.post("/retention/referrals/{rid}/convert")
+async def ret_referral_convert(rid: str, user: dict = Depends(get_current_user)):
+    """Referral → CRM lead without duplicates (existing lead with same phone is linked instead)."""
+    _ret_require_view(user)
+    oid = _oid_or_none(rid)
+    r = await db.retention_referrals.find_one({"_id": oid}) if oid else None
+    if not r:
+        raise HTTPException(404, "Referral not found")
+    if r.get("lead_id"):
+        return {"lead_id": r["lead_id"], "existing": True}
+    existing = await db.leads.find_one({"phone": r["referred_mobile"], "deleted_at": {"$exists": False}})
+    if existing:
+        lid = str(existing["_id"])
+        await _log_timeline(lid, "note", "Referral linked", f"Referred by retention customer {r.get('customer_name')}", user)
+    else:
+        doc = {"name": r["referred_name"], "phone": r["referred_mobile"], "email": None, "source": "referral", "interest": r.get("requirement") or "", "budget": r.get("budget") or "", "stage": "new", "temperature": "warm", "notes": f"Referred by {r.get('customer_name')} (Client Retention)", "referral_ref": rid, "created_at": now_iso(), "created_by": user["id"], "created_by_name": user.get("name", ""), "reassignment_history": [], "lead_code": await _next_lead_code()}
+        if r.get("assigned_staff_id"):
+            try:
+                doc.update(await _assignment_fields(user, r["assigned_staff_id"]))
+            except Exception as e:  # noqa: BLE001
+                logging.warning("referral assignment skipped: %s", e)
+        res = await db.leads.insert_one(doc)
+        lid = str(res.inserted_id)
+        await _log_timeline(lid, "created", f"Lead created from referral ({doc['lead_code']})", f"Referred by {r.get('customer_name')}", user)
+    await db.retention_referrals.update_one({"_id": oid}, {"$set": {"lead_id": lid, "status": "contacted" if r.get("status") == "new" else r.get("status"), "converted_at": now_iso()}})
+    await _ret_audit(user, "referral_convert", rid, lid)
+    return {"lead_id": lid, "existing": bool(existing)}
+
+
+@api.post("/retention/customers/{cid}/request-referral")
+async def ret_request_referral(cid: str, user: dict = Depends(get_current_user)):
+    """Queue the referral template only if feedback is positive or staff approves (staff action itself is the approval)."""
+    _ret_require_view(user)
+    c = await db.retention_customers.find_one({"_id": _oid_or_none(cid)})
+    if not c:
+        raise HTTPException(404, "Customer not found")
+    s = await _ret_settings()
+    positive = (c.get("feedback_rating") or 0) >= 4
+    if s.get("referral_requires_feedback") and not positive and not (c.get("assigned_staff_id") == user["id"] or _ret_can_manage(user)):
+        raise HTTPException(409, "Referral request needs positive feedback (4★+) or approval by the assigned staff / admin")
+    tpl = await _ret_template("referral")
+    return await ret_message_create(RetMsgIn(customer_id=cid, body=tpl["body"], event="referral"), user)
+
+
+@api.get("/retention/dashboard")
+async def ret_dashboard(date_from: Optional[str] = None, date_to: Optional[str] = None, staff: Optional[str] = None, branch: Optional[str] = None, property_name: Optional[str] = None, event: Optional[str] = None, user: dict = Depends(get_current_user)):
+    _ret_require_view(user)
+    today = _ist_now().date()
+    t, tm = today.isoformat(), (today + timedelta(days=1)).isoformat()
+    cq = _and_q({"deleted_at": {"$exists": False}}, await _ret_scope(user))
+    if staff:
+        cq = _and_q(cq, {"assigned_staff_id": staff})
+    if branch:
+        cq = _and_q(cq, {"branch": branch})
+    if property_name:
+        cq = _and_q(cq, {"property_name": {"$regex": re.escape(property_name), "$options": "i"}})
+    custs = await db.retention_customers.find(cq).to_list(5000)
+    cids = [str(c["_id"]) for c in custs]
+    mq: dict = {"customer_id": {"$in": cids}}
+    if event:
+        mq["event"] = event
+    rng = {"$gte": date_from or t, "$lte": date_to or (today + timedelta(days=30)).isoformat()}
+    msgs = await db.retention_messages.find({**mq, "$or": [{"date": rng}, {"status": {"$in": ["sent_manual", "sent_api", "delivered", "read", "failed"]}}]}).to_list(10000)
+    cnt = lambda pred: sum(1 for m in msgs if pred(m))  # noqa: E731
+    in_window = lambda d: bool(d) and _ret_next_yearly(d, today) is not None and _ret_next_yearly(d, today) <= (today + timedelta(days=30)).isoformat()  # noqa: E731
+    refs = await db.retention_referrals.find({"customer_id": {"$in": cids}}).to_list(5000)
+    return {"range": {"from": rng["$gte"], "to": rng["$lte"]}, "today_ist": t,
+            "cards": {"total_customers": len(custs), "consented": sum(1 for c in custs if c.get("consent") == "granted"), "today_scheduled": cnt(lambda m: m["date"] == t and m["status"] in RET_MSG_OPEN), "tomorrow_scheduled": cnt(lambda m: m["date"] == tm and m["status"] in RET_MSG_OPEN),
+                      "upcoming_birthdays": sum(1 for c in custs if in_window(c.get("date_of_birth"))), "upcoming_anniversaries": sum(1 for c in custs if in_window(c.get("marriage_anniversary"))), "upcoming_possessions": sum(1 for c in custs if (c.get("possession_date") or "") >= t and (c.get("possession_date") or "") <= rng["$lte"]),
+                      "pending": cnt(lambda m: m["status"] in RET_MSG_OPEN and rng["$gte"] <= m["date"] <= rng["$lte"]), "sent": cnt(lambda m: m["status"] in ("sent_manual", "sent_api")), "delivered": cnt(lambda m: m["status"] in ("delivered", "read")), "failed": cnt(lambda m: m["status"] == "failed"),
+                      "feedback_pending": sum(1 for c in custs if not c.get("feedback") and (c.get("possession_date") or "9999") <= (today - timedelta(days=90)).isoformat()), "referrals_received": len(refs), "referral_conversions": sum(1 for r in refs if r.get("status") in ("booking", "converted") or r.get("lead_id"))},
+            "today": [doc_to_out(m) for m in msgs if m["date"] == t and m["status"] in RET_MSG_OPEN][:50], "tomorrow": [doc_to_out(m) for m in msgs if m["date"] == tm and m["status"] in RET_MSG_OPEN][:50], "can_manage": _ret_can_manage(user), "events": {k: v[0] for k, v in RET_EVENTS.items()}}
+
 
 
 # ---------- Router registration (must be last, after all endpoints) ----------

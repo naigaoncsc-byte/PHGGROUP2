@@ -6,3 +6,10 @@ crons:
     method: POST
     # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
     enabled: true
+  - name: retention-dispatch
+    description: "Dispatches due WhatsApp client-retention messages (API send or staff task) every 15 minutes within sending hours"
+    cron: "*/15 * * * *"
+    endpoint: "{{BASE_URL}}/api/cron/retention-dispatch"
+    method: POST
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    enabled: true
