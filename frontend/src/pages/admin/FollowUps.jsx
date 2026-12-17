@@ -13,6 +13,7 @@ import { Plus, CalendarClock, AlertTriangle, CheckCircle2, CalendarDays, Search,
 import { toast } from "sonner";
 import { FollowUpFormDialog } from "@/components/followups/FollowUpFormDialog";
 import { FollowUpHistoryDialog } from "@/components/followups/FollowUpHistoryDialog";
+import { FollowupStreak } from "@/components/followups/FollowupStreak";
 import { FU_STATUSES, FU_STATUS_META, FU_PRIORITY_META, STAGE_COLOR, fmtD, fmtT, fmtDT } from "@/components/followups/fuMeta";
 
 const SCOPES = [
@@ -97,6 +98,8 @@ export default function AdminFollowUps() {
         </div>
         <Button className="bg-brand hover:bg-brand-600 text-white" onClick={() => { setEditing(null); setFormOpen(true); }} data-testid="new-followup-btn"><Plus size={14} className="mr-1.5" />New Follow-up</Button>
       </div>
+
+      <FollowupStreak refreshKey={items.length + (counts.overdue ?? 0) + (counts.completed ?? 0)} />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3" data-testid="fu-counts">
         {SCOPES.map(({ key, label, icon: Icon, tone }) => (

@@ -5186,6 +5186,81 @@ async def followup_reminders(user: dict = Depends(get_current_user)):
     return {"items": items, "count": len(items), "today_ist": today}
 
 
+def _streak_days(fus: List[dict], today: date, now_hhmm: str) -> dict:
+    """Consecutive days (ending yesterday, +today if clear so far) on which this staff member had ZERO overdue follow-ups at end of day."""
+    if not fus:
+        return {"current": 0, "best": 0, "today_clear": True, "overdue_now": 0, "days_tracked": 0, "since": ""}
+    def done_day(f):
+        c = f.get("completed_at") or ""
+        if not c or f.get("status") in FU_OPEN or f.get("status") == "missed":
+            return None
+        try:
+            return datetime.fromisoformat(c.replace("Z", "+00:00")).astimezone(IST).date()
+        except ValueError:
+            return None
+    items = []
+    for f in fus:
+        try:
+            due = date.fromisoformat((f.get("follow_up_date") or "")[:10])
+        except ValueError:
+            continue
+        items.append((due, done_day(f), f))
+    first = min(d for d, _, _ in items)
+    start = max(first, today - timedelta(days=365))
+    def overdue_end_of(day: date) -> bool:
+        return any(due <= day and (dd is None or dd > day) for due, dd, _ in items)
+    overdue_now = sum(1 for due, dd, f in items if f.get("status") in FU_OPEN and (due < today or (due == today and (f.get("follow_up_time") or "23:59") < now_hhmm)))
+    today_clear = overdue_now == 0
+    current, best, run = 0, 0, 0
+    day, days = start, 0
+    while day < today:
+        days += 1
+        if overdue_end_of(day):
+            run = 0
+        else:
+            run += 1
+            best = max(best, run)
+        day += timedelta(days=1)
+    current = run + (1 if today_clear else 0)
+    best = max(best, current)
+    return {"current": current, "best": best, "today_clear": today_clear, "overdue_now": overdue_now, "days_tracked": days, "since": start.isoformat()}
+
+
+async def _streak_for(uid: str) -> dict:
+    now = _ist_now()
+    fus = await db.follow_ups.find({"assigned_to": uid}, {"follow_up_date": 1, "follow_up_time": 1, "status": 1, "completed_at": 1}).to_list(20000)
+    return _streak_days(fus, now.date(), now.strftime("%H:%M"))
+
+
+@api.get("/follow-ups/streak")
+async def followup_streak(staff_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    """Zero-overdue-days streak for me (or, for managers/admins, a team member)."""
+    uid = staff_id or user["id"]
+    if uid != user["id"] and user["role"] not in LEAD_ADMIN_ROLES and uid not in await _subtree_ids(user["id"]):
+        raise HTTPException(403, "Not in your team")
+    u = await db.users.find_one({"_id": _oid_or_none(uid)}, {"name": 1}) if _oid_or_none(uid) else None
+    return {"staff_id": uid, "staff_name": (u or {}).get("name", ""), **(await _streak_for(uid))}
+
+
+@api.get("/follow-ups/streaks")
+async def followup_streaks(user: dict = Depends(require_role("super_admin", "admin", "senior_manager", "manager", "team_leader"))):
+    """Team streak leaderboard: admins see every staff member in the lead pool + managers; managers see their reporting tree."""
+    r = await _lead_routing()
+    roles = list(set(r["pool_roles"]) | {"manager", "senior_manager", "team_leader"})
+    q: dict = {"role": {"$in": roles}, "active": {"$ne": False}}
+    if user["role"] not in LEAD_ADMIN_ROLES:
+        q["_id"] = {"$in": [o for o in map(_oid_or_none, await _subtree_ids(user["id"])) if o]}
+    users = await db.users.find(q, {"name": 1, "role": 1}).to_list(300)
+    out = []
+    for u in users:
+        st = await _streak_for(str(u["_id"]))
+        if st["days_tracked"] == 0 and st["overdue_now"] == 0:
+            continue
+        out.append({"staff_id": str(u["_id"]), "staff_name": u.get("name", ""), "role": u.get("role", ""), **st})
+    out.sort(key=lambda x: (-x["current"], x["overdue_now"], x["staff_name"]))
+    return {"items": out}
+
+
 @api.get("/follow-ups")
 async def list_followups(
     scope: Optional[str] = "all",          # today | upcoming | overdue | completed | all
